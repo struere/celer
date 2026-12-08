@@ -8,14 +8,31 @@ local readu8 = buffer.readu8
 local writeu8 = buffer.writeu8
 local writeu16 = buffer.writeu16
 local readu16 = buffer.readu16
+local writeu32 = buffer.writeu32
+local readstring = buffer.readstring
 local writestring = buffer.writestring
 local tableClone = table.clone
 local tableCreate = table.create
-local tableUnpack = table.unpack
-local stringChar = string.char
 local clamp = math.clamp
+local bor = bit32.bor
+local lshift = bit32.lshift
+local stringByte = string.byte
+local stringFind = string.find
 
-local SLICE_MAX_BYTES = 4096
+local U8_B0 = tableCreate(255)
+local U8_B1 = tableCreate(255)
+local U8_B2 = tableCreate(255)
+local U8_B3 = tableCreate(255)
+U8_B0[0] = 0
+U8_B1[0] = 0
+U8_B2[0] = 0
+U8_B3[0] = 0
+for i = 1, 255 do
+	U8_B0[i] = i
+	U8_B1[i] = i * 256
+	U8_B2[i] = i * 65536
+	U8_B3[i] = i * 16777216
+end
 
 local function slowClampU8(v: any, key: string): number
 	if type(v) ~= "number" then
@@ -461,28 +478,78 @@ function Structs.compileU8StructArray(structCodec: any, config: any, hints: any,
 	local fieldCount = #keys
 	local template = structCodec.template
 	local maxArrayLen = math.min(maxLenOverride or config.MaxArrayLength, 65535)
-	local useStringWrite = hints.useStringForU8StructArray == true
+	local useLutEncode = hints.useLutForU8StructEncode == true
+	local useStrByteDecode = hints.useStrByteForU8StructDecode == true
 
 	local k1, k2, k3, k4, k5, k6 = keys[1], keys[2], keys[3], keys[4], keys[5], keys[6]
 
-	-- Six-field rows without type() calls: the range comparisons already raise on
-	-- anything that is not a number, and `encodeLoop` then redoes the array with
-	-- the checked loop to report it. About a fifth faster in Studio.
-	local function writeUsualRows(buf: buffer, o: number, val: { any }, n: number): number
+	-- Six-field rows without type() calls: bit32 ops truncate floats and raise on
+	-- non-numbers, and `encodeLoop` redoes bad rows with the checked loop.
+	local function writeUsualRowsNative(buf: buffer, o: number, val: { any }, n: number): number
+		local lk1, lk2, lk3, lk4, lk5, lk6 = k1, k2, k3, k4, k5, k6
 		for i = 1, n do
 			local item = val[i]
-			local v1 = item[k1]
-			if not (v1 >= 0 and v1 <= 255) then v1 = slowClampU8(v1, k1) end
-			local v2 = item[k2]
-			if not (v2 >= 0 and v2 <= 255) then v2 = slowClampU8(v2, k2) end
-			local v3 = item[k3]
-			if not (v3 >= 0 and v3 <= 255) then v3 = slowClampU8(v3, k3) end
-			local v4 = item[k4]
-			if not (v4 >= 0 and v4 <= 255) then v4 = slowClampU8(v4, k4) end
-			local v5 = item[k5]
-			if not (v5 >= 0 and v5 <= 255) then v5 = slowClampU8(v5, k5) end
-			local v6 = item[k6]
-			if not (v6 >= 0 and v6 <= 255) then v6 = slowClampU8(v6, k6) end
+			local v1 = item[lk1]
+			if not (v1 >= 0 and v1 <= 255) then v1 = slowClampU8(v1, lk1) end
+			local v2 = item[lk2]
+			if not (v2 >= 0 and v2 <= 255) then v2 = slowClampU8(v2, lk2) end
+			local v3 = item[lk3]
+			if not (v3 >= 0 and v3 <= 255) then v3 = slowClampU8(v3, lk3) end
+			local v4 = item[lk4]
+			if not (v4 >= 0 and v4 <= 255) then v4 = slowClampU8(v4, lk4) end
+			local v5 = item[lk5]
+			if not (v5 >= 0 and v5 <= 255) then v5 = slowClampU8(v5, lk5) end
+			local v6 = item[lk6]
+			if not (v6 >= 0 and v6 <= 255) then v6 = slowClampU8(v6, lk6) end
+			writeu32(buf, o, bor(v1, lshift(v2, 8), lshift(v3, 16), lshift(v4, 24)))
+			writeu16(buf, o + 4, bor(v5, lshift(v6, 8)))
+			o += 6
+		end
+		return o
+	end
+
+	-- LUT-packed 6-u8 rows (3 writeu32 per 2 structs): skips clamping comparisons
+	-- when all fields are integers 0..255; bad/fractional/OOB values raise and fall back.
+	local function writeUsualRowsLut(buf: buffer, o: number, val: { any }, n: number): number
+		local lk1, lk2, lk3, lk4, lk5, lk6 = k1, k2, k3, k4, k5, k6
+		local b0, b1, b2, b3 = U8_B0, U8_B1, U8_B2, U8_B3
+		local i = 1
+		while i + 1 <= n do
+			local a, b = val[i], val[i + 1]
+			writeu32(buf, o, b0[a[lk1]] + b1[a[lk2]] + b2[a[lk3]] + b3[a[lk4]])
+			writeu32(buf, o + 4, b0[a[lk5]] + b1[a[lk6]] + b2[b[lk1]] + b3[b[lk2]])
+			writeu32(buf, o + 8, b0[b[lk3]] + b1[b[lk4]] + b2[b[lk5]] + b3[b[lk6]])
+			o += 12
+			i += 2
+		end
+		if i <= n then
+			local a = val[i]
+			writeu32(buf, o, b0[a[lk1]] + b1[a[lk2]] + b2[a[lk3]] + b3[a[lk4]])
+			writeu16(buf, o + 4, b0[a[lk5]] + b1[a[lk6]])
+			o += 6
+		end
+		return o
+	end
+
+	local function writeChecked6(buf: buffer, o: number, val: { any }, n: number): number
+		local lk1, lk2, lk3, lk4, lk5, lk6 = k1, k2, k3, k4, k5, k6
+		for i = 1, n do
+			local item = val[i]
+			if type(item) ~= "table" then
+				error(`Celer: expected table for struct, got {typeof(item)}`)
+			end
+			local v1 = item[lk1]
+			if not (type(v1) == "number" and v1 >= 0 and v1 <= 255) then v1 = slowClampU8(v1, lk1) end
+			local v2 = item[lk2]
+			if not (type(v2) == "number" and v2 >= 0 and v2 <= 255) then v2 = slowClampU8(v2, lk2) end
+			local v3 = item[lk3]
+			if not (type(v3) == "number" and v3 >= 0 and v3 <= 255) then v3 = slowClampU8(v3, lk3) end
+			local v4 = item[lk4]
+			if not (type(v4) == "number" and v4 >= 0 and v4 <= 255) then v4 = slowClampU8(v4, lk4) end
+			local v5 = item[lk5]
+			if not (type(v5) == "number" and v5 >= 0 and v5 <= 255) then v5 = slowClampU8(v5, lk5) end
+			local v6 = item[lk6]
+			if not (type(v6) == "number" and v6 >= 0 and v6 <= 255) then v6 = slowClampU8(v6, lk6) end
 			writeu8(buf, o, v1)
 			writeu8(buf, o + 1, v2)
 			writeu8(buf, o + 2, v3)
@@ -494,7 +561,7 @@ function Structs.compileU8StructArray(structCodec: any, config: any, hints: any,
 		return o
 	end
 
-	local function encodeLoop(buf: buffer, off: number, val: any): number
+	local function encode(buf: buffer, off: number, val: any): number
 		if type(val) ~= "table" then
 			error(`Celer: expected table for array, got {typeof(val)}`)
 		end
@@ -505,36 +572,14 @@ function Structs.compileU8StructArray(structCodec: any, config: any, hints: any,
 		writeu16(buf, off, n)
 		local o = off + 2
 		if fieldCount == 6 then
-			local ok, last = pcall(writeUsualRows, buf, o, val, n)
+			local ok, last = pcall(if useLutEncode then writeUsualRowsLut else writeUsualRowsNative, buf, o, val, n)
 			if ok then
 				return last
 			end
-			for i = 1, n do
-				local item = val[i]
-				if type(item) ~= "table" then
-					error(`Celer: expected table for struct, got {typeof(item)}`)
-				end
-				local v1 = item[k1]
-				if not (type(v1) == "number" and v1 >= 0 and v1 <= 255) then v1 = slowClampU8(v1, k1) end
-				local v2 = item[k2]
-				if not (type(v2) == "number" and v2 >= 0 and v2 <= 255) then v2 = slowClampU8(v2, k2) end
-				local v3 = item[k3]
-				if not (type(v3) == "number" and v3 >= 0 and v3 <= 255) then v3 = slowClampU8(v3, k3) end
-				local v4 = item[k4]
-				if not (type(v4) == "number" and v4 >= 0 and v4 <= 255) then v4 = slowClampU8(v4, k4) end
-				local v5 = item[k5]
-				if not (type(v5) == "number" and v5 >= 0 and v5 <= 255) then v5 = slowClampU8(v5, k5) end
-				local v6 = item[k6]
-				if not (type(v6) == "number" and v6 >= 0 and v6 <= 255) then v6 = slowClampU8(v6, k6) end
-				writeu8(buf, o, v1)
-				writeu8(buf, o + 1, v2)
-				writeu8(buf, o + 2, v3)
-				writeu8(buf, o + 3, v4)
-				writeu8(buf, o + 4, v5)
-				writeu8(buf, o + 5, v6)
-				o += 6
+			if type(last) == "string" and stringFind(last, "buffer access out of bounds", 1, true) ~= nil then
+				error(last, 0)
 			end
-			return o
+			return writeChecked6(buf, o, val, n)
 		end
 		for i = 1, n do
 			local item = val[i]
@@ -554,80 +599,75 @@ function Structs.compileU8StructArray(structCodec: any, config: any, hints: any,
 		return o
 	end
 
-	local scratch = tableCreate(SLICE_MAX_BYTES)
-	local function encodeString(buf: buffer, off: number, val: any): number
-		if type(val) ~= "table" then
-			error(`Celer: expected table for array, got {typeof(val)}`)
+	local function decodeStrByteCore(raw: string, p: number, count: number): { any }
+		local out = tableCreate(count)
+		local lk1, lk2, lk3, lk4, lk5, lk6, ltmpl = k1, k2, k3, k4, k5, k6, template
+		local i = 1
+		while i + 4 <= count do
+			local a1, a2, a3, a4, a5, a6,
+				b1, b2, b3, b4, b5, b6,
+				c1, c2, c3, c4, c5, c6,
+				d1, d2, d3, d4, d5, d6,
+				e1, e2, e3, e4, e5, e6 = stringByte(raw, p, p + 29)
+			local t1 = tableClone(ltmpl); t1[lk1] = a1; t1[lk2] = a2; t1[lk3] = a3; t1[lk4] = a4; t1[lk5] = a5; t1[lk6] = a6; out[i] = t1
+			local t2 = tableClone(ltmpl); t2[lk1] = b1; t2[lk2] = b2; t2[lk3] = b3; t2[lk4] = b4; t2[lk5] = b5; t2[lk6] = b6; out[i + 1] = t2
+			local t3 = tableClone(ltmpl); t3[lk1] = c1; t3[lk2] = c2; t3[lk3] = c3; t3[lk4] = c4; t3[lk5] = c5; t3[lk6] = c6; out[i + 2] = t3
+			local t4 = tableClone(ltmpl); t4[lk1] = d1; t4[lk2] = d2; t4[lk3] = d3; t4[lk4] = d4; t4[lk5] = d5; t4[lk6] = d6; out[i + 3] = t4
+			local t5 = tableClone(ltmpl); t5[lk1] = e1; t5[lk2] = e2; t5[lk3] = e3; t5[lk4] = e4; t5[lk5] = e5; t5[lk6] = e6; out[i + 4] = t5
+			p += 30
+			i += 5
 		end
-		local n = #val
-		if n > maxArrayLen then
-			error(`Celer: array length {n} exceeds limit {maxArrayLen}`)
+		while i <= count do
+			local a1, a2, a3, a4, a5, a6 = stringByte(raw, p, p + 5)
+			local t1 = tableClone(ltmpl)
+			t1[lk1] = a1; t1[lk2] = a2; t1[lk3] = a3; t1[lk4] = a4; t1[lk5] = a5; t1[lk6] = a6
+			out[i] = t1
+			p += 6
+			i += 1
 		end
-		writeu16(buf, off, n)
-		local o = off + 2
-		if n == 0 then
-			return o
-		end
-		local maxPerSlice = math.max(1, math.floor(SLICE_MAX_BYTES / fieldCount))
-		local idx = 1
-		while idx <= n do
-			local endIdx = math.min(n, idx + maxPerSlice - 1)
-			local sCount = 0
-			local canChar = true
-			if fieldCount == 6 then
-				for i = idx, endIdx do
-					local item = val[i]
-					if type(item) ~= "table" then
-						error(`Celer: expected table for struct, got {typeof(item)}`)
-					end
-					local v1 = item[k1]
-					if not (type(v1) == "number" and v1 >= 0 and v1 <= 255) then v1 = slowClampU8(v1, k1) end
-					local v2 = item[k2]
-					if not (type(v2) == "number" and v2 >= 0 and v2 <= 255) then v2 = slowClampU8(v2, k2) end
-					local v3 = item[k3]
-					if not (type(v3) == "number" and v3 >= 0 and v3 <= 255) then v3 = slowClampU8(v3, k3) end
-					local v4 = item[k4]
-					if not (type(v4) == "number" and v4 >= 0 and v4 <= 255) then v4 = slowClampU8(v4, k4) end
-					local v5 = item[k5]
-					if not (type(v5) == "number" and v5 >= 0 and v5 <= 255) then v5 = slowClampU8(v5, k5) end
-					local v6 = item[k6]
-					if not (type(v6) == "number" and v6 >= 0 and v6 <= 255) then v6 = slowClampU8(v6, k6) end
-					scratch[sCount + 1] = v1
-					scratch[sCount + 2] = v2
-					scratch[sCount + 3] = v3
-					scratch[sCount + 4] = v4
-					scratch[sCount + 5] = v5
-					scratch[sCount + 6] = v6
-					sCount += 6
-				end
-			else
-				for i = idx, endIdx do
-					local item = val[i]
-					if type(item) ~= "table" then
-						error(`Celer: expected table for struct, got {typeof(item)}`)
-					end
-					for f = 1, fieldCount do
-						sCount += 1
-						local k = keys[f]
-						local v = item[k]
-						if not (type(v) == "number" and v >= 0 and v <= 255) then
-							v = slowClampU8(v, k)
-						end
-						scratch[sCount] = v
-					end
-				end
-			end
-			if canChar and sCount > 0 then
-				local chunk = stringChar(tableUnpack(scratch, 1, sCount))
-				writestring(buf, o, chunk, sCount)
-				o += sCount
-			end
-			idx = endIdx + 1
-		end
-		return o
+		return out
 	end
 
-	local function decode(buf: buffer, off: number, limit: number): ({ any }, number)
+	local function decodeStrByte(buf: buffer, off: number, limit: number): ({ any }, number)
+		if off + 2 > limit then
+			error("Celer: buffer underrun")
+		end
+		local count = readu16(buf, off)
+		if count > maxArrayLen then
+			error(`Celer: decoded array length {count} exceeds limit {maxArrayLen}`)
+		end
+		local o = off + 2
+		local totalBytes = count * 6
+		if o + totalBytes > limit then
+			error("Celer: buffer underrun")
+		end
+		if count == 0 then
+			return {}, o
+		end
+		local raw = readstring(buf, o, totalBytes)
+		return decodeStrByteCore(raw, 1, count), o + totalBytes
+	end
+
+	local function decodeStrByteWithRaw(buf: buffer, off: number, limit: number, bigRaw: string, rawBase: number): ({ any }, number)
+		if off + 2 > limit then
+			error("Celer: buffer underrun")
+		end
+		local count = readu16(buf, off)
+		if count > maxArrayLen then
+			error(`Celer: decoded array length {count} exceeds limit {maxArrayLen}`)
+		end
+		local o = off + 2
+		local totalBytes = count * 6
+		if o + totalBytes > limit then
+			error("Celer: buffer underrun")
+		end
+		if count == 0 then
+			return {}, o
+		end
+		return decodeStrByteCore(bigRaw, o - rawBase, count), o + totalBytes
+	end
+
+	local function decodeLoop(buf: buffer, off: number, limit: number): ({ any }, number)
 		if off + 2 > limit then
 			error("Celer: buffer underrun")
 		end
@@ -642,14 +682,15 @@ function Structs.compileU8StructArray(structCodec: any, config: any, hints: any,
 		end
 		local out = tableCreate(count)
 		if fieldCount == 6 then
+			local lk1, lk2, lk3, lk4, lk5, lk6, ltmpl = k1, k2, k3, k4, k5, k6, template
 			for i = 1, count do
-				local obj = tableClone(template)
-				obj[k1] = readu8(buf, o)
-				obj[k2] = readu8(buf, o + 1)
-				obj[k3] = readu8(buf, o + 2)
-				obj[k4] = readu8(buf, o + 3)
-				obj[k5] = readu8(buf, o + 4)
-				obj[k6] = readu8(buf, o + 5)
+				local obj = tableClone(ltmpl)
+				obj[lk1] = readu8(buf, o)
+				obj[lk2] = readu8(buf, o + 1)
+				obj[lk3] = readu8(buf, o + 2)
+				obj[lk4] = readu8(buf, o + 3)
+				obj[lk5] = readu8(buf, o + 4)
+				obj[lk6] = readu8(buf, o + 5)
 				out[i] = obj
 				o += 6
 			end
@@ -666,12 +707,24 @@ function Structs.compileU8StructArray(structCodec: any, config: any, hints: any,
 		return out, o
 	end
 
+	local useStrDec = fieldCount == 6 and useStrByteDecode
+
 	return {
 		fixedSize = nil,
 		minSize = 2,
 		hasInstance = false,
-		encode = if useStringWrite then encodeString else encodeLoop,
-		decode = decode,
+		sizeFn = function(val: any): number?
+			if type(val) == "table" then
+				local n = #val
+				if n <= maxArrayLen then
+					return 2 + n * fieldCount
+				end
+			end
+			return nil
+		end,
+		encode = encode,
+		decode = if useStrDec then decodeStrByte else decodeLoop,
+		decodeWithRaw = if useStrDec then decodeStrByteWithRaw else nil,
 	}
 end
 

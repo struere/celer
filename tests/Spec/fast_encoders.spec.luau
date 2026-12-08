@@ -64,6 +64,19 @@ for _, side in sides do
 	expectError(six, { 5 }, "expected table for struct", "six fields, not a table")
 	expectError(six, { { a = 1 } }, "expected number for u8 field", "six fields, missing field")
 	expectGrowSignal(six, table.create(20, row), 32, "u8 struct array")
+	for _, count in { 0, 1, 2, 3, 5, 6, 7, 100 } do
+		local batch = table.create(count)
+		for i = 1, count do
+			batch[i] = { a = (i * 3) % 256, b = (i * 5) % 256, c = (i * 7) % 256, d = (i * 11) % 256, e = (i * 13) % 256, f = (i * 17) % 256 }
+		end
+		local back = decoded(six, bytes(six, batch))
+		assert(#back == count, `six fields count {count}`)
+		for i = 1, count do
+			local r = back[i]
+			local e = batch[i]
+			assert(r.a == e.a and r.b == e.b and r.c == e.c and r.d == e.d and r.e == e.e and r.f == e.f, `six fields {count} item {i}`)
+		end
+	end
 
 	-- boolean arrays, whole bytes and the remainder
 	local bools = compile(side, function(D)

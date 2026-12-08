@@ -70,7 +70,8 @@ local function runLoadProbe()
 		hasVector3Builtin = hasV3,
 		useStringForU8Array = true,
 		useStringForStringArray = true,
-		useStringForU8StructArray = true,
+		useLutForU8StructEncode = true,
+		useStrByteForU8StructDecode = true,
 		useStringForDictEncode = true,
 		useStringForDictDecode = true,
 		useRowsForBoolDecode = true,
@@ -80,7 +81,8 @@ local function runLoadProbe()
 		hasVector3Builtin = hasV3,
 		useStringForU8Array = false,
 		useStringForStringArray = false,
-		useStringForU8StructArray = false,
+		useLutForU8StructEncode = false,
+		useStrByteForU8StructDecode = false,
 		useStringForDictEncode = false,
 		useStringForDictDecode = false,
 		useRowsForBoolDecode = false,
@@ -123,7 +125,7 @@ local function runLoadProbe()
 		strArrLoop.decode(probeBuf, 0, strLimit)
 	end)
 
-	-- 3. u8 struct array probe (6 fields x 100)
+	-- 3. u8 struct array probe (6 fields x 100), encode and decode separately
 	local entityStruct = Structs.compile(
 		{ "a", "b", "c", "d", "e", "f" },
 		{ u8Prim, u8Prim, u8Prim, u8Prim, u8Prim, u8Prim }
@@ -132,14 +134,19 @@ local function runLoadProbe()
 	local entArrLoop = Collections.compileArray(entityStruct, cfg, loopHints, Structs)
 	local entSample = table.create(100)
 	for i = 1, 100 do
-		entSample[i] = { a = 1, b = 2, c = 3, d = 4, e = 5, f = 6 }
+		entSample[i] = { a = (i * 3) % 256, b = (i * 5) % 256, c = (i * 7) % 256, d = (i * 11) % 256, e = (i * 13) % 256, f = (i * 17) % 256 }
 	end
 	local entLimit = entArrStr.encode(probeBuf, 0, entSample, {})
-	local dtEntStr, dtEntLoop = timePair(20, function()
+	local dtEntEncStr, dtEntEncLoop = timePair(20, function()
 		entArrStr.encode(probeBuf, 0, entSample, {})
-		entArrStr.decode(probeBuf, 0, entLimit)
 	end, function()
 		entArrLoop.encode(probeBuf, 0, entSample, {})
+	end)
+	local entRaw = buffer.readstring(probeBuf, 0, entLimit)
+	local entDecFast = entArrStr.decodeWithRaw
+	local dtEntDecStr, dtEntDecLoop = timePair(20, function()
+		entDecFast(probeBuf, 0, entLimit, entRaw, -1)
+	end, function()
 		entArrLoop.decode(probeBuf, 0, entLimit)
 	end)
 
@@ -209,11 +216,15 @@ local function runLoadProbe()
 	end
 
 	-- Apply 0.95x margin to single-string u8Array and 0.75x to multi-allocating pack paths (see dict decode below).
+	local useLutEnt = dtEntEncStr < dtEntEncLoop * 0.90
+	local useStrDecEnt = dtEntDecStr < dtEntDecLoop * 0.95
 	return {
 		hasVector3Builtin = hasV3,
 		useStringForU8Array = dtU8Str < dtU8Loop * 0.95,
 		useStringForStringArray = dtStrPack < dtStrLoop * 0.75,
-		useStringForU8StructArray = dtEntStr < dtEntLoop * 0.75,
+		useStringForU8StructArray = useLutEnt,
+		useLutForU8StructEncode = useLutEnt,
+		useStrByteForU8StructDecode = useStrDecEnt,
 		-- Packing a map allocates a string per slice (about 4% faster interpreted
 		-- for 75% more garbage end to end, so keep the high bar); unpacking only
 		-- reads a copy of the slice.
@@ -224,7 +235,9 @@ local function runLoadProbe()
 		timings = {
 			u8Array = { string = dtU8Str, loop = dtU8Loop },
 			stringArray = { string = dtStrPack, loop = dtStrLoop },
-			u8StructArray = { string = dtEntStr, loop = dtEntLoop },
+			u8StructArray = { string = dtEntEncStr, loop = dtEntEncLoop },
+			u8StructEncode = { lut = dtEntEncStr, native = dtEntEncLoop },
+			u8StructDecode = { strbyte = dtEntDecStr, loop = dtEntDecLoop },
 			dictEncode = { string = dtDictEncStr, loop = dtDictEncLoop },
 			dictDecode = { string = dtDictDecStr, loop = dtDictDecLoop },
 			boolDecode = { rows = dtBoolRows, btest = dtBoolBtest },
@@ -265,7 +278,8 @@ function Codecs.getHints(config: any)
 		hasVector3Builtin = probeResults.hasVector3Builtin,
 		useStringForU8Array = if useStrOverride ~= nil then useStrOverride else probeResults.useStringForU8Array,
 		useStringForStringArray = if useStrOverride ~= nil then useStrOverride else probeResults.useStringForStringArray,
-		useStringForU8StructArray = if useStrOverride ~= nil then useStrOverride else probeResults.useStringForU8StructArray,
+		useLutForU8StructEncode = if useStrOverride ~= nil then useStrOverride else probeResults.useLutForU8StructEncode,
+		useStrByteForU8StructDecode = if useStrOverride ~= nil then useStrOverride else probeResults.useStrByteForU8StructDecode,
 		useStringForDictEncode = if useStrOverride ~= nil then useStrOverride else probeResults.useStringForDictEncode,
 		useStringForDictDecode = if useStrOverride ~= nil then useStrOverride else probeResults.useStringForDictDecode,
 		useRowsForBoolDecode = useRows,
