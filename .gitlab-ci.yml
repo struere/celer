@@ -1,0 +1,45 @@
+variables:
+  LUNE_VERSION: "0.10.4"
+  DARKLUA_VERSION: "0.19.0"
+  ARGON_VERSION: "2.0.29"
+
+default:
+  image: ubuntu:24.04
+  # `local-docker` is the maintainer's self-hosted Docker runner. Use
+  # `saas-linux-small-amd64` for GitLab's hosted runners.
+  tags: [local-docker]
+  interruptible: true
+
+stages: [test, build]
+
+.install_tools: &install_tools
+  - apt-get update && apt-get install -y --no-install-recommends curl unzip ca-certificates
+  - curl -fsSL -o lune.zip "https://github.com/lune-org/lune/releases/download/v${LUNE_VERSION}/lune-${LUNE_VERSION}-linux-x86_64.zip"
+  - unzip -o lune.zip -d /usr/local/bin && chmod +x /usr/local/bin/lune
+  - curl -fsSL -o darklua.zip "https://github.com/seaofvoices/darklua/releases/download/v${DARKLUA_VERSION}/darklua-linux-x86_64.zip"
+  - unzip -o darklua.zip -d /usr/local/bin && chmod +x /usr/local/bin/darklua
+  - curl -fsSL -o argon.zip "https://github.com/argon-rbx/argon/releases/download/${ARGON_VERSION}/argon-${ARGON_VERSION}-linux-x86_64.zip"
+  - unzip -o argon.zip -d /usr/local/bin && chmod +x /usr/local/bin/argon
+
+test:
+  stage: test
+  before_script: *install_tools
+  script:
+    - find tests -type f -name '*.spec.luau' -print0 | sort -z | xargs -0 -n 1 lune run
+
+build_model:
+  stage: build
+  before_script: *install_tools
+  script:
+    - darklua process src build/src -c .darklua.json5
+    - argon build default.project.json -o build/Celer-source.rbxm
+    - mkdir -p build/minified && cp default.project.json build/minified/ && cp -r build/src build/minified/src
+    - argon build build/minified/default.project.json -o build/Celer.rbxm
+    # The minified modules must pass the same specs as the source.
+    - mkdir -p /tmp/minified && cp -r tests /tmp/minified/ && cp -r build/src /tmp/minified/src
+    - cd /tmp/minified && find tests -type f -name '*.spec.luau' -print0 | sort -z | xargs -0 -n 1 lune run
+  artifacts:
+    expire_in: 2 weeks
+    paths:
+      - build/Celer.rbxm
+      - build/Celer-source.rbxm

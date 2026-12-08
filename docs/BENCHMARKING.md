@@ -1,0 +1,55 @@
+# Benchmarking against Courier in Roblox Studio
+
+Courier's repository (github.com/XoifaiI/Courier, MIT) has a throughput bench
+that drives several libraries in one Studio place. Celer is compared by adding
+it as one more library. Nothing from that repository is copied into Celer;
+the bench lives in a separate checkout.
+
+## Setup
+
+1. Clone Courier and check out `d9f8f7d`, the version behind its published
+   results (`87133dc` and later replaced the six throughput tests with a
+   100-event benchmark):
+
+   ```sh
+   git clone https://github.com/XoifaiI/Courier.git courier
+   git -C courier worktree add ../courier-bench d9f8f7d
+   ```
+
+2. Build Courier's compiler: `cargo build --release` in `compiler/`. On Rust
+   1.96.1 it fails on the unstable `isolate_lowest_one`; in
+   `crates/compiler/layout/packing.rs` replace `set.isolate_lowest_one()` with
+   `set & set.wrapping_neg()` (the same value for a non-zero integer).
+
+3. In `bench/`, generate Courier's modules:
+
+   ```sh
+   ../compiler/target/release/courier.exe --runtime 'game:GetService("ReplicatedStorage"):WaitForChild("Courier")' schemas/Bench.courier vendor/net
+   ```
+
+   Vendor the other libraries to compare under `bench/vendor/` (QuickNet:
+   `breadboardengineer1234/QuickNet` at `edba9a2`, `src/` only, with
+   `MaxCallsPerFrame = 65535` and `MaxPacketSize = 2000000` in its Config).
+
+4. Add Celer: copy `src/` to `bench/vendor/celer`, write
+   `bench/Libraries/Celer.luau` (register the six events with the schemas in
+   DESIGN.md's milestone 1 and return `Adapter.RemoteEvents(Events)`, as the
+   other adapters there do), and add `Celer = { Vendor = "celer" }` to the
+   `ENTRIES` table in `bench/Libraries/init.luau`.
+
+5. In `bench/Config.luau` set `Run = "Throughput"`, `Libraries = { ... }`
+   with the libraries to compare, and `Rounds` (4-10).
+
+6. `rojo build bench.project.json -o bench.rbxl`, open the place in Studio,
+   press Play. The server prints "Throughput results" tables (FPS, bytes per
+   message, client bytes allocated per message, memory held).
+
+## Reading results
+
+- FPS is the whole frame, both sides, in one Studio process; noise is about
+  ±10%. Run at least three times and compare medians.
+- Libraries are all loaded together, so each one's background work runs
+  during the others' cells. Compare libraries within one run.
+- Check whether `@native` is active (time a tight loop in a module with and
+  without it); in our Studio setup it was not, so everything ran interpreted.
+- Rebuild and reopen the place after changing any vendored code.

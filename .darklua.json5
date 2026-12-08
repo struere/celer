@@ -1,0 +1,27 @@
+{
+  generator: {
+    name: "dense",
+    column_span: Infinity,
+  },
+
+  rules: [
+    "remove_comments",
+    "remove_types",
+    "remove_nil_declaration",
+    "remove_empty_do",
+    "compute_expression",
+    "remove_unused_if_branch",
+    "filter_after_early_return",
+    "convert_index_to_field",
+    "remove_function_call_parens",
+
+    {
+      rule: "rename_variables",
+      globals: ["$default", "$roblox"],
+      include_functions: false,
+      detect_globals: true,
+    },
+
+    "remove_spaces",
+  ],
+}
