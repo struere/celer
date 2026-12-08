@@ -118,11 +118,15 @@ do
 	local flushed = q:flush(send, nil)
 	assert(flushed and q.capacity > 4096 and q._reusablePacketSize > 4096, "large buffer retained right after active frame")
 
-	-- Idle frame releases large buffers
+	-- Idle frames keep buffers warm for one frame and release after IdleReleaseFrames (2)
+	local idle1 = q:flush(send, nil)
+	assert(not idle1, "first idle flush returns false")
+	assert(q.capacity > 4096 and q._reusablePacketSize > 4096, "large buffer kept warm across one idle frame")
+
 	local idleFlushed = q:flush(send, nil)
-	assert(not idleFlushed, "idle flush returns false")
-	assert(q.capacity == 256, "active buffer shrunk to initialCapacity after idle frame")
-	assert(q._reusablePacket == nil and q._reusablePacketSize == 0, "reusable packet cleared after idle frame")
+	assert(not idleFlushed, "second idle flush returns false")
+	assert(q.capacity == 256, "active buffer shrunk to initialCapacity after idle frames")
+	assert(q._reusablePacket == nil and q._reusablePacketSize == 0, "reusable packet cleared after idle frames")
 end
 
 print("queue.spec: all queue tests passed")

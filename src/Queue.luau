@@ -31,7 +31,7 @@ local function rollbackInstances(instances: { any }, savedCount: number)
 	end
 end
 
-function Queue.new(maxPacketSize: number, initialCapacity: number?, largeBufferThreshold: number?)
+function Queue.new(maxPacketSize: number, initialCapacity: number?, largeBufferThreshold: number?, idleReleaseFrames: number?)
 	local initCap = math.min(initialCapacity or 256, maxPacketSize)
 	if initCap < 8 then
 		initCap = math.max(2, maxPacketSize)
@@ -46,6 +46,8 @@ function Queue.new(maxPacketSize: number, initialCapacity: number?, largeBufferT
 		maxPacketSize = maxPacketSize,
 		initialCapacity = initCap,
 		largeBufferThreshold = largeBufferThreshold or 4096,
+		idleReleaseFrames = math.max(1, idleReleaseFrames or 2),
+		_idleFrames = 0,
 		_reusablePacket = nil :: buffer?,
 		_reusablePacketSize = 0,
 	}, Queue)
@@ -292,18 +294,22 @@ function Queue:flush(sendFn: (...any) -> (), target: any): boolean
 	local sealed = self.sealedPackets
 	local sealedCount = #sealed
 	if self.callCount == 0 and sealedCount == 0 then
-		-- Release oversized buffers after an idle frame.
-		if self.capacity > self.largeBufferThreshold then
-			local resetCap = self.initialCapacity
-			self.buf = bufCreate(resetCap)
-			self.capacity = resetCap
-		end
-		if self._reusablePacketSize > self.largeBufferThreshold then
-			self._reusablePacket = nil
-			self._reusablePacketSize = 0
+		self._idleFrames += 1
+		if self._idleFrames >= self.idleReleaseFrames then
+			-- Release oversized buffers after idle frames.
+			if self.capacity > self.largeBufferThreshold then
+				local resetCap = self.initialCapacity
+				self.buf = bufCreate(resetCap)
+				self.capacity = resetCap
+			end
+			if self._reusablePacketSize > self.largeBufferThreshold then
+				self._reusablePacket = nil
+				self._reusablePacketSize = 0
+			end
 		end
 		return false
 	end
+	self._idleFrames = 0
 
 	if sealedCount > 0 then
 		for i = 1, sealedCount do

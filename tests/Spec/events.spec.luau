@@ -456,19 +456,25 @@ do
 	assert(net.clientHeartbeatCount() == 1, "client Heartbeat stays connected on flushing frame")
 	assert(net.serverHeartbeatCount() == 1, "server Heartbeat connects on inbound packet")
 
-	net.stepHeartbeat() -- frame 2: client empty -> disconnects; server clears inbound counts
-	assert(net.clientHeartbeatCount() == 0, "client Heartbeat disconnects on first empty frame")
+	net.stepHeartbeat() -- frame 2: client empty (idle 1, stays warm); server clears inbound counts
+	assert(net.clientHeartbeatCount() == 1, "client Heartbeat stays warm on 1st empty frame")
 	assert(net.serverHeartbeatCount() == 1, "server stayed connected to finalize inbound frame")
 
-	net.stepHeartbeat() -- frame 3: server empty -> disconnects
-	assert(net.serverHeartbeatCount() == 0, "server Heartbeat disconnects after empty frame")
+	net.stepHeartbeat() -- frame 3: client empty (idle 2 -> disconnects); server empty (idle 1)
+	assert(net.clientHeartbeatCount() == 0, "client Heartbeat disconnects after idle grace frames")
+	assert(net.serverHeartbeatCount() == 1, "server Heartbeat stays warm on 1st empty frame")
 
-	-- Manual flush followed by empty frame also disconnects
+	net.stepHeartbeat() -- frame 4: server empty (idle 2 -> disconnects)
+	assert(net.serverHeartbeatCount() == 0, "server Heartbeat disconnects after idle grace frames")
+
+	-- Manual flush followed by idle grace frames also disconnects
 	evS:FireClient(pair.player1, 9)
 	assert(net.serverHeartbeatCount() == 1, "server connects Heartbeat after FireClient")
 	s:flush()
 	net.stepHeartbeat()
-	assert(net.serverHeartbeatCount() == 0, "server Heartbeat disconnects after empty frame post manual flush")
+	assert(net.serverHeartbeatCount() == 1, "server Heartbeat stays warm on 1st empty frame post flush")
+	net.stepHeartbeat()
+	assert(net.serverHeartbeatCount() == 0, "server Heartbeat disconnects after idle grace frames post manual flush")
 
 	-- Inbound-only server frame resets _frameCallCounts before disconnecting
 	evC:FireServer(11)
@@ -477,6 +483,7 @@ do
 		"inbound call recorded and server Heartbeat armed")
 	net.stepHeartbeat()
 	assert(s._runtime._frameCallCounts[pair.player1] == nil, "Heartbeat reset _frameCallCounts")
+	net.stepHeartbeat()
 	net.stepHeartbeat()
 	assert(net.serverHeartbeatCount() == 0, "server Heartbeat idle again")
 end

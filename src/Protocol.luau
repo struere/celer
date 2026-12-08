@@ -45,11 +45,17 @@ local function getPlayerQueues(runtime: any, player: any): { reliable: any, unre
 	local entry = map[player]
 	if entry == nil then
 		entry = {
-			reliable = Queue.new(Config.MaxPacketSize, Config.InitialQueueCapacity, Config.LargeBufferThreshold),
+			reliable = Queue.new(
+				Config.MaxPacketSize,
+				Config.InitialQueueCapacity,
+				Config.LargeBufferThreshold,
+				Config.IdleReleaseFrames
+			),
 			unreliable = Queue.new(
 				Config.MaxUnreliablePacketSize,
 				math.min(Config.InitialQueueCapacity, Config.MaxUnreliablePacketSize),
-				Config.LargeBufferThreshold
+				Config.LargeBufferThreshold,
+				Config.IdleReleaseFrames
 			),
 		}
 		map[player] = entry
@@ -826,13 +832,19 @@ function Protocol.createRuntime(gameObj: any, remoteParent: any?)
 		_hadInbound = false,
 		_ensureHeartbeat = ensureHeartbeat,
 		_clientReliable = if not isServer
-			then Queue.new(Config.MaxPacketSize, Config.InitialQueueCapacity, Config.LargeBufferThreshold)
+			then Queue.new(
+				Config.MaxPacketSize,
+				Config.InitialQueueCapacity,
+				Config.LargeBufferThreshold,
+				Config.IdleReleaseFrames
+			)
 			else nil,
 		_clientUnreliable = if not isServer
 			then Queue.new(
 				Config.MaxUnreliablePacketSize,
 				math.min(Config.InitialQueueCapacity, Config.MaxUnreliablePacketSize),
-				Config.LargeBufferThreshold
+				Config.LargeBufferThreshold,
+				Config.IdleReleaseFrames
 			)
 			else nil,
 	}
@@ -841,10 +853,18 @@ function Protocol.createRuntime(gameObj: any, remoteParent: any?)
 
 	if isServer then
 		runtime._sendRel = function(target: any, pkt: buffer, insts: { any }?)
-			reliable:FireClient(target, pkt, insts)
+			if insts ~= nil then
+				reliable:FireClient(target, pkt, insts)
+			else
+				reliable:FireClient(target, pkt)
+			end
 		end
 		runtime._sendUnrel = function(target: any, pkt: buffer, insts: { any }?)
-			unreliable:FireClient(target, pkt, insts)
+			if insts ~= nil then
+				unreliable:FireClient(target, pkt, insts)
+			else
+				unreliable:FireClient(target, pkt)
+			end
 		end
 		reliable.OnServerEvent:Connect(function(player: any, buf: any, instances: any)
 			receivePacket(runtime, false, player, buf, instances)
@@ -857,10 +877,18 @@ function Protocol.createRuntime(gameObj: any, remoteParent: any?)
 		end)
 	else
 		runtime._sendRel = function(pkt: buffer, insts: { any }?)
-			reliable:FireServer(pkt, insts)
+			if insts ~= nil then
+				reliable:FireServer(pkt, insts)
+			else
+				reliable:FireServer(pkt)
+			end
 		end
 		runtime._sendUnrel = function(pkt: buffer, insts: { any }?)
-			unreliable:FireServer(pkt, insts)
+			if insts ~= nil then
+				unreliable:FireServer(pkt, insts)
+			else
+				unreliable:FireServer(pkt)
+			end
 		end
 		reliable.OnClientEvent:Connect(function(buf: any, instances: any)
 			receivePacket(runtime, false, nil, buf, instances)
@@ -917,7 +945,9 @@ ensureHeartbeat = function(runtime: any)
 		return
 	end
 	local isServer = runtime.isServer
-	runtime._hbConn = runtime._RunService.Heartbeat:Connect(function()
+	local idleFrames = 0
+	local stepSignal = runtime._RunService.PostSimulation or runtime._RunService.Heartbeat
+	runtime._hbConn = stepSignal:Connect(function()
 		local hadInbound = false
 		if isServer then
 			hadInbound = runtime._hadInbound
@@ -925,11 +955,16 @@ ensureHeartbeat = function(runtime: any)
 			table.clear(runtime._frameCallCounts)
 		end
 		local didFlush = Protocol.flush(runtime)
-		if not didFlush and not hadInbound then
-			local conn = runtime._hbConn
-			if conn ~= nil then
-				runtime._hbConn = nil
-				conn:Disconnect()
+		if didFlush or hadInbound then
+			idleFrames = 0
+		else
+			idleFrames += 1
+			if idleFrames >= math.max(1, Config.IdleReleaseFrames) then
+				local conn = runtime._hbConn
+				if conn ~= nil then
+					runtime._hbConn = nil
+					conn:Disconnect()
+				end
 			end
 		end
 	end)
