@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Faster boolean and `NumberU8` arrays on interpreted Luau (Lune: Booleans -12%, Numbers -9% a frame): booleans decode six bytes at a time through a 12-bit table and encode through 4-bit trees, and `u8` arrays choose at load between `string.char`, garbage-free lookup tables and a loop (new `U8EncodeMode` setting). No change in Studio's bench outside noise; the README table is now the median of 10 runs.
 - Faster boolean array encoding on interpreted clients (a lookup tree, chosen at load; new `BoolEncodeMode` setting), and slightly less work per message when sending and receiving.
 - Faster encoding of string arrays (a quarter of the client garbage; Studio Strings bench +4% FPS), string-keyed `u8` maps and six-`u8` struct arrays.
 - A documentation site on GitLab Pages with the API reference, design notes and benchmark charts.

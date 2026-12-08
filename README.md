@@ -89,20 +89,25 @@ Check these when you switch:
 
 ## Performance
 
-Courier's throughput bench in Roblox Studio, FPS, three runs each, higher is
-better.
+Courier's throughput bench in Roblox Studio, FPS, median of 10 runs in one
+session, higher is better. Studio caps at 240 and the bench counts in steps
+of 4.
 
 |Test|Courier|QuickNet|QuickNet² 0.6.2|Celer|
 |---|---|---|---|---|
-|Booleans|216, 216, 212|184, 188, 188|224, 228, 220|216, 196, 216|
-|Dict|76, 77, 79|84, 83, 80|89, 80, 96|94, 85, 92|
-|Entities|156, 160, 164|124, 116, 124|136, 132, 140|138, 135, 142|
-|Numbers|172, 172, 168|184, 181, 177|192, 200, 201|200, 205, 208|
-|Strings|51, 46, 50|51, 46, 54|64, 57, 67|66, 60, 64|
-|Vectors|228, 216, 216|224, 220, 208|212, 232, 236|232, 220, 232|
+|Booleans|222|198.5|224|220|
+|Dict|88|92.5|92.5|**104**|
+|Entities|**168**|134|150|161|
+|Numbers|184|184|208|208|
+|Strings|57.5|58|67.5|71.5|
+|Vectors|224|228|232|232|
 
-Booleans encoding was made faster after this table: in ten later Booleans-only
-runs Celer's median was 210 FPS, QuickNet²'s 212 and Courier's 206.5.
+Celer wins Dict, leads Strings by one step, and draws Booleans, Numbers and
+Vectors (Booleans and Vectors at the frame cap). Courier leads Entities
+because its generated code decodes with the field names written in; a
+runtime schema cannot do that on a Roblox client, and the receive modes below
+are the way past it. Every run and the measurements behind this are in
+[docs/DESIGN.md](docs/DESIGN.md#studio-results).
 
 ## Large struct arrays
 

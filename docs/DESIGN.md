@@ -196,21 +196,36 @@ QuickNet²).
 
 ## Studio results
 
-Courier's throughput bench in Roblox Studio, FPS, three runs, with two older
-Celer builds also loaded. Higher is better; Studio caps at 240.
+Courier's throughput bench in Roblox Studio, FPS, 10 runs in one session
+(4 rounds each) with the previous build (`7af30d9`) loaded beside it. Median,
+then every run. Higher is better; Studio caps at 240 and the bench counts in
+steps of 4.
 
-|Test|Courier|QuickNet|QuickNet² 0.6.2|Celer|
-|---|---|---|---|---|
-|Booleans|216, 216, 212|184, 188, 188|224, 228, 220|216, 196, 216|
-|Dict|76, 77, 79|84, 83, 80|89, 80, 96|94, 85, 92|
-|Entities|156, 160, 164|124, 116, 124|136, 132, 140|138, 135, 142|
-|Numbers|172, 172, 168|184, 181, 177|192, 200, 201|200, 205, 208|
-|Strings|51, 46, 50|51, 46, 54|64, 57, 67|66, 60, 64|
-|Vectors|228, 216, 216|224, 220, 208|212, 232, 236|232, 220, 232|
+|Test|Courier|QuickNet|QuickNet² 0.6.2|Celer `7af30d9`|Celer|
+|---|---|---|---|---|---|
+|Booleans|222|198.5|224|224|220|
+|Dict|88|92.5|92.5|102|**104**|
+|Entities|**168**|134|150|163.5|161|
+|Numbers|184|184|208|210|208|
+|Strings|57.5|58|67.5|70.5|71.5|
+|Vectors|224|228|232|232|232|
 
-By median: Celer leads or ties on Dict, Numbers, Strings and Vectors, ties
-Courier on Booleans (QuickNet² is 4% ahead), and trails Courier on Entities
-(138 against 160). Runs of unchanged code differed by up to 7%.
+Every run, Celer: Booleans 212, 232, 220, 220, 220, 228, 220, 216, 240, 232;
+Dict 105, 108, 102, 102, 101, 102, 106, 104, 106, 104; Entities 164, 160, 160,
+164, 161, 157, 164, 164, 161, 161; Numbers 201, 212, 208, 176, 212, 204, 208,
+212, 208, 196; Strings 71, 72, 68, 59, 74, 72, 75, 75, 66, 70; Vectors 236,
+228, 236, 220, 228, 232, 232, 236, 232, 216. Celer `7af30d9`: Booleans 232,
+224, 228, 216, 224, 204, 224, 220, 236, 224; Dict 100, 104, 96, 104, 97, 102,
+98, 102, 108, 110; Entities 163, 164, 164, 164, 160, 160, 164, 161, 164, 160;
+Numbers 204, 212, 212, 220, 216, 201, 201, 208, 204, 212; Strings 71, 71, 69,
+71, 69, 68, 71, 66, 70, 72; Vectors 232, 224, 240, 204, 232, 232, 240, 228,
+232, 224.
+
+Against the best other library: Dict is a win (+11.5). Strings leads by 4,
+one bench step, which is not a clear win. Booleans, Numbers and Vectors are
+draws: Booleans and Vectors sit at the frame cap, and Numbers is level with
+QuickNet², which allocates the same 1,036 bytes a message. Entities trails
+Courier by 7, for the reason below.
 
 ## Lune benchmark results
 
@@ -348,6 +363,89 @@ FPS: the last two rows are a draw, not a lead.
 - Per frame of 250 messages in the live game, the client spends about 2.1 ms
   encoding and the server 1.6 ms decoding plus the garbage collection of 4 MB of
   decoded tables. Other encoder and decoder designs measured no better.
+
+### Where the frame goes in Studio
+
+Diagnostic builds (never committed) run beside the real one in the same
+session, so each difference is one change. FPS, median of 3 runs:
+
+|Test|Celer|Server skips decoding|Notes|
+|---|---:|---:|---|
+|Booleans|232|228|At the 240 cap: every library lands between 216 and 236|
+|Dict|102|168|Decoding is about 3.9 ms of a 9.8 ms frame|
+|Entities|157|216|Decoding is about 1.7 ms of a 6.4 ms frame|
+|Numbers|200|220|About 0.45 ms|
+|Strings|72|148|About 7 ms of a 13.9 ms frame|
+|Vectors|216|216|At the cap|
+
+- The client's encoding is mostly off the critical path in Play Solo. On
+  Entities, sending cached bytes instead of encoding moved 157 to 164 FPS,
+  though the encoder costs about 2.6 ms a frame in Studio's VM. This is why
+  faster encoders moved Dict and Entities by nothing earlier. Time the
+  server's decode first.
+- Strings and Dict decoding is mostly creating strings (75,000 a frame on
+  Strings) and collecting them, which every library pays; the loop around it
+  is already one `string.unpack` per slice.
+
+### Entities: literal keys
+
+Courier generates code, so its decoder writes `{ id = a, x = b, ... }` with
+the field names in the bytecode. Luau looks those up through a slot predicted
+at compile time; a runtime schema can only use `t[key] = v`, a hash lookup,
+and Roblox clients have no `loadstring` to generate the code.
+
+Decoding 250 messages of 100 entities in Studio's VM, ms per frame, median of
+five:
+
+|Decoder|ms|
+|---|---:|
+|`table.clone(template)`, `readu8` per field (current)|5.04|
+|Constructor with runtime keys `{ [k1] = ... }`|5.23|
+|Constructor, `string.byte` six at a time|4.90|
+|`table.clone`, `string.byte`|4.94|
+|`table.clone`, `rawset`|5.21|
+|`{}`, `rawset`|7.37|
+|Literal keys (only possible with code generation)|4.38|
+
+In the live bench (3 runs, one session): Courier 164, Celer with the bench's
+field names written into its decoder 164, the same plus literal keys in the
+encoder 157, Celer 153, QuickNet² 152. Literal keys alone close the gap, and
+no runtime-key decoder measured faster than the current one, so Entities
+cannot be won with plain schemas. `Data.view`, `Data.columns` and
+`Data.refilled` go past this floor (see "Large struct arrays" in the README).
+
+### `u8` arrays: three encoders
+
+`string.char` over 512 or 4,096 values, lookup tables that pack four bytes
+per `writeu32` (`U8_B0[v] + U8_B1[w] + ...`, nil for anything but an integer
+0..255, so the lookup is also the check), and the clamping loop. Encoding 16
+arrays of 1,000 at load, ms:
+
+|Where|`string.char` 512|4,096|Lookup tables|Loop|
+|---|---:|---:|---:|---:|
+|Studio|0.060|0.055-0.082|0.24|0.36|
+|Lune interpreted|0.098|0.065|0.46|0.82|
+|Lune `@native`|0.089|0.062|0.18|0.15|
+
+Numbers in Studio, 10 runs with each forced: lookup tables 214 FPS, the
+probe's choice 212, `string.char` forced 204, loop 128, QuickNet² 208. The
+probe chose `string.char` in all four play sessions where it was printed, so
+two builds running the same encoder most likely differed by 8 FPS: the lookup
+tables' lead is within noise, and the probe keeps choosing by time. The probe
+changes the sample arrays between passes: re-encoding the same arrays let
+`string.char` find its earlier strings still interned and allocate nothing.
+`Config.U8EncodeMode` forces one.
+
+### Booleans
+
+Decoding reads six bytes at a time through a 12-bit table (4,096 rows of 12
+booleans in one flat table, four `table.move` calls per 48 values) instead of
+eight rows of eight. Encoding walks four 4-bit trees (60 tables) instead of
+one 8-bit tree (511). Both are built on first use. Lune interpreted 10.28 ->
+9.08 ms a frame. In Studio a 3-run session showed 216 -> 228 FPS, but 10 runs
+gave 224 before and 220 after: Booleans sits at the cap, where Courier,
+QuickNet² and Celer all land between 216 and 240, and the server-decode
+diagnostic above shows decoding no longer limits it.
 
 ## Milestone 1
 
