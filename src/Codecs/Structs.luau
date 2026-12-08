@@ -508,21 +508,23 @@ function Structs.compileU8StructArray(structCodec: any, config: any, hints: any,
 		return o
 	end
 
-	-- LUT-packed 6-u8 rows (3 writeu32 per 2 structs): skips clamping comparisons
+	-- LUT-packed 6-u8 rows (6 writeu32 per 4 structs): skips clamping comparisons
 	-- when all fields are integers 0..255; bad/fractional/OOB values raise and fall back.
 	local function writeUsualRowsLut(buf: buffer, o: number, val: { any }, n: number): number
 		local lk1, lk2, lk3, lk4, lk5, lk6 = k1, k2, k3, k4, k5, k6
 		local b0, b1, b2, b3 = U8_B0, U8_B1, U8_B2, U8_B3
-		local i = 1
-		while i + 1 <= n do
-			local a, b = val[i], val[i + 1]
+		local n4 = n - (n % 4)
+		for i = 1, n4, 4 do
+			local a, b, c, d = val[i], val[i + 1], val[i + 2], val[i + 3]
 			writeu32(buf, o, b0[a[lk1]] + b1[a[lk2]] + b2[a[lk3]] + b3[a[lk4]])
 			writeu32(buf, o + 4, b0[a[lk5]] + b1[a[lk6]] + b2[b[lk1]] + b3[b[lk2]])
 			writeu32(buf, o + 8, b0[b[lk3]] + b1[b[lk4]] + b2[b[lk5]] + b3[b[lk6]])
-			o += 12
-			i += 2
+			writeu32(buf, o + 12, b0[c[lk1]] + b1[c[lk2]] + b2[c[lk3]] + b3[c[lk4]])
+			writeu32(buf, o + 16, b0[c[lk5]] + b1[c[lk6]] + b2[d[lk1]] + b3[d[lk2]])
+			writeu32(buf, o + 20, b0[d[lk3]] + b1[d[lk4]] + b2[d[lk5]] + b3[d[lk6]])
+			o += 24
 		end
-		if i <= n then
+		for i = n4 + 1, n do
 			local a = val[i]
 			writeu32(buf, o, b0[a[lk1]] + b1[a[lk2]] + b2[a[lk3]] + b3[a[lk4]])
 			writeu16(buf, o + 4, b0[a[lk5]] + b1[a[lk6]])
@@ -599,35 +601,6 @@ function Structs.compileU8StructArray(structCodec: any, config: any, hints: any,
 		return o
 	end
 
-	local function decodeStrByteCore(raw: string, p: number, count: number): { any }
-		local out = tableCreate(count)
-		local lk1, lk2, lk3, lk4, lk5, lk6, ltmpl = k1, k2, k3, k4, k5, k6, template
-		local i = 1
-		while i + 4 <= count do
-			local a1, a2, a3, a4, a5, a6,
-				b1, b2, b3, b4, b5, b6,
-				c1, c2, c3, c4, c5, c6,
-				d1, d2, d3, d4, d5, d6,
-				e1, e2, e3, e4, e5, e6 = stringByte(raw, p, p + 29)
-			local t1 = tableClone(ltmpl); t1[lk1] = a1; t1[lk2] = a2; t1[lk3] = a3; t1[lk4] = a4; t1[lk5] = a5; t1[lk6] = a6; out[i] = t1
-			local t2 = tableClone(ltmpl); t2[lk1] = b1; t2[lk2] = b2; t2[lk3] = b3; t2[lk4] = b4; t2[lk5] = b5; t2[lk6] = b6; out[i + 1] = t2
-			local t3 = tableClone(ltmpl); t3[lk1] = c1; t3[lk2] = c2; t3[lk3] = c3; t3[lk4] = c4; t3[lk5] = c5; t3[lk6] = c6; out[i + 2] = t3
-			local t4 = tableClone(ltmpl); t4[lk1] = d1; t4[lk2] = d2; t4[lk3] = d3; t4[lk4] = d4; t4[lk5] = d5; t4[lk6] = d6; out[i + 3] = t4
-			local t5 = tableClone(ltmpl); t5[lk1] = e1; t5[lk2] = e2; t5[lk3] = e3; t5[lk4] = e4; t5[lk5] = e5; t5[lk6] = e6; out[i + 4] = t5
-			p += 30
-			i += 5
-		end
-		while i <= count do
-			local a1, a2, a3, a4, a5, a6 = stringByte(raw, p, p + 5)
-			local t1 = tableClone(ltmpl)
-			t1[lk1] = a1; t1[lk2] = a2; t1[lk3] = a3; t1[lk4] = a4; t1[lk5] = a5; t1[lk6] = a6
-			out[i] = t1
-			p += 6
-			i += 1
-		end
-		return out
-	end
-
 	local function decodeStrByte(buf: buffer, off: number, limit: number): ({ any }, number)
 		if off + 2 > limit then
 			error("Celer: buffer underrun")
@@ -645,26 +618,31 @@ function Structs.compileU8StructArray(structCodec: any, config: any, hints: any,
 			return {}, o
 		end
 		local raw = readstring(buf, o, totalBytes)
-		return decodeStrByteCore(raw, 1, count), o + totalBytes
-	end
-
-	local function decodeStrByteWithRaw(buf: buffer, off: number, limit: number, bigRaw: string, rawBase: number): ({ any }, number)
-		if off + 2 > limit then
-			error("Celer: buffer underrun")
+		local p = 1
+		local out = tableCreate(count)
+		local lk1, lk2, lk3, lk4, lk5, lk6, ltmpl = k1, k2, k3, k4, k5, k6, template
+		local n5 = count - (count % 5)
+		for i = 1, n5, 5 do
+			local a1, a2, a3, a4, a5, a6,
+				b1, b2, b3, b4, b5, b6,
+				c1, c2, c3, c4, c5, c6,
+				d1, d2, d3, d4, d5, d6,
+				e1, e2, e3, e4, e5, e6 = stringByte(raw, p, p + 29)
+			local t1 = tableClone(ltmpl); t1[lk1] = a1; t1[lk2] = a2; t1[lk3] = a3; t1[lk4] = a4; t1[lk5] = a5; t1[lk6] = a6; out[i] = t1
+			local t2 = tableClone(ltmpl); t2[lk1] = b1; t2[lk2] = b2; t2[lk3] = b3; t2[lk4] = b4; t2[lk5] = b5; t2[lk6] = b6; out[i + 1] = t2
+			local t3 = tableClone(ltmpl); t3[lk1] = c1; t3[lk2] = c2; t3[lk3] = c3; t3[lk4] = c4; t3[lk5] = c5; t3[lk6] = c6; out[i + 2] = t3
+			local t4 = tableClone(ltmpl); t4[lk1] = d1; t4[lk2] = d2; t4[lk3] = d3; t4[lk4] = d4; t4[lk5] = d5; t4[lk6] = d6; out[i + 3] = t4
+			local t5 = tableClone(ltmpl); t5[lk1] = e1; t5[lk2] = e2; t5[lk3] = e3; t5[lk4] = e4; t5[lk5] = e5; t5[lk6] = e6; out[i + 4] = t5
+			p += 30
 		end
-		local count = readu16(buf, off)
-		if count > maxArrayLen then
-			error(`Celer: decoded array length {count} exceeds limit {maxArrayLen}`)
+		for i = n5 + 1, count do
+			local a1, a2, a3, a4, a5, a6 = stringByte(raw, p, p + 5)
+			local t1 = tableClone(ltmpl)
+			t1[lk1] = a1; t1[lk2] = a2; t1[lk3] = a3; t1[lk4] = a4; t1[lk5] = a5; t1[lk6] = a6
+			out[i] = t1
+			p += 6
 		end
-		local o = off + 2
-		local totalBytes = count * 6
-		if o + totalBytes > limit then
-			error("Celer: buffer underrun")
-		end
-		if count == 0 then
-			return {}, o
-		end
-		return decodeStrByteCore(bigRaw, o - rawBase, count), o + totalBytes
+		return out, o + totalBytes
 	end
 
 	local function decodeLoop(buf: buffer, off: number, limit: number): ({ any }, number)
@@ -724,7 +702,6 @@ function Structs.compileU8StructArray(structCodec: any, config: any, hints: any,
 		end,
 		encode = encode,
 		decode = if useStrDec then decodeStrByte else decodeLoop,
-		decodeWithRaw = if useStrDec then decodeStrByteWithRaw else nil,
 	}
 end
 

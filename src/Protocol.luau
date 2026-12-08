@@ -14,9 +14,13 @@ local Protocol = {}
 local readu8 = buffer.readu8
 local writeu8 = buffer.writeu8
 local readu16 = buffer.readu16
-local readstring = buffer.readstring
 local bufCreate = buffer.create
 local bufLen = buffer.len
+
+local qWriteSized1 = Queue.writeSized1
+local qWriteVar1 = Queue.writeVar1
+local qWriteFixed = Queue.writeFixed
+local qWriteVar = Queue.writeVar
 
 local errorHandler = Signal._errorHandler
 local warnFn = Signal._warnFn
@@ -143,9 +147,9 @@ local function makeServerFires(runtime: any, ev: any)
 		end
 		local q = getTargetQueue(runtime, player, isUnreliable)
 		if fixedSize ~= nil then
-			q:writeFixed(eventId, nil, fixedSize, hasInstance, encode, ...)
+			qWriteFixed(q, eventId, nil, fixedSize, hasInstance, encode, ...)
 		else
-			q:writeVar(eventId, nil, encode, ...)
+			qWriteVar(q, eventId, nil, encode, ...)
 		end
 		if runtime._hbConn == nil then
 			ensureHeartbeat(runtime)
@@ -161,9 +165,9 @@ local function makeServerFires(runtime: any, ev: any)
 		end
 		local q = getTargetQueue(runtime, player, isUnreliable)
 		if sizeFn1 ~= nil and not hasInstance then
-			q:writeSized1(eventId, sizeFn1, enc1, a1)
+			qWriteSized1(q, eventId, sizeFn1, enc1, a1)
 		else
-			q:writeVar1(eventId, enc1, hasInstance, a1)
+			qWriteVar1(q, eventId, enc1, hasInstance, a1)
 		end
 		if runtime._hbConn == nil then
 			ensureHeartbeat(runtime)
@@ -182,11 +186,11 @@ local function makeServerFires(runtime: any, ev: any)
 				if p ~= skipPlayer and p ~= nil and not isPlayerRemoved(runtime, p) then
 					local q = getTargetQueue(runtime, p, isUnreliable)
 					if fixedSize ~= nil then
-						q:writeFixed(eventId, nil, fixedSize, true, encode, ...)
+						qWriteFixed(q, eventId, nil, fixedSize, true, encode, ...)
 					elseif enc1 ~= nil then
-						q:writeVar1(eventId, enc1, true, ...)
+						qWriteVar1(q, eventId, enc1, true, ...)
 					else
-						q:writeVar(eventId, nil, encode, ...)
+						qWriteVar(q, eventId, nil, encode, ...)
 					end
 					wrote = true
 				end
@@ -213,13 +217,13 @@ local function makeServerFires(runtime: any, ev: any)
 		if activeCount == 1 then
 			local q = getTargetQueue(runtime, singleTarget, isUnreliable)
 			if fixedSize ~= nil then
-				q:writeFixed(eventId, nil, fixedSize, false, encode, ...)
+				qWriteFixed(q, eventId, nil, fixedSize, false, encode, ...)
 			elseif sizeFn1 ~= nil then
-				q:writeSized1(eventId, sizeFn1, enc1, ...)
+				qWriteSized1(q, eventId, sizeFn1, enc1, ...)
 			elseif enc1 ~= nil then
-				q:writeVar1(eventId, enc1, false, ...)
+				qWriteVar1(q, eventId, enc1, false, ...)
 			else
-				q:writeVar(eventId, nil, encode, ...)
+				qWriteVar(q, eventId, nil, encode, ...)
 			end
 			if runtime._hbConn == nil then
 				ensureHeartbeat(runtime)
@@ -328,13 +332,13 @@ local function makeClientFire(runtime: any, ev: any)
 		if fixedSize ~= nil then
 			ev.FireServer = function(_self: any)
 				q.maxPacketSize = if isUnreliable then Config.MaxUnreliablePacketSize else Config.MaxPacketSize
-				q:writeFixed(eventId, nil, fixedSize, hasInstance, encode)
+				qWriteFixed(q, eventId, nil, fixedSize, hasInstance, encode)
 				if runtime._hbConn == nil then ensureHeartbeat(runtime) end
 			end
 		else
 			ev.FireServer = function(_self: any)
 				q.maxPacketSize = if isUnreliable then Config.MaxUnreliablePacketSize else Config.MaxPacketSize
-				q:writeVar(eventId, nil, encode)
+				qWriteVar(q, eventId, nil, encode)
 				if runtime._hbConn == nil then ensureHeartbeat(runtime) end
 			end
 		end
@@ -342,7 +346,7 @@ local function makeClientFire(runtime: any, ev: any)
 		if fixedSize ~= nil then
 			ev.FireServer = function(_self: any, a1: any)
 				q.maxPacketSize = if isUnreliable then Config.MaxUnreliablePacketSize else Config.MaxPacketSize
-				q:writeFixed(eventId, nil, fixedSize, hasInstance, encode, a1)
+				qWriteFixed(q, eventId, nil, fixedSize, hasInstance, encode, a1)
 				if runtime._hbConn == nil then ensureHeartbeat(runtime) end
 			end
 		else
@@ -352,13 +356,13 @@ local function makeClientFire(runtime: any, ev: any)
 			if sizeFn1 ~= nil and not hasInstance then
 				ev.FireServer = function(_self: any, a1: any)
 					q.maxPacketSize = if isUnreliable then Config.MaxUnreliablePacketSize else Config.MaxPacketSize
-					q:writeSized1(eventId, sizeFn1, enc1, a1)
+					qWriteSized1(q, eventId, sizeFn1, enc1, a1)
 					if runtime._hbConn == nil then ensureHeartbeat(runtime) end
 				end
 			else
 				ev.FireServer = function(_self: any, a1: any)
 					q.maxPacketSize = if isUnreliable then Config.MaxUnreliablePacketSize else Config.MaxPacketSize
-					q:writeVar1(eventId, enc1, hasInstance, a1)
+					qWriteVar1(q, eventId, enc1, hasInstance, a1)
 					if runtime._hbConn == nil then ensureHeartbeat(runtime) end
 				end
 			end
@@ -367,13 +371,13 @@ local function makeClientFire(runtime: any, ev: any)
 		if fixedSize ~= nil then
 			ev.FireServer = function(_self: any, a1: any, a2: any)
 				q.maxPacketSize = if isUnreliable then Config.MaxUnreliablePacketSize else Config.MaxPacketSize
-				q:writeFixed(eventId, nil, fixedSize, hasInstance, encode, a1, a2)
+				qWriteFixed(q, eventId, nil, fixedSize, hasInstance, encode, a1, a2)
 				if runtime._hbConn == nil then ensureHeartbeat(runtime) end
 			end
 		else
 			ev.FireServer = function(_self: any, a1: any, a2: any)
 				q.maxPacketSize = if isUnreliable then Config.MaxUnreliablePacketSize else Config.MaxPacketSize
-				q:writeVar(eventId, nil, encode, a1, a2)
+				qWriteVar(q, eventId, nil, encode, a1, a2)
 				if runtime._hbConn == nil then ensureHeartbeat(runtime) end
 			end
 		end
@@ -381,13 +385,13 @@ local function makeClientFire(runtime: any, ev: any)
 		if fixedSize ~= nil then
 			ev.FireServer = function(_self: any, a1: any, a2: any, a3: any)
 				q.maxPacketSize = if isUnreliable then Config.MaxUnreliablePacketSize else Config.MaxPacketSize
-				q:writeFixed(eventId, nil, fixedSize, hasInstance, encode, a1, a2, a3)
+				qWriteFixed(q, eventId, nil, fixedSize, hasInstance, encode, a1, a2, a3)
 				if runtime._hbConn == nil then ensureHeartbeat(runtime) end
 			end
 		else
 			ev.FireServer = function(_self: any, a1: any, a2: any, a3: any)
 				q.maxPacketSize = if isUnreliable then Config.MaxUnreliablePacketSize else Config.MaxPacketSize
-				q:writeVar(eventId, nil, encode, a1, a2, a3)
+				qWriteVar(q, eventId, nil, encode, a1, a2, a3)
 				if runtime._hbConn == nil then ensureHeartbeat(runtime) end
 			end
 		end
@@ -395,13 +399,13 @@ local function makeClientFire(runtime: any, ev: any)
 		if fixedSize ~= nil then
 			ev.FireServer = function(_self: any, ...: any)
 				q.maxPacketSize = if isUnreliable then Config.MaxUnreliablePacketSize else Config.MaxPacketSize
-				q:writeFixed(eventId, nil, fixedSize, hasInstance, encode, ...)
+				qWriteFixed(q, eventId, nil, fixedSize, hasInstance, encode, ...)
 				if runtime._hbConn == nil then ensureHeartbeat(runtime) end
 			end
 		else
 			ev.FireServer = function(_self: any, ...: any)
 				q.maxPacketSize = if isUnreliable then Config.MaxUnreliablePacketSize else Config.MaxPacketSize
-				q:writeVar(eventId, nil, encode, ...)
+				qWriteVar(q, eventId, nil, encode, ...)
 				if runtime._hbConn == nil then ensureHeartbeat(runtime) end
 			end
 		end
@@ -454,9 +458,6 @@ local function acquireBatchState()
 		instances = nil :: any,
 		runCount = 0,
 		dec = nil :: any,
-		decRaw = nil :: any,
-		raw = nil :: any,
-		rawBase = 0,
 	}
 end
 
@@ -467,8 +468,6 @@ local function releaseBatchState(st: any)
 	st.buf = nil
 	st.instances = nil
 	st.dec = nil
-	st.decRaw = nil
-	st.raw = nil
 	st._next = freeBatchState
 	freeBatchState = st
 end
@@ -501,57 +500,33 @@ local function runFast0(st: any)
 end
 
 local function runFast1(st: any)
-	local fn, sig, buf, limit, instances, runCount = st.fn, st.sig, st.buf, st.limit, st.instances, st.runCount
-	local dec, decRaw, raw, rawBase = st.dec, st.decRaw, st.raw, st.rawBase
+	local fn, sig, buf, limit, instances, runCount, dec = st.fn, st.sig, st.buf, st.limit, st.instances, st.runCount, st.dec
 	local o = st.offset
+	local idx = st.idx
 	if st.isServer then
 		local player = st.player
-		if raw ~= nil then
-			while st.idx <= runCount do
-				local v1
-				v1, o = decRaw(buf, o, limit, raw, rawBase)
-				st.offset = o
-				st.idx += 1
-				st.inListener = true
-				fn(player, v1)
-				st.inListener = false
-				if sig._singleFn ~= fn then break end
-			end
-		else
-			while st.idx <= runCount do
-				local v1
-				v1, o = dec(buf, o, limit, instances)
-				st.offset = o
-				st.idx += 1
-				st.inListener = true
-				fn(player, v1)
-				st.inListener = false
-				if sig._singleFn ~= fn then break end
-			end
+		while idx <= runCount do
+			local v1
+			v1, o = dec(buf, o, limit, instances)
+			st.offset = o
+			idx += 1
+			st.idx = idx
+			st.inListener = true
+			fn(player, v1)
+			st.inListener = false
+			if sig._singleFn ~= fn then break end
 		end
 	else
-		if raw ~= nil then
-			while st.idx <= runCount do
-				local v1
-				v1, o = decRaw(buf, o, limit, raw, rawBase)
-				st.offset = o
-				st.idx += 1
-				st.inListener = true
-				fn(v1)
-				st.inListener = false
-				if sig._singleFn ~= fn then break end
-			end
-		else
-			while st.idx <= runCount do
-				local v1
-				v1, o = dec(buf, o, limit, instances)
-				st.offset = o
-				st.idx += 1
-				st.inListener = true
-				fn(v1)
-				st.inListener = false
-				if sig._singleFn ~= fn then break end
-			end
+		while idx <= runCount do
+			local v1
+			v1, o = dec(buf, o, limit, instances)
+			st.offset = o
+			idx += 1
+			st.idx = idx
+			st.inListener = true
+			fn(v1)
+			st.inListener = false
+			if sig._singleFn ~= fn then break end
 		end
 	end
 end
@@ -702,9 +677,6 @@ local function tryFastBatch(
 	instances: { any }?,
 	runCount: number,
 	dec: any,
-	decRaw: any,
-	raw: string?,
-	rawBase: number,
 	runFastFn: (any) -> ()
 ): (number, number)
 	local st = acquireBatchState()
@@ -720,9 +692,6 @@ local function tryFastBatch(
 	st.instances = instances
 	st.runCount = runCount
 	st.dec = dec
-	st.decRaw = decRaw
-	st.raw = raw
-	st.rawBase = rawBase
 	local decodeErr = runBatchFast(st, runFastFn)
 	local nextIdx = st.idx
 	local nextOff = st.offset
@@ -745,7 +714,7 @@ local function makeEventDispatch(runtime: any, ev: any)
 			local hasRate = isServer and ev._rateMax ~= nil
 			local idx = 1
 			if not hasRate and sig._singleFn ~= nil then
-				idx, offset = tryFastBatch(isServer, sig, player, buf, offset, limit, instances, runCount, dec, nil, nil, 0, runFast0)
+				idx, offset = tryFastBatch(isServer, sig, player, buf, offset, limit, instances, runCount, dec, runFast0)
 			end
 			for _ = idx, runCount do
 				local allowed = not hasRate or checkRateLimit(ev, player)
@@ -757,40 +726,19 @@ local function makeEventDispatch(runtime: any, ev: any)
 			return offset
 		end
 	elseif argCount == 1 then
-		local codec1 = codec.codecs[1]
-		local one = codec1.decode
-		local decRaw = codec1.decodeWithRaw
+		local one = codec.codecs[1].decode
 		ev._dispatchBatch = function(player: any, buf: buffer, offset: number, limit: number, instances: { any }?, runCount: number): number
-			local raw: string? = nil
-			local rawBase = 0
-			if decRaw ~= nil and runCount > 1 and limit > offset then
-				raw = readstring(buf, offset, limit - offset)
-				rawBase = offset - 1
-			end
 			local hasRate = isServer and ev._rateMax ~= nil
 			local idx = 1
 			if not hasRate and sig._singleFn ~= nil then
-				idx, offset = tryFastBatch(isServer, sig, player, buf, offset, limit, instances, runCount, one, decRaw, raw, rawBase, runFast1)
+				idx, offset = tryFastBatch(isServer, sig, player, buf, offset, limit, instances, runCount, one, runFast1)
 			end
-			if idx <= runCount then
-				if raw ~= nil then
-					for _ = idx, runCount do
-						local allowed = not hasRate or checkRateLimit(ev, player)
-						local a1
-						a1, offset = decRaw(buf, offset, limit, raw, rawBase)
-						if allowed and sig._head ~= nil then
-							if isServer then sig:Fire(player, a1) else sig:Fire(a1) end
-						end
-					end
-				else
-					for _ = idx, runCount do
-						local allowed = not hasRate or checkRateLimit(ev, player)
-						local a1
-						a1, offset = one(buf, offset, limit, instances)
-						if allowed and sig._head ~= nil then
-							if isServer then sig:Fire(player, a1) else sig:Fire(a1) end
-						end
-					end
+			for _ = idx, runCount do
+				local allowed = not hasRate or checkRateLimit(ev, player)
+				local a1
+				a1, offset = one(buf, offset, limit, instances)
+				if allowed and sig._head ~= nil then
+					if isServer then sig:Fire(player, a1) else sig:Fire(a1) end
 				end
 			end
 			return offset
@@ -800,7 +748,7 @@ local function makeEventDispatch(runtime: any, ev: any)
 			local hasRate = isServer and ev._rateMax ~= nil
 			local idx = 1
 			if not hasRate and sig._singleFn ~= nil then
-				idx, offset = tryFastBatch(isServer, sig, player, buf, offset, limit, instances, runCount, dec, nil, nil, 0, runFast2)
+				idx, offset = tryFastBatch(isServer, sig, player, buf, offset, limit, instances, runCount, dec, runFast2)
 			end
 			for _ = idx, runCount do
 				local allowed = not hasRate or checkRateLimit(ev, player)
@@ -817,7 +765,7 @@ local function makeEventDispatch(runtime: any, ev: any)
 			local hasRate = isServer and ev._rateMax ~= nil
 			local idx = 1
 			if not hasRate and sig._singleFn ~= nil then
-				idx, offset = tryFastBatch(isServer, sig, player, buf, offset, limit, instances, runCount, dec, nil, nil, 0, runFast3)
+				idx, offset = tryFastBatch(isServer, sig, player, buf, offset, limit, instances, runCount, dec, runFast3)
 			end
 			for _ = idx, runCount do
 				local allowed = not hasRate or checkRateLimit(ev, player)
@@ -834,7 +782,7 @@ local function makeEventDispatch(runtime: any, ev: any)
 			local hasRate = isServer and ev._rateMax ~= nil
 			local idx = 1
 			if not hasRate and sig._singleFn ~= nil then
-				idx, offset = tryFastBatch(isServer, sig, player, buf, offset, limit, instances, runCount, dec, nil, nil, 0, runFast4)
+				idx, offset = tryFastBatch(isServer, sig, player, buf, offset, limit, instances, runCount, dec, runFast4)
 			end
 			for _ = idx, runCount do
 				local allowed = not hasRate or checkRateLimit(ev, player)
@@ -851,7 +799,7 @@ local function makeEventDispatch(runtime: any, ev: any)
 			local hasRate = isServer and ev._rateMax ~= nil
 			local idx = 1
 			if not hasRate and sig._singleFn ~= nil then
-				idx, offset = tryFastBatch(isServer, sig, player, buf, offset, limit, instances, runCount, dec, nil, nil, 0, runFast5)
+				idx, offset = tryFastBatch(isServer, sig, player, buf, offset, limit, instances, runCount, dec, runFast5)
 			end
 			for _ = idx, runCount do
 				local allowed = not hasRate or checkRateLimit(ev, player)

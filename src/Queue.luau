@@ -403,8 +403,15 @@ function Queue:writeSized1(
 	end
 
 	if not specSealed then
-		local newOff = encode1(buf, savedOffset + headerBytes, a1, self.instances)
-		commitRun(self, true, continuing, eventId, savedOffset, newOff)
+		self.offset = encode1(buf, savedOffset + headerBytes, a1, self.instances)
+		self.callCount += 1
+		if continuing then
+			self._runCount += 1
+		else
+			self._runEventId = eventId
+			self._runCount = 1
+			self._runCountOff = savedOffset + 1
+		end
 		return
 	end
 

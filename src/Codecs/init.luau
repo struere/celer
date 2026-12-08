@@ -142,13 +142,36 @@ local function runLoadProbe()
 	end, function()
 		entArrLoop.encode(probeBuf, 0, entSample, {})
 	end)
-	local entRaw = buffer.readstring(probeBuf, 0, entLimit)
-	local entDecFast = entArrStr.decodeWithRaw
+	local entRaw = buffer.readstring(probeBuf, 2, 600)
+	local readu8 = buffer.readu8
+	local stringByte = string.byte
+	local sink = 0
 	local dtEntDecStr, dtEntDecLoop = timePair(20, function()
-		entDecFast(probeBuf, 0, entLimit, entRaw, -1)
+		local acc = 0
+		for p = 1, 600, 30 do
+			local a1, a2, a3, a4, a5, a6,
+				b1, b2, b3, b4, b5, b6,
+				c1, c2, c3, c4, c5, c6,
+				d1, d2, d3, d4, d5, d6,
+				e1, e2, e3, e4, e5, e6 = stringByte(entRaw, p, p + 29)
+			acc += a1 + a2 + a3 + a4 + a5 + a6
+				+ b1 + b2 + b3 + b4 + b5 + b6
+				+ c1 + c2 + c3 + c4 + c5 + c6
+				+ d1 + d2 + d3 + d4 + d5 + d6
+				+ e1 + e2 + e3 + e4 + e5 + e6
+		end
+		sink = acc
 	end, function()
-		entArrLoop.decode(probeBuf, 0, entLimit)
+		local acc = 0
+		for o = 2, 596, 6 do
+			acc += readu8(probeBuf, o) + readu8(probeBuf, o + 1) + readu8(probeBuf, o + 2)
+				+ readu8(probeBuf, o + 3) + readu8(probeBuf, o + 4) + readu8(probeBuf, o + 5)
+		end
+		sink = acc
 	end)
+	if sink < 0 then
+		error("unreachable")
+	end
 
 	-- 4. string -> u8 dict probe
 	local dictStr = Collections.compileMap(strPrim, u8Prim, cfg, strHints)
@@ -217,7 +240,7 @@ local function runLoadProbe()
 
 	-- Apply 0.95x margin to single-string u8Array and 0.75x to multi-allocating pack paths (see dict decode below).
 	local useLutEnt = dtEntEncStr < dtEntEncLoop * 0.90
-	local useStrDecEnt = dtEntDecStr < dtEntDecLoop * 0.95
+	local useStrDecEnt = dtEntDecStr < dtEntDecLoop * 0.70
 	return {
 		hasVector3Builtin = hasV3,
 		useStringForU8Array = dtU8Str < dtU8Loop * 0.95,
