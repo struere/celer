@@ -18,6 +18,7 @@ export type Config = {
 	FastPathMode: "auto" | "string" | "loop",
 	BoolDecodeMode: "auto" | "rows" | "btest",
 	BoolEncodeMode: "auto" | "tree" | "branch",
+	U8EncodeMode: "auto" | "char" | "lut" | "loop",
 	MaxSchemaDepth: number,
 }
 
@@ -38,6 +39,7 @@ local Config: Config = {
 	FastPathMode = "auto",
 	BoolDecodeMode = "auto",
 	BoolEncodeMode = "auto",
+	U8EncodeMode = "auto",
 	MaxSchemaDepth = 32,
 }
 

@@ -260,3 +260,4 @@ to the client.
 | `FastPathMode` | `"auto"` | `"string"` or `"loop"` forces a codec path; `"auto"` times both at load. |
 | `BoolDecodeMode` | `"auto"` | `"rows"` or `"btest"`, likewise for decoding boolean arrays. |
 | `BoolEncodeMode` | `"auto"` | `"tree"` or `"branch"`, for encoding them. |
+| `U8EncodeMode` | `"auto"` | `"char"` (`string.char`, fastest alone, a string of garbage per array), `"lut"` (lookup tables, no garbage) or `"loop"`, for encoding `NumberU8` arrays. Only `"char"` takes a numeric string such as `"65"`. |

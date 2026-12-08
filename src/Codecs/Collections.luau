@@ -20,16 +20,22 @@ local tableClone = table.clone
 local tableClear = table.clear
 local tableMove = table.move
 local tableUnpack = table.unpack
-local stringChar = string.char
 local stringByte = string.byte
 local stringPack = string.pack
 local stringUnpack = string.unpack
 local stringRep = string.rep
+local stringChar = string.char
 local clamp = math.clamp
+local band = bit32.band
 local btest = bit32.btest
 local rshift = bit32.rshift
+local extract = bit32.extract
+local stringFind = string.find
 
-local U8_SLICE = 4096
+-- string.char builds a result over 512 bytes in a heap buffer: 512 values a
+-- call leave less garbage, 4096 make fewer calls. The load probe picks.
+local U8_CHAR_SLICE = 512
+local U8_DECODE_SLICE = 4096
 local STR_SLICE = 512
 local DICT_PAIR_SLICE = 256
 
@@ -47,19 +53,31 @@ local function slowClampU8(v: any): number
 	return clamp(v, 0, 255)
 end
 
--- Precompute 256 8-boolean lookup rows for byte-at-a-time boolean array decoding.
-local BOOL_ROWS: { { boolean } } = {}
-for b = 0, 255 do
-	BOOL_ROWS[b] = {
-		btest(b, 1),
-		btest(b, 2),
-		btest(b, 4),
-		btest(b, 8),
-		btest(b, 16),
-		btest(b, 32),
-		btest(b, 64),
-		btest(b, 128),
-	}
+-- Flat 12-bit lookup table (4096 * 12 booleans in one table, zero child tables).
+-- Lazy so @native and client-only runtimes never allocate it.
+local BOOL_FLAT12: { boolean }? = nil
+local function getBoolFlat12(): { boolean }
+	if BOOL_FLAT12 == nil then
+		local flat = tableCreate(4096 * 12)
+		local idx = 1
+		for v = 0, 4095 do
+			flat[idx] = btest(v, 1)
+			flat[idx + 1] = btest(v, 2)
+			flat[idx + 2] = btest(v, 4)
+			flat[idx + 3] = btest(v, 8)
+			flat[idx + 4] = btest(v, 16)
+			flat[idx + 5] = btest(v, 32)
+			flat[idx + 6] = btest(v, 64)
+			flat[idx + 7] = btest(v, 128)
+			flat[idx + 8] = btest(v, 256)
+			flat[idx + 9] = btest(v, 512)
+			flat[idx + 10] = btest(v, 1024)
+			flat[idx + 11] = btest(v, 2048)
+			idx += 12
+		end
+		BOOL_FLAT12 = flat
+	end
+	return BOOL_FLAT12 :: { boolean }
 end
 
 local FMT_S1: { [number]: string } = {}
@@ -109,7 +127,18 @@ local function newStringMap(count: number): { [any]: any }
 	return tableClone(template)
 end
 
-local function compileU8Array(maxArrayLen: number, useString: boolean)
+-- U8_Bk[v] is v shifted into byte k of a u32, for integers 0..255 only: any
+-- other value finds nil and the arithmetic raises, so four lookups both check
+-- and pack four bytes. No garbage, unlike string.char (1 KB a message on Numbers).
+local U8_B0, U8_B1, U8_B2, U8_B3 = tableCreate(256), tableCreate(256), tableCreate(256), tableCreate(256)
+for v = 0, 255 do
+	U8_B0[v] = v
+	U8_B1[v] = v * 256
+	U8_B2[v] = v * 65536
+	U8_B3[v] = v * 16777216
+end
+
+local function compileU8Array(maxArrayLen: number, encodeMode: string, charSlice: number, useStringDecode: boolean)
 	local function writeClampSlice(buf: buffer, o: number, val: { any }, s: number, e: number): number
 		for i = s, e do
 			local x = val[i]
@@ -139,7 +168,42 @@ local function compileU8Array(maxArrayLen: number, useString: boolean)
 		return writeClampSlice(buf, off + 2, val, 1, n)
 	end
 
-	local function encodeString(buf: buffer, off: number, val: any): number
+	local function writeLut(buf: buffer, o: number, val: { any }, n: number): number
+		local b0, b1, b2, b3 = U8_B0, U8_B1, U8_B2, U8_B3
+		local n8 = n - n % 8
+		for i = 1, n8, 8 do
+			writeu32(buf, o, b0[val[i]] + b1[val[i + 1]] + b2[val[i + 2]] + b3[val[i + 3]])
+			writeu32(buf, o + 4, b0[val[i + 4]] + b1[val[i + 5]] + b2[val[i + 6]] + b3[val[i + 7]])
+			o += 8
+		end
+		for i = n8 + 1, n do
+			writeu8(buf, o, b0[val[i]] + 0)
+			o += 1
+		end
+		return o
+	end
+
+	-- One string per 512 values: fastest in time, but a string of garbage per message.
+	local function writeChars(buf: buffer, o: number, val: { any }, n: number): number
+		local i = 1
+		while i <= n do
+			local j = i + charSlice - 1
+			if j > n then
+				j = n
+			end
+			local len = j - i + 1
+			writestring(buf, o, stringChar(tableUnpack(val, i, j)), len)
+			o += len
+			i = j + 1
+		end
+		return o
+	end
+
+	local writeFast = if encodeMode == "char" then writeChars else writeLut
+
+	-- A value the fast writer refuses (fraction, out of range, not a number) makes
+	-- the whole array go again through the clamping loop, which reports wrong types.
+	local function encodeFast(buf: buffer, off: number, val: any): number
 		if type(val) ~= "table" then
 			error(`Celer: expected table for array, got {typeof(val)}`)
 		end
@@ -152,25 +216,14 @@ local function compileU8Array(maxArrayLen: number, useString: boolean)
 		if n == 0 then
 			return o
 		end
-		local i = 1
-		while i <= n do
-			local j = i + U8_SLICE - 1
-			if j > n then
-				j = n
-			end
-			local sliceLen = j - i + 1
-			local ok, s = pcall(stringChar, tableUnpack(val, i, j))
-			if ok then
-				-- Note: string.char coerces numeric strings like "65"; verify if slice failed or trust numeric fast path?
-				-- Even better: string.char throws on non-numbers or out-of-range ints. Only fallback loop is needed on error.
-				writestring(buf, o, s, sliceLen)
-				o += sliceLen
-			else
-				o = writeClampSlice(buf, o, val, i, j)
-			end
-			i = j + 1
+		local ok, res = pcall(writeFast, buf, o, val, n)
+		if ok then
+			return res
 		end
-		return o
+		if type(res) == "string" and stringFind(res, "buffer access out of bounds", 1, true) ~= nil then
+			error(res, 0)
+		end
+		return writeClampSlice(buf, o, val, 1, n)
 	end
 
 	local function decodeLoop(buf: buffer, off: number, limit: number): ({ number }, number)
@@ -209,7 +262,7 @@ local function compileU8Array(maxArrayLen: number, useString: boolean)
 		if count == 0 then
 			return {}, o
 		end
-		if count <= U8_SLICE then
+		if count <= U8_DECODE_SLICE then
 			local raw = readstring(buf, o, count)
 			return { stringByte(raw, 1, count) }, nextOff
 		end
@@ -217,7 +270,7 @@ local function compileU8Array(maxArrayLen: number, useString: boolean)
 		local remaining = count
 		local dst = 1
 		while remaining > 0 do
-			local chunk = if remaining > U8_SLICE then U8_SLICE else remaining
+			local chunk = if remaining > U8_DECODE_SLICE then U8_DECODE_SLICE else remaining
 			local raw = readstring(buf, o, chunk)
 			local t = { stringByte(raw, 1, chunk) }
 			tableMove(t, 1, chunk, dst, out)
@@ -232,13 +285,22 @@ local function compileU8Array(maxArrayLen: number, useString: boolean)
 		fixedSize = nil,
 		minSize = 2,
 		hasInstance = false,
-		encode = if useString then encodeString else encodeLoop,
-		decode = if useString then decodeString else decodeLoop,
+		sizeFn = function(val: any): number?
+			if type(val) == "table" then
+				local n = #val
+				if n <= maxArrayLen then
+					return 2 + n
+				end
+			end
+			return nil
+		end,
+		encode = if encodeMode == "loop" then encodeLoop else encodeFast,
+		decode = if useStringDecode then decodeString else decodeLoop,
 	}
 end
 
--- BYTES[a][b][c][d][e][f][g][h] is the byte those eight booleans make. Anything
--- but a boolean finds nil, so the lookup raises. 511 small tables.
+-- 4-bit nibble lookup trees (60 tiny tables total): NIBk[a][b][c][d] gives the
+-- shifted bitmask for 4 booleans. Lazy so @native runtimes pay zero GC cost.
 local function boolTree(depth: number, value: number, bit: number): any
 	if depth == 0 then
 		return value
@@ -248,19 +310,41 @@ local function boolTree(depth: number, value: number, bit: number): any
 		[true] = boolTree(depth - 1, value + bit, bit * 2),
 	}
 end
-local BYTES = boolTree(8, 0, 1)
 
--- `count` whole bytes, two at a time. About 30% faster than branching in
--- Roblox's interpreter, and several times slower natively, so it is probed.
-local function writeBoolBytesByTree(buf: buffer, o: number, val: { any }, count: number)
+local NIB0: any = nil
+local NIB1: any = nil
+local NIB2: any = nil
+local NIB3: any = nil
+
+local function getBoolNibs(): (any, any, any, any)
+	if NIB0 == nil then
+		NIB0 = boolTree(4, 0, 1)
+		NIB1 = boolTree(4, 0, 16)
+		NIB2 = boolTree(4, 0, 256)
+		NIB3 = boolTree(4, 0, 4096)
+	end
+	return NIB0, NIB1, NIB2, NIB3
+end
+
+function Collections.releaseProbeTables()
+	BOOL_FLAT12 = nil
+	NIB0 = nil
+	NIB1 = nil
+	NIB2 = nil
+	NIB3 = nil
+end
+
+-- `count` whole bytes, two at a time via 4-bit L1-resident nibble trees.
+local function writeBoolBytesByTree(buf: buffer, o: number, val: { any }, count: number, n0: any, n1: any, n2: any, n3: any)
 	local i = 1
 	for _ = 1, count // 2 do
 		writeu16(
 			buf,
 			o,
-			BYTES[val[i]][val[i + 1]][val[i + 2]][val[i + 3]][val[i + 4]][val[i + 5]][val[i + 6]][val[i + 7]]
-				+ 256
-					* BYTES[val[i + 8]][val[i + 9]][val[i + 10]][val[i + 11]][val[i + 12]][val[i + 13]][val[i + 14]][val[i + 15]]
+			n0[val[i]][val[i + 1]][val[i + 2]][val[i + 3]]
+				+ n1[val[i + 4]][val[i + 5]][val[i + 6]][val[i + 7]]
+				+ n2[val[i + 8]][val[i + 9]][val[i + 10]][val[i + 11]]
+				+ n3[val[i + 12]][val[i + 13]][val[i + 14]][val[i + 15]]
 		)
 		o += 2
 		i += 16
@@ -269,7 +353,8 @@ local function writeBoolBytesByTree(buf: buffer, o: number, val: { any }, count:
 		writeu8(
 			buf,
 			o,
-			BYTES[val[i]][val[i + 1]][val[i + 2]][val[i + 3]][val[i + 4]][val[i + 5]][val[i + 6]][val[i + 7]]
+			n0[val[i]][val[i + 1]][val[i + 2]][val[i + 3]]
+				+ n1[val[i + 4]][val[i + 5]][val[i + 6]][val[i + 7]]
 		)
 	end
 end
@@ -301,6 +386,9 @@ local function writeBoolBytesBranching(buf: buffer, o: number, val: { any }, cou
 end
 
 local function compileBoolArray(maxArrayLen: number, useRows: boolean, useTree: boolean)
+	local t12: { boolean }? = nil
+	local n0, n1, n2, n3: any = nil, nil, nil, nil
+
 	local function encode(buf: buffer, off: number, val: any): number
 		if type(val) ~= "table" then
 			error(`Celer: expected table for array, got {typeof(val)}`)
@@ -312,9 +400,16 @@ local function compileBoolArray(maxArrayLen: number, useRows: boolean, useTree: 
 		writeu16(buf, off, n)
 		local o = off + 2
 		local fullBytes = rshift(n, 3)
-		-- A failed tree lookup (not a boolean, or a buffer that has to grow) is
-		-- redone by the branching loop, which raises the right error.
-		if not (useTree and pcall(writeBoolBytesByTree, buf, o, val, fullBytes)) then
+		if useTree then
+			if n0 == nil then
+				n0, n1, n2, n3 = getBoolNibs()
+			end
+			-- A failed tree lookup (not a boolean, or a buffer that has to grow) is
+			-- redone by the branching loop, which raises the right error.
+			if not pcall(writeBoolBytesByTree, buf, o, val, fullBytes, n0, n1, n2, n3) then
+				writeBoolBytesBranching(buf, o, val, fullBytes)
+			end
+		else
 			writeBoolBytesBranching(buf, o, val, fullBytes)
 		end
 		o += fullBytes
@@ -352,19 +447,58 @@ local function compileBoolArray(maxArrayLen: number, useRows: boolean, useTree: 
 		if nextOff > limit then
 			error("Celer: buffer underrun")
 		end
+		if count == 0 then
+			return {}, o
+		end
+		local flat = t12
+		if flat == nil then
+			flat = getBoolFlat12()
+			t12 = flat
+		end
 		local out = tableCreate(count)
-		local fullBytes = rshift(count, 3)
 		local dst = 1
-		for _ = 1, fullBytes do
-			local row = BOOL_ROWS[readu8(buf, o)]
-			tableMove(row, 1, 8, dst, out)
-			o += 1
-			dst += 8
+		local blocks6 = count // 48
+		for _ = 1, blocks6 do
+			local lo = readu32(buf, o)
+			local hi = readu16(buf, o + 4)
+			local p0 = extract(lo, 0, 12) * 12
+			local p1 = extract(lo, 12, 12) * 12
+			local p2 = (rshift(lo, 24) + band(hi, 15) * 256) * 12
+			local p3 = rshift(hi, 4) * 12
+			tableMove(flat, p0 + 1, p0 + 12, dst, out)
+			tableMove(flat, p1 + 1, p1 + 12, dst + 12, out)
+			tableMove(flat, p2 + 1, p2 + 12, dst + 24, out)
+			tableMove(flat, p3 + 1, p3 + 12, dst + 36, out)
+			o += 6
+			dst += 48
 		end
 		local rem = count - dst + 1
-		if rem > 0 then
-			local row = BOOL_ROWS[readu8(buf, o)]
-			tableMove(row, 1, rem, dst, out)
+		if rem >= 24 then
+			local lo = readu16(buf, o)
+			local hi = readu8(buf, o + 2)
+			local p0 = band(lo, 4095) * 12
+			local p1 = (rshift(lo, 12) + hi * 16) * 12
+			tableMove(flat, p0 + 1, p0 + 12, dst, out)
+			tableMove(flat, p1 + 1, p1 + 12, dst + 12, out)
+			o += 3
+			dst += 24
+			rem -= 24
+		end
+		if rem >= 12 then
+			local w = readu16(buf, o)
+			local p0 = band(w, 4095) * 12
+			tableMove(flat, p0 + 1, p0 + 12, dst, out)
+			dst += 12
+			rem -= 12
+			if rem > 0 then
+				local v = if rem > 4 then (rshift(w, 12) + readu8(buf, o + 2) * 16) else rshift(w, 12)
+				local p1 = v * 12
+				tableMove(flat, p1 + 1, p1 + rem, dst, out)
+			end
+		elseif rem > 0 then
+			local v = if rem <= 8 then readu8(buf, o) else band(readu16(buf, o), 4095)
+			local p = v * 12
+			tableMove(flat, p + 1, p + rem, dst, out)
 		end
 		return out, nextOff
 	end
@@ -416,6 +550,15 @@ local function compileBoolArray(maxArrayLen: number, useRows: boolean, useTree: 
 		fixedSize = nil,
 		minSize = 2,
 		hasInstance = false,
+		sizeFn = function(val: any): number?
+			if type(val) == "table" then
+				local n = #val
+				if n <= maxArrayLen then
+					return 2 + rshift(n + 7, 3)
+				end
+			end
+			return nil
+		end,
 		encode = encode,
 		decode = if useRows then decodeRows else decodeBtest,
 	}
@@ -1092,7 +1235,13 @@ function Collections.compileArray(
 	local primKind = elemCodec.primKind
 
 	if primKind == "u8" then
-		return wrapMinArrayLen(compileU8Array(maxArrayLen, hints.useStringForU8Array == true), minArrayLen)
+		local encodeMode: string = hints.u8EncodeMode
+			or (if hints.useStringForU8Array == true then "char" else "loop")
+		local useU8Dec = if hints.useStringForU8Decode ~= nil
+			then hints.useStringForU8Decode == true
+			else hints.useStringForU8Array == true
+		local charSlice: number = hints.u8CharSlice or U8_CHAR_SLICE
+		return wrapMinArrayLen(compileU8Array(maxArrayLen, encodeMode, charSlice, useU8Dec), minArrayLen)
 	elseif primKind == "bool" then
 		return wrapMinArrayLen(compileBoolArray(maxArrayLen, hints.useRowsForBoolDecode == true, hints.useTreeForBoolEncode == true), minArrayLen)
 	elseif primKind == "str" then

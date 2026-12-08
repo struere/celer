@@ -6,10 +6,13 @@
 
 local Loader = require("../Harness/Loader")
 
-local function load(mode: string, boolEncode: string): any
+local function load(mode: string, boolEncode: string, boolDecode: string?): any
 	local Celer = Loader.new():require("src/init.luau")
 	Celer.Config.FastPathMode = mode
 	Celer.Config.BoolEncodeMode = boolEncode
+	if boolDecode ~= nil then
+		Celer.Config.BoolDecodeMode = boolDecode
+	end
 	return Celer
 end
 
@@ -78,11 +81,11 @@ for _, side in sides do
 		end
 	end
 
-	-- boolean arrays, whole bytes and the remainder
+	-- boolean arrays, whole bytes and the remainder (across 6-byte / 12-bit block boundaries)
 	local bools = compile(side, function(D)
 		return { D.Boolean }
 	end)
-	for _, count in { 0, 1, 7, 8, 9, 16, 23, 24, 27, 64, 67, 1000 } do
+	for _, count in { 0, 1, 7, 8, 9, 11, 12, 13, 16, 17, 23, 24, 25, 39, 40, 41, 47, 48, 49, 64, 67, 1000, 1001 } do
 		local list = table.create(count)
 		for i = 1, count do
 			list[i] = (i * 7) % 3 == 0
@@ -93,14 +96,36 @@ for _, side in sides do
 			assert(back[i] == list[i], `bools {count} at {i}`)
 		end
 	end
-	for _, at in { 1, 8, 12, 17, 20, 25 } do
+	for _, at in { 1, 8, 12, 17, 20, 25, 48, 49, 64 } do
 		for _, wrong in { 1, "true", {} } do
-			local list: { any } = table.create(25, true)
+			local list: { any } = table.create(65, true)
 			list[at] = wrong
 			expectError(bools, list, "expected boolean", `bools, {type(wrong)} at {at}`)
 		end
 	end
 	expectGrowSignal(bools, table.create(800, true), 16, "boolean array")
+
+	-- u8 arrays: the 8-at-a-time lookup encoder with its tail, and 4096-byte decode slices
+	local nums = compile(side, function(D)
+		return { D.NumberU8 }
+	end)
+	for _, count in { 0, 1, 7, 8, 9, 15, 16, 17, 511, 512, 513, 1000, 5000 } do
+		local list = table.create(count)
+		for i = 1, count do
+			list[i] = (i * 13) % 256
+		end
+		local back = decoded(nums, bytes(nums, list))
+		assert(#back == count, `u8 array {count}`)
+		for i = 1, count do
+			assert(back[i] == list[i], `u8 array {count} at {i}`)
+		end
+	end
+	do
+		local back = decoded(nums, bytes(nums, { 1, 2, 3, 4, 5, 6, 7, 8, -5, 300, 2.7, 0 / 0 }))
+		assert(back[8] == 8 and back[9] == 0 and back[10] == 255 and back[11] == 2 and back[12] == 0, "u8 clamping fallback")
+	end
+	expectError(nums, { true }, "expected number in u8 array", "u8 array bool")
+	expectGrowSignal(nums, table.create(600, 7), 100, "u8 array")
 
 	-- string -> u8 maps
 	local dict = compile(side, function(D)
@@ -119,22 +144,32 @@ for _, side in sides do
 	expectGrowSignal(dict, many, 64, "dict")
 end
 
--- Both boolean encoders write the same bytes.
+-- Both boolean encoders and decoders interop across 12-bit/6-byte boundaries.
 do
-	local tree = compile(sides[1], function(D)
+	local rowsEnc = load("string", "tree", "rows")
+	local btestEnc = load("loop", "branch", "btest")
+	local treeRows = compile(rowsEnc, function(D)
 		return { D.Boolean }
 	end)
-	local branch = compile(sides[2], function(D)
+	local branchBtest = compile(btestEnc, function(D)
 		return { D.Boolean }
 	end)
 	local seed = 7
-	for _, count in { 8, 16, 24, 40, 999, 1000, 1008 } do
+	for _, count in { 0, 1, 8, 9, 12, 13, 16, 23, 24, 25, 40, 47, 48, 49, 999, 1000, 1008 } do
 		local list = table.create(count)
 		for i = 1, count do
 			seed = (seed * 1103515245 + 12345) % 2147483648
 			list[i] = seed >= 1073741824
 		end
-		assert(bytes(tree, list) == bytes(branch, list), `{count} booleans: encoders differ`)
+		local wTree = bytes(treeRows, list)
+		local wBranch = bytes(branchBtest, list)
+		assert(wTree == wBranch, `{count} booleans: encoders differ`)
+		local dRows = decoded(treeRows, wBranch)
+		local dBtest = decoded(branchBtest, wTree)
+		assert(#dRows == count and #dBtest == count, `{count} booleans: decode length`)
+		for i = 1, count do
+			assert(dRows[i] == list[i] and dBtest[i] == list[i], `{count} booleans: interop at {i}`)
+		end
 	end
 end
 
@@ -165,6 +200,37 @@ do
 	for _, size in { 8, 600, 1200 } do
 		expectGrowSignal(packed, list, size, "string array")
 	end
+end
+
+-- The three u8 array encoders write the same bytes, clamp the same way and let
+-- the grow signal through. Only string.char takes "65" as 65.
+do
+	local codecs = {}
+	for _, mode in { "char", "lut", "loop" } do
+		local Celer = Loader.new():require("src/init.luau")
+		Celer.Config.U8EncodeMode = mode
+		codecs[mode] = compile(Celer, function(D)
+			return { D.NumberU8 }
+		end)
+	end
+	local seed = 99
+	for _, count in { 0, 1, 7, 8, 9, 511, 512, 513, 1000, 1025 } do
+		local list = table.create(count)
+		for i = 1, count do
+			seed = (seed * 1103515245 + 12345) % 2147483648
+			list[i] = seed % 256
+		end
+		local want = bytes(codecs.loop, list)
+		assert(bytes(codecs.char, list) == want and bytes(codecs.lut, list) == want, `u8 array {count}: encoders differ`)
+	end
+	local odd = { 1, 2, 3, 4, 5, 6, 7, 8, -5, 300, 2.7, 0 / 0, 9 }
+	local want = bytes(codecs.loop, odd)
+	assert(bytes(codecs.char, odd) == want and bytes(codecs.lut, odd) == want, "u8 array clamping differs")
+	for mode, codec in codecs do
+		expectGrowSignal(codec, table.create(600, 7), 100, `u8 array {mode}`)
+		expectError(codec, { 1, true }, "expected number in u8 array", `u8 array {mode} bool`)
+	end
+	expectError(codecs.lut, { 1, 2, 3, 4, 5, 6, 7, 8, 9, "65" }, "expected number in u8 array", "u8 array lut numeric string")
 end
 
 print("fast_encoders.spec: all fast encoder tests passed")

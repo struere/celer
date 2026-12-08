@@ -68,6 +68,9 @@ local function runLoadProbe()
 	}
 	local strHints = {
 		hasVector3Builtin = hasV3,
+		u8EncodeMode = "char",
+		u8CharSlice = 512,
+		useStringForU8Decode = true,
 		useStringForU8Array = true,
 		useStringForStringArray = true,
 		useLutForU8StructEncode = true,
@@ -79,6 +82,8 @@ local function runLoadProbe()
 	}
 	local loopHints = {
 		hasVector3Builtin = hasV3,
+		u8EncodeMode = "loop",
+		useStringForU8Decode = false,
 		useStringForU8Array = false,
 		useStringForStringArray = false,
 		useLutForU8StructEncode = false,
@@ -93,19 +98,75 @@ local function runLoadProbe()
 	local strPrim = Primitives.get("str", cfg, strHints) :: any
 	local boolPrim = Primitives.get("bool", cfg, strHints) :: any
 
-	-- 1. u8 array probe
-	local u8ArrStr = Collections.compileArray(u8Prim, cfg, strHints, Structs)
+	-- 1. u8 array probe: string.char slices, the lookup-table encoder and the
+	-- clamping loop over 16 different 1000-byte arrays, a whole pass per
+	-- measurement, best of five after one warm-up pass.
+	local lutHints = table.clone(strHints)
+	lutHints.u8EncodeMode = "lut"
+	local char4096Hints = table.clone(strHints)
+	char4096Hints.u8CharSlice = 4096
+	local u8ArrChar = Collections.compileArray(u8Prim, cfg, strHints, Structs)
+	local u8ArrChar4096 = Collections.compileArray(u8Prim, cfg, char4096Hints, Structs)
+	local u8ArrLut = Collections.compileArray(u8Prim, cfg, lutHints, Structs)
 	local u8ArrLoop = Collections.compileArray(u8Prim, cfg, loopHints, Structs)
-	local u8Sample = table.create(1000)
-	for i = 1, 1000 do
-		u8Sample[i] = i % 256
+	local u8Samples = table.create(16)
+	local u8Seed = 54321
+	for s = 1, 16 do
+		local sample = table.create(1000)
+		for i = 1, 1000 do
+			u8Seed = (u8Seed * 1103515245 + 12345) % 2147483648
+			sample[i] = u8Seed % 256
+		end
+		u8Samples[s] = sample
 	end
-	local u8Limit = u8ArrStr.encode(probeBuf, 0, u8Sample)
-	local dtU8Str, dtU8Loop = timePair(20, function()
-		u8ArrStr.encode(probeBuf, 0, u8Sample)
-		u8ArrStr.decode(probeBuf, 0, u8Limit)
+	-- Two values change in every array before each pass, so each 512-value slice
+	-- is new: string.char would otherwise find last pass's strings still interned
+	-- and allocate nothing, which hides the garbage it makes in a real game.
+	local function touchU8Samples()
+		for s = 1, 16 do
+			local sample = u8Samples[s]
+			sample[1] = (sample[1] + 1) % 256
+			sample[513] = (sample[513] + 1) % 256
+		end
+	end
+	local dtU8EncChar, dtU8EncChar4096, dtU8EncLut, dtU8EncLoop = math.huge, math.huge, math.huge, math.huge
+	for round = 0, 5 do
+		touchU8Samples()
+		local t0 = clock()
+		for s = 1, 16 do
+			u8ArrChar.encode(probeBuf, 0, u8Samples[s])
+		end
+		local t1 = clock()
+		touchU8Samples()
+		local t2 = clock()
+		for s = 1, 16 do
+			u8ArrLut.encode(probeBuf, 0, u8Samples[s])
+		end
+		local t3 = clock()
+		for s = 1, 16 do
+			u8ArrLoop.encode(probeBuf, 0, u8Samples[s])
+		end
+		local t4 = clock()
+		touchU8Samples()
+		local t5 = clock()
+		for s = 1, 16 do
+			u8ArrChar4096.encode(probeBuf, 0, u8Samples[s])
+		end
+		local t6 = clock()
+		if round > 0 then
+			dtU8EncChar4096 = math.min(dtU8EncChar4096, t6 - t5)
+			dtU8EncChar = math.min(dtU8EncChar, t1 - t0)
+			dtU8EncLut = math.min(dtU8EncLut, t3 - t2)
+			dtU8EncLoop = math.min(dtU8EncLoop, t4 - t3)
+		end
+	end
+	local u8Limit = u8ArrChar.encode(probeBuf, 0, u8Samples[1])
+	local u8DecNonce = 0
+	local dtU8DecStr, dtU8DecLoop = timePair(20, function()
+		u8DecNonce = (u8DecNonce + 1) % 256
+		buffer.writeu8(probeBuf, 2, u8DecNonce)
+		u8ArrChar.decode(probeBuf, 0, u8Limit)
 	end, function()
-		u8ArrLoop.encode(probeBuf, 0, u8Sample)
 		u8ArrLoop.decode(probeBuf, 0, u8Limit)
 	end)
 
@@ -192,23 +253,10 @@ local function runLoadProbe()
 		dictLoop.decode(probeBuf, 0, dictLimit)
 	end)
 
-	-- 5. bool decode probe
+	-- 5. bool decode and encode probes over many different random arrays:
+	-- repeating one pattern lets branch prediction lie.
 	local boolRows = Collections.compileArray(boolPrim, cfg, strHints, Structs)
 	local boolBtest = Collections.compileArray(boolPrim, cfg, loopHints, Structs)
-	local boolSample = table.create(1000)
-	for i = 1, 1000 do
-		boolSample[i] = (i % 2) == 0
-	end
-	local boolLimit = boolRows.encode(probeBuf, 0, boolSample, {})
-	local dtBoolRows, dtBoolBtest = timePair(20, function()
-		boolRows.decode(probeBuf, 0, boolLimit)
-	end, function()
-		boolBtest.decode(probeBuf, 0, boolLimit)
-	end)
-
-	-- 6. bool encode probe, over many different random arrays: encoding the same
-	-- one again and again lets the processor learn the branches, which real
-	-- traffic does not allow.
 	local boolSamples = table.create(32)
 	local seed = 12345
 	for s = 1, 32 do
@@ -219,8 +267,15 @@ local function runLoadProbe()
 		end
 		boolSamples[s] = sample
 	end
-	-- Its own timing: a whole pass over the samples per measurement, best of
-	-- seven, after one warm-up pass. Short measurements picked wrong now and then.
+	local boolLimit = boolRows.encode(probeBuf, 0, boolSamples[1], {})
+	local dtBoolRows, dtBoolBtest = timePair(20, function()
+		boolRows.decode(probeBuf, 0, boolLimit)
+	end, function()
+		boolBtest.decode(probeBuf, 0, boolLimit)
+	end)
+
+	-- 6. bool encode probe across all 32 random arrays: a whole pass per
+	-- measurement, best of seven, after one warm-up pass.
 	local dtBoolTree, dtBoolBranch = math.huge, math.huge
 	for round = 0, 7 do
 		local t0 = clock()
@@ -239,11 +294,32 @@ local function runLoadProbe()
 	end
 
 	-- Apply 0.95x margin to single-string u8Array and 0.75x to multi-allocating pack paths (see dict decode below).
+	-- The garbage-free writers win ties: char must beat them by 5%.
+	local u8EncMode = if dtU8EncLut < dtU8EncLoop * 0.95 then "lut" else "loop"
+	local dtU8EncBest = if u8EncMode == "lut" then dtU8EncLut else dtU8EncLoop
+	-- 512-value slices win ties with 4096: less garbage.
+	local u8CharSlice = 512
+	local dtU8EncCharBest = dtU8EncChar
+	if dtU8EncChar4096 < dtU8EncChar * 0.95 then
+		u8CharSlice = 4096
+		dtU8EncCharBest = dtU8EncChar4096
+	end
+	if dtU8EncCharBest < dtU8EncBest * 0.95 then
+		u8EncMode = "char"
+		dtU8EncBest = dtU8EncCharBest
+	end
+	local useStrU8Dec = dtU8DecStr < dtU8DecLoop * 0.95
 	local useLutEnt = dtEntEncStr < dtEntEncLoop * 0.90
 	local useStrDecEnt = dtEntDecStr < dtEntDecLoop * 0.70
+	local useRowsBool = dtBoolRows < dtBoolBtest * 0.85
+	local useTreeBool = dtBoolTree < dtBoolBranch * 0.9
+	Collections.releaseProbeTables()
 	return {
 		hasVector3Builtin = hasV3,
-		useStringForU8Array = dtU8Str < dtU8Loop * 0.95,
+		u8EncodeMode = u8EncMode,
+		u8CharSlice = u8CharSlice,
+		useStringForU8Decode = useStrU8Dec,
+		useStringForU8Array = u8EncMode ~= "loop" or useStrU8Dec,
 		useStringForStringArray = dtStrPack < dtStrLoop * 0.75,
 		useStringForU8StructArray = useLutEnt,
 		useLutForU8StructEncode = useLutEnt,
@@ -253,10 +329,12 @@ local function runLoadProbe()
 		-- reads a copy of the slice.
 		useStringForDictEncode = dtDictEncStr < dtDictEncLoop * 0.75,
 		useStringForDictDecode = dtDictDecStr < dtDictDecLoop * 0.95,
-		useRowsForBoolDecode = dtBoolRows <= dtBoolBtest,
-		useTreeForBoolEncode = dtBoolTree < dtBoolBranch * 0.9,
+		useRowsForBoolDecode = useRowsBool,
+		useTreeForBoolEncode = useTreeBool,
 		timings = {
-			u8Array = { string = dtU8Str, loop = dtU8Loop },
+			u8Array = { string = dtU8EncBest + dtU8DecStr, loop = dtU8EncLoop + dtU8DecLoop },
+			u8Encode = { char = dtU8EncChar, char4096 = dtU8EncChar4096, lut = dtU8EncLut, loop = dtU8EncLoop },
+			u8Decode = { string = dtU8DecStr, loop = dtU8DecLoop },
 			stringArray = { string = dtStrPack, loop = dtStrLoop },
 			u8StructArray = { string = dtEntEncStr, loop = dtEntEncLoop },
 			u8StructEncode = { lut = dtEntEncStr, native = dtEntEncLoop },
@@ -299,6 +377,13 @@ function Codecs.getHints(config: any)
 	return {
 		useTreeForBoolEncode = useTree,
 		hasVector3Builtin = probeResults.hasVector3Builtin,
+		u8EncodeMode = if config.U8EncodeMode ~= nil and config.U8EncodeMode ~= "auto"
+			then config.U8EncodeMode
+			elseif useStrOverride == true then "char"
+			elseif useStrOverride == false then "loop"
+			else probeResults.u8EncodeMode,
+		u8CharSlice = probeResults.u8CharSlice,
+		useStringForU8Decode = if useStrOverride ~= nil then useStrOverride else probeResults.useStringForU8Decode,
 		useStringForU8Array = if useStrOverride ~= nil then useStrOverride else probeResults.useStringForU8Array,
 		useStringForStringArray = if useStrOverride ~= nil then useStrOverride else probeResults.useStringForStringArray,
 		useLutForU8StructEncode = if useStrOverride ~= nil then useStrOverride else probeResults.useLutForU8StructEncode,
