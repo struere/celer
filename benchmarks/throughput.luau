@@ -84,7 +84,7 @@ local function makeLoader(globals: { [string]: any }, codegenEnabled: boolean)
 		-- keeping LUAU_SAFEENV active so Luau fastcalls and @native codegen actually run.
 		local directive = if codegenEnabled then "--!native\n--!optimize 2\n" else "--!optimize 2\n"
 		local wrapped = directive
-			.. "return function(script, require, game, task, Instance, Vector3, Vector2, CFrame, Enum)\n"
+			.. "return function(script, require, game, task, Instance, Vector3, Vector2, CFrame, Enum, Color3, BrickColor, UDim, UDim2, NumberRange, Rect, Vector3int16, Vector2int16, Region3int16, Faces, Axes)\n"
 			.. source
 			.. "\nend"
 
@@ -101,7 +101,18 @@ local function makeLoader(globals: { [string]: any }, codegenEnabled: boolean)
 			roblox.Vector3,
 			roblox.Vector2,
 			roblox.CFrame,
-			roblox.Enum
+			roblox.Enum,
+			roblox.Color3,
+			roblox.BrickColor,
+			roblox.UDim,
+			roblox.UDim2,
+			roblox.NumberRange,
+			roblox.Rect,
+			roblox.Vector3int16,
+			roblox.Vector2int16,
+			roblox.Region3int16,
+			roblox.Faces,
+			roblox.Axes
 		)
 		cache[path] = res
 		return res

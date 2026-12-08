@@ -4,6 +4,8 @@
 
 local Schema = require(script.Parent.Schema)
 local Primitives = require(script.Primitives)
+local Roblox = require(script.Roblox)
+local Quantized = require(script.Quantized)
 local Structs = require(script.Structs)
 local Collections = require(script.Collections)
 
@@ -221,12 +223,22 @@ function Codecs.compile(schema: any, config: any, hints: any): any
 			return Primitives.compileOptional(Codecs.compile(schema.inner, config, hints))
 		elseif a == "literal" then
 			return Primitives.compileLiteral(schema.values)
+		elseif a == "fixed" then
+			return Quantized.compileFixed(schema.min, schema.max, schema.bits)
 		end
 		local prim = Primitives.get(a, config, hints)
-		if prim == nil then
-			error(`Celer: unknown schema primitive '{tostring(a)}'`)
+		if prim ~= nil then
+			return prim
 		end
-		return prim
+		local rbxCodec = Roblox.get(a)
+		if rbxCodec ~= nil then
+			return rbxCodec
+		end
+		local qCodec = Quantized.get(a)
+		if qCodec ~= nil then
+			return qCodec
+		end
+		error(`Celer: unknown schema primitive '{tostring(a)}'`)
 	elseif kind == "array" then
 		local elemCodec = Codecs.compile(a, config, hints)
 		return Collections.compileArray(elemCodec, config, hints, Structs)

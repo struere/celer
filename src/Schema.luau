@@ -29,6 +29,22 @@ local PRIMITIVE_TAGS: { [string]: string } = {
 	CFrameF32 = "cf",
 	Instance = "inst",
 	EnumItem = "enum",
+	Color3 = "color3",
+	Color3F32 = "color3f32",
+	BrickColor = "brickcolor",
+	UDim = "udim",
+	UDim2 = "udim2",
+	NumberRange = "numrange",
+	Rect = "rect",
+	Vector3int16 = "v3i16",
+	Vector2int16 = "v2i16",
+	Region3int16 = "r3i16",
+	Faces = "faces",
+	Axes = "axes",
+	NumberF16 = "f16",
+	Vector3F16 = "v3f16",
+	Vector2F16 = "v2f16",
+	CFrameF16 = "cff16",
 }
 
 for name, tag in PRIMITIVE_TAGS do
@@ -131,6 +147,28 @@ function Data.literal(...: any): any
 	})
 end
 
+function Data.fixed(minVal: number, maxVal: number, bits: number?): any
+	if type(minVal) ~= "number" or minVal ~= minVal or math.abs(minVal) == math.huge then
+		error("Celer: Data.fixed min must be a finite number")
+	end
+	if type(maxVal) ~= "number" or maxVal ~= maxVal or math.abs(maxVal) == math.huge then
+		error("Celer: Data.fixed max must be a finite number")
+	end
+	if minVal >= maxVal then
+		error("Celer: Data.fixed requires min < max")
+	end
+	local b = if bits == nil then 16 else bits
+	if b ~= 8 and b ~= 16 and b ~= 32 then
+		error("Celer: Data.fixed bits must be 8, 16, or 32")
+	end
+	return table.freeze({
+		[SCHEMA_KEY] = "fixed",
+		min = minVal,
+		max = maxVal,
+		bits = b,
+	})
+end
+
 local function canonicalizeInto(schema: any, parts: { string }, depth: number, maxDepth: number)
 	local kind, a, b = classifyInternal(schema, depth, maxDepth)
 	if kind == "descriptor" then
@@ -151,6 +189,8 @@ local function canonicalizeInto(schema: any, parts: { string }, depth: number, m
 				parts[#parts + 1] = tostring(v)
 			end
 			parts[#parts + 1] = ")"
+		elseif a == "fixed" then
+			parts[#parts + 1] = string.format("fixed(%.17g,%.17g,%d)", schema.min, schema.max, schema.bits)
 		else
 			parts[#parts + 1] = a
 		end
