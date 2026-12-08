@@ -88,6 +88,11 @@ always reliable.
 `Connect`, `ConnectAsync` and `Once` return a connection with `Disconnect()` and
 `Connected`.
 
+**A call that arrives while its event has no listener is discarded**, unlike a
+RemoteEvent, which queues it. Connect before yielding. (Calls for an event the
+client has not registered yet are held; see
+[Limits](#limits-and-what-happens-at-them).)
+
 ## Schemas
 
 Sizes are bytes on the wire for one value. Each call also costs 1 byte for its

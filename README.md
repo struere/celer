@@ -80,6 +80,11 @@ Check these when you switch:
 - Both sides must run the same library: the wire format is Celer's own.
 - An invoke that fails or times out returns nothing; it does not raise.
 - Register every event on the server. A client's `register` yields until it has.
+- A call that arrives before a listener is connected is discarded.
+- `Data.Instance` carries Instances only. Tables and strings need their own
+  schemas.
+- One copy of Celer serves one DataModel. A package that is cloned per player
+  cannot each load its own.
 
 ## Performance
 
