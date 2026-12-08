@@ -757,24 +757,24 @@ local function receivePacket(runtime: any, isUnreliable: boolean, player: any, b
 	dispatchCalls(runtime, isUnreliable, nil, buf, 2, callCount, len, instList, false)
 end
 
-function Protocol.createRuntime(gameObj: any)
+function Protocol.createRuntime(gameObj: any, remoteParent: any?)
 	local RunService = gameObj:GetService("RunService")
 	local Players = gameObj:GetService("Players")
-	local ReplicatedStorage = gameObj:GetService("ReplicatedStorage")
+	local container: any = remoteParent or gameObj:GetService("ReplicatedStorage")
 	local isServer = RunService:IsServer()
 
 	local folder
 	local reliable
 	local unreliable
 	if isServer then
-		folder = ReplicatedStorage:FindFirstChild("CelerRemotes")
+		folder = container:FindFirstChild("CelerRemotes")
 		if folder ~= nil and folder:GetAttribute("CelerServerActive") == true then
-			error("Celer: a server runtime is already active in this DataModel; require a single shared Celer module instead of multiple copies")
+			error("Celer: a server runtime is already active in this DataModel; require a single shared Celer module, or give each copy its own remotes with the CelerLocalRemotes attribute")
 		end
 		if folder == nil then
 			folder = Instance.new("Folder")
 			folder.Name = "CelerRemotes"
-			folder.Parent = ReplicatedStorage
+			folder.Parent = container
 		end
 		folder:SetAttribute("CelerServerActive", true)
 		reliable = folder:FindFirstChild("Reliable")
@@ -790,9 +790,9 @@ function Protocol.createRuntime(gameObj: any)
 			unreliable.Parent = folder
 		end
 	else
-		folder = ReplicatedStorage:WaitForChild("CelerRemotes")
+		folder = container:WaitForChild("CelerRemotes")
 		if folder:GetAttribute("CelerClientActive") == true then
-			error("Celer: a client runtime is already active in this DataModel; require a single shared Celer module instead of multiple copies")
+			error("Celer: a client runtime is already active in this DataModel; require a single shared Celer module, or give each copy its own remotes with the CelerLocalRemotes attribute")
 		end
 		folder:SetAttribute("CelerClientActive", true)
 		reliable = folder:WaitForChild("Reliable")

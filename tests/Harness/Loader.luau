@@ -42,11 +42,18 @@ local function nodeFor(loader: Loader, dir: string, name: string, parent: any): 
 	if nodes[path] then
 		return nodes[path]
 	end
-	local node = setmetatable({ Name = name, Parent = parent, __path = path }, {
-		__tostring = function()
-			return name
-		end,
-	})
+	-- A spec may supply the node for a path: an instance-like table that stands
+	-- for that module on both sides, with attributes and room for children.
+	local node = (loader :: any).hosts[path]
+	if node == nil then
+		node = setmetatable({ Name = name, Parent = parent, __path = path }, {
+			__tostring = function()
+				return name
+			end,
+		})
+	else
+		rawset(node, "__path", path)
+	end
 	nodes[path] = node
 	if fs.isDir(path) then
 		for _, entry in fs.readDir(path) do
@@ -59,9 +66,10 @@ local function nodeFor(loader: Loader, dir: string, name: string, parent: any): 
 	return node
 end
 
-function Loader.new(globals: { [string]: any }?): Loader
+function Loader.new(globals: { [string]: any }?, hosts: { [string]: any }?): Loader
 	local self = setmetatable({}, Loader) :: any
 	self.globals = globals or {}
+	self.hosts = hosts or {}
 	self.cache = {}
 	self.nodes = {}
 	return self

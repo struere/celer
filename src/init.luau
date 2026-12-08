@@ -131,7 +131,13 @@ Celer._Queue = Queue
 
 local runtime: any = nil
 if type(game) ~= "nil" then
-	runtime = Protocol.createRuntime(game)
+	-- A package that is cloned (one per player's PlayerGui, say) sets this
+	-- attribute on the module before requiring it, on both sides. That copy then
+	-- keeps its remotes inside itself instead of in ReplicatedStorage, so copies
+	-- do not collide and the remotes go when the copy is destroyed.
+	local module: any = script
+	local ownRemotes = type(module.GetAttribute) == "function" and module:GetAttribute("CelerLocalRemotes") == true
+	runtime = Protocol.createRuntime(game, if ownRemotes then module else nil)
 	Celer._runtime = runtime
 end
 

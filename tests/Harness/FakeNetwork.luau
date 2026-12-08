@@ -475,24 +475,30 @@ function FakeNetwork.new(options: { deferPackets: boolean?, warn: ((...any) -> (
 	env.serverGame = makeGame(true)
 	env.clientGame = makeGame(false)
 
-	function env.createServerLoader(): any
+	-- An instance-like node for one copy of a module, shared by both sides as
+	-- replication would. Pass { [path] = node } to the loaders.
+	function env.createModuleNode(name: string): any
+		return makeNode(name, "ModuleScript")
+	end
+
+	function env.createServerLoader(hosts: { [string]: any }?): any
 		return Loader.new({
 			game = env.serverGame,
 			task = fakeTask,
 			os = fakeOs,
 			Instance = fakeInstance,
 			warn = warnHook,
-		})
+		}, hosts)
 	end
 
-	function env.createClientLoader(): any
+	function env.createClientLoader(hosts: { [string]: any }?): any
 		return Loader.new({
 			game = env.clientGame,
 			task = fakeTask,
 			os = fakeOs,
 			Instance = fakeInstance,
 			warn = warnHook,
-		})
+		}, hosts)
 	end
 
 	return env

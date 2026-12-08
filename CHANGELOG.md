@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A copy of Celer with the `CelerLocalRemotes` attribute keeps its remotes inside the module, so packages cloned several times can each run their own.
 - Luau types for the public API (`Celer.Event<A...>`, `Celer.Function<A..., R...>`, typed `Celer.Data`), checked in `tests/Types`.
 - `docs/API.md` covers every method, schema, receive mode and limit; the README has install, quick start, a QuickNet mapping and the benchmark table.
 - Hardening:

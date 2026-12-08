@@ -90,6 +90,9 @@ More types come after milestone 1.
   registered yet (register may yield on the id). Hold the packet from that
   call on, keep later packets behind it, and resume one `task.defer` after the
   next registration; drop after 10 seconds. Servers drop unknown ids at once.
+- **Where the remotes live.** `ReplicatedStorage.CelerRemotes` for the one
+  shared copy. A copy with the `CelerLocalRemotes` attribute keeps the folder
+  inside its own ModuleScript, for packages that are cloned.
 - **Event ids** are assigned by the server and published as attributes on
   the remote; clients wait for them. A schema hash attribute lets a client
   refuse a server built from different schemas.

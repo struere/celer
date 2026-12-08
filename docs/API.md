@@ -19,6 +19,23 @@ local Data = Celer.Data
 Require one shared copy of the module. A second copy in the same DataModel
 raises, because both would assign event ids on the same remotes.
 
+### Packages that are cloned
+
+A package that carries its own copy of Celer and is cloned several times (a GUI
+given to each admin, say) can keep each copy's remotes inside that copy. Set the
+attribute before requiring it, on both server and client:
+
+```lua
+local module = script.Parent.Celer
+module:SetAttribute("CelerLocalRemotes", true)
+local Celer = require(module)
+```
+
+Copies then share nothing, and destroying a copy removes its remotes. Both sides
+must require the same instance. A client only sees a copy that replicates to it:
+inside one player's `PlayerGui`, use `FireClient` for that player, not
+`FireAllClients`.
+
 | Member | Meaning |
 | --- | --- |
 | `Celer:register(name, ...schemas)` | Declares an event whose arguments follow `schemas`. Both sides register the same name with the same schemas. At most 255 names. On a client it yields until the server has registered the name. |

@@ -84,7 +84,8 @@ Check these when you switch:
 - `Data.Instance` carries Instances only. Tables and strings need their own
   schemas.
 - One copy of Celer serves one DataModel. A package that is cloned per player
-  cannot each load its own.
+  must set `CelerLocalRemotes` on its copy (see
+  [Packages that are cloned](docs/API.md#packages-that-are-cloned)).
 
 ## Performance
 
