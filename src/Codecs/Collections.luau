@@ -602,7 +602,7 @@ local function compileVector3Array(maxArrayLen: number, useVecBuiltin: boolean)
 			if useVecBuiltin then
 				for i = 1, n do
 					local v = val[i]
-					if typeof(v) ~= "Vector3" then
+					if type(v) ~= "vector" and typeof(v) ~= "Vector3" then
 						error(`Celer: expected Vector3 in array, got {typeof(v)}`)
 					end
 					writevec(buf, o, v)
@@ -612,7 +612,7 @@ local function compileVector3Array(maxArrayLen: number, useVecBuiltin: boolean)
 			end
 			for i = 1, n do
 				local v = val[i]
-				if typeof(v) ~= "Vector3" then
+				if type(v) ~= "vector" and typeof(v) ~= "Vector3" then
 					error(`Celer: expected Vector3 in array, got {typeof(v)}`)
 				end
 				writef32(buf, o, v.X)

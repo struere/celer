@@ -1,0 +1,25 @@
+suite,mode,test,frames,median_ms,p10_ms,p90_ms,encode_ms,decode_ms,fps,bytes_per_msg,alloc_kb_per_frame
+core,interpreted,Booleans,440,11.700,11.003,13.226,6.999,4.704,85.5,128.0,4000.0
+core,interpreted,Entities,440,17.333,16.371,18.698,9.556,7.786,57.7,603.0,7750.0
+core,interpreted,Strings,455,9.286,8.765,9.986,3.831,5.507,107.7,3268.0,3700.0
+core,interpreted,Numbers,1082,3.673,3.244,4.185,1.472,2.199,272.3,1003.0,4250.0
+core,interpreted,Dict,440,22.004,20.873,23.699,10.389,11.602,45.4,1956.0,2000.0
+core,interpreted,Vectors,1052,4.123,3.879,4.517,2.309,1.803,242.5,1203.0,400.0
+core,native,Booleans,1445,2.230,1.923,2.708,0.639,1.572,448.4,128.0,4000.0
+core,native,Entities,748,5.390,4.970,5.960,1.619,3.740,185.5,603.0,7750.0
+core,native,Strings,664,6.705,6.284,7.232,2.589,4.075,149.1,3268.0,1200.0
+core,native,Numbers,1199,3.348,2.961,3.959,1.301,2.083,298.7,1003.0,4250.0
+core,native,Dict,532,7.750,7.314,8.396,2.113,5.606,129.0,1956.0,2000.0
+core,native,Vectors,2750,1.021,0.897,1.264,0.603,0.407,979.4,1203.0,410.0
+receive,interpreted,Entities (AoS),440,17.035,16.165,18.154,9.441,7.559,58.7,603.0,7750.0
+receive,interpreted,Entities (refilled),440,14.476,13.903,15.918,9.170,5.268,69.1,603.0,0.0
+receive,interpreted,Entities (view),473,9.407,8.981,10.335,9.179,0.225,106.3,603.0,74.0
+receive,interpreted,Entities (view+get),440,15.014,14.394,16.139,9.097,5.979,66.6,603.0,74.0
+receive,interpreted,Entities (columns),1078,3.927,3.529,4.636,1.386,2.529,254.6,603.0,2500.0
+receive,native,Entities (AoS),682,5.162,4.734,5.915,1.611,3.538,193.7,603.0,7750.0
+receive,native,Entities (refilled),1415,2.887,2.763,3.077,1.383,1.500,346.4,603.0,0.0
+receive,native,Entities (view),2750,1.485,1.375,1.615,1.386,0.086,673.4,603.0,74.0
+receive,native,Entities (view+get),1250,3.491,3.337,3.691,1.395,2.087,286.4,603.0,74.0
+receive,native,Entities (columns),1353,2.882,2.635,3.223,0.889,1.981,347.0,603.0,2500.0
+fivearg,interpreted,FiveArgs,2750,0.454,0.431,0.508,0.231,0.220,2201.0,6.0,0.0
+fivearg,native,FiveArgs,2750,0.135,0.131,0.156,0.060,0.074,7407.4,6.0,0.0

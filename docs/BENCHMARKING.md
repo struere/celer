@@ -55,3 +55,23 @@ the bench lives in a separate checkout.
 - Check whether `@native` is active (time a tight loop in a module with and
   without it); in our Studio setup it was not, so everything ran interpreted.
 - Rebuild and reopen the place after changing any vendored code.
+
+# The Lune benchmark
+
+`lune run benchmarks/throughput.luau` times the same six workloads outside
+Studio, interpreted and `@native`. A full run takes about 12 minutes.
+
+```sh
+lune run benchmarks/throughput.luau --out build/new.csv
+lune run benchmarks/compare.luau benchmarks/results/baseline.csv build/new.csv
+```
+
+`--suite core|receive|fivearg`, `--mode interpreted|native` and `--rounds N`
+narrow or shorten a run. Close busy programs first. On a CPU with performance
+and efficiency cores, pin the run to the performance cores (workers inherit
+it); on an 8+4 core Intel part, in PowerShell:
+
+```powershell
+(Get-Process -Id $PID).ProcessorAffinity = 0x5555
+lune run benchmarks/throughput.luau --out build/new.csv
+```

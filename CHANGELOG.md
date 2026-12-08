@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Benchmarks: each case runs in its own process over several rounds, with median, P10-P90 and allocation columns, CSV output, and `benchmarks/compare.luau` to flag changes over 5%.
+- Vector3 codecs accept Luau's native `vector` by `type` before falling back to `typeof`.
 - Phase 0 correctness fixes:
   - Isolate `Signal` sync/async listener errors via `xpcall` with traceback `warn` without skipping remaining listeners or packet calls (`Signal.luau`).
   - Document blocking/ordering `Connect` yield semantics and non-blocking `ConnectAsync` in `README.md`.

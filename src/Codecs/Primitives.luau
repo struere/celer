@@ -316,7 +316,7 @@ local function makeVector3Codec(useVecBuiltin: boolean): Codec
 			minSize = 12,
 			hasInstance = false,
 			encode = function(buf: buffer, off: number, val: any): number
-				if typeof(val) ~= "Vector3" then
+				if type(val) ~= "vector" and typeof(val) ~= "Vector3" then
 					error(`Celer: expected Vector3, got {typeof(val)}`)
 				end
 				writevec(buf, off, val)
@@ -337,7 +337,7 @@ local function makeVector3Codec(useVecBuiltin: boolean): Codec
 		minSize = 12,
 		hasInstance = false,
 		encode = function(buf: buffer, off: number, val: any): number
-			if typeof(val) ~= "Vector3" then
+			if type(val) ~= "vector" and typeof(val) ~= "Vector3" then
 				error(`Celer: expected Vector3, got {typeof(val)}`)
 			end
 			writef32(buf, off, val.X)

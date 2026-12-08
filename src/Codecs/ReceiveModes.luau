@@ -252,7 +252,7 @@ local function makeColumnField(key: string, elemCodec: any, config: any, hints: 
 				if useBuiltin then
 					for i = 1, count do
 						local v = col[i]
-						if typeof(v) ~= "Vector3" then
+						if type(v) ~= "vector" and typeof(v) ~= "Vector3" then
 							error(`Celer: expected Vector3 in column '{key}', got {typeof(v)}`)
 						end
 						writevec(buf, o, v)
@@ -262,7 +262,7 @@ local function makeColumnField(key: string, elemCodec: any, config: any, hints: 
 				end
 				for i = 1, count do
 					local v = col[i]
-					if typeof(v) ~= "Vector3" then
+					if type(v) ~= "vector" and typeof(v) ~= "Vector3" then
 						error(`Celer: expected Vector3 in column '{key}', got {typeof(v)}`)
 					end
 					writef32(buf, o, v.X)

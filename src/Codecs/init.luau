@@ -25,7 +25,7 @@ local function detectVector3Builtin(): boolean
 	local ok = pcall(function()
 		w(b, 0, sample)
 		local out = r(b, 0)
-		assert(typeof(out) == "Vector3" and out == sample)
+		assert((type(out) == "vector" or typeof(out) == "Vector3") and out == sample)
 	end)
 	return ok
 end
