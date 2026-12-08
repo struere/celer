@@ -12,7 +12,7 @@ releasing.
 |---|---|
 |0|Done.|
 |1|Tooling done. Two full Lune runs agree within 7.5%, not 5%, on a machine running other programs; rerun on an idle one.|
-|2|Dict and Strings decoding faster in the Lune bench. The Studio comparison has not been run.|
+|2|Studio comparison rerun (see `DESIGN.md`). Not quite met: Celer leads or ties QuickNet² on five tests and is 4% behind on Booleans. Entities trails Courier.|
 |3|Done.|
 |4|Done, except version `0.1.0`, which waits on phases 1 and 2.|
 |5|Item 1 is on the hub's `celer-network` branch and passes its Lune smoke test; it needs a Studio run before merging. Items 2 and 3 wait for the maintainer.|

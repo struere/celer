@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Faster encoding of string arrays (a quarter of the client garbage; Studio Strings bench +4% FPS), string-keyed `u8` maps and six-`u8` struct arrays.
 - A documentation site on GitLab Pages with the API reference, design notes and benchmark charts.
 - A copy of Celer with the `CelerLocalRemotes` attribute keeps its remotes inside the module, so packages cloned several times can each run their own.
 - Luau types for the public API (`Celer.Event<A...>`, `Celer.Function<A..., R...>`, typed `Celer.Data`), checked in `tests/Types`.

@@ -89,18 +89,17 @@ Check these when you switch:
 
 ## Performance
 
-Courier's throughput bench in Roblox Studio, FPS, two runs each, higher is
-better. These are for Celer at `712730e`; later decoding speed-ups (Dict -26%,
-Strings -24% frame time in the Lune bench) have not been measured in Studio yet.
+Courier's throughput bench in Roblox Studio, FPS, three runs each, higher is
+better.
 
-|Test|Courier|QuickNet|QuickNet² 0.6.2|Celer 712730e|
+|Test|Courier|QuickNet|QuickNet² 0.6.2|Celer|
 |---|---|---|---|---|
-|Booleans|212, 180|180, 148|208, 172|204, 176|
-|Dict|79, 68|79, 67|84, 72|72, 69|
-|Entities|156, 138|124, 106|138, 108|139, 116|
-|Numbers|176, 128|184, 136|196, 164|193, 164|
-|Strings|46, 46|47, 39|58, 46|50, 42|
-|Vectors|204, 208|208, 208|193, 204|193, 196|
+|Booleans|216, 216, 212|184, 188, 188|224, 228, 220|216, 196, 216|
+|Dict|76, 77, 79|84, 83, 80|89, 80, 96|94, 85, 92|
+|Entities|156, 160, 164|124, 116, 124|136, 132, 140|138, 135, 142|
+|Numbers|172, 172, 168|184, 181, 177|192, 200, 201|200, 205, 208|
+|Strings|51, 46, 50|51, 46, 54|64, 57, 67|66, 60, 64|
+|Vectors|228, 216, 216|224, 220, 208|212, 232, 236|232, 220, 232|
 
 ## Large struct arrays
 
@@ -110,12 +109,12 @@ fields, 250 messages a frame, `@native` ms per frame from the Lune benchmark):
 
 | Schema | ms/frame | What the listener gets |
 | --- | ---: | --- |
-| `{ Entity }` | 5.1 | a new array of new tables |
-| `Data.refilled({ Entity })` | 2.9 | the same tables, refilled: copy what you keep |
-| `Data.columns(Entity)` | 2.9 | one array per field (a different wire format) |
-| `Data.view(Entity)` | 1.4 | a read-only view of the buffer, decoded on `get` |
+| `{ Entity }` | 4.5 | a new array of new tables |
+| `Data.refilled({ Entity })` | 2.4 | the same tables, refilled: copy what you keep |
+| `Data.columns(Entity)` | 2.4 | one array per field (a different wire format) |
+| `Data.view(Entity)` | 1.2 | a read-only view of the buffer, decoded on `get` |
 
-Reading one field of every element through a view costs 3.5 ms in total.
+Reading one field of every element through a view costs 2.9 ms in total.
 
 ## Docs
 

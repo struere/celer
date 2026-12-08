@@ -194,6 +194,24 @@ Vectors (Courier's level), 1,036 on Numbers, 2,023 on Dict, 3,322 on Strings.
 Memory held after the run: about 600 KB per side (lowest of the four, with
 QuickNet²).
 
+## Studio results
+
+Courier's throughput bench in Roblox Studio, FPS, three runs, with two older
+Celer builds also loaded. Higher is better; Studio caps at 240.
+
+|Test|Courier|QuickNet|QuickNet² 0.6.2|Celer|
+|---|---|---|---|---|
+|Booleans|216, 216, 212|184, 188, 188|224, 228, 220|216, 196, 216|
+|Dict|76, 77, 79|84, 83, 80|89, 80, 96|94, 85, 92|
+|Entities|156, 160, 164|124, 116, 124|136, 132, 140|138, 135, 142|
+|Numbers|172, 172, 168|184, 181, 177|192, 200, 201|200, 205, 208|
+|Strings|51, 46, 50|51, 46, 54|64, 57, 67|66, 60, 64|
+|Vectors|228, 216, 216|224, 220, 208|212, 232, 236|232, 220, 232|
+
+By median: Celer leads or ties on Dict, Numbers, Strings and Vectors, ties
+Courier on Booleans (QuickNet² is 4% ahead), and trails Courier on Entities
+(138 against 160). Runs of unchanged code differed by up to 7%.
+
 ## Lune benchmark results
 
 `lune run benchmarks/throughput.luau` (Lune 0.10.4): 250 sends, flush and
@@ -204,32 +222,33 @@ pinned to the performance cores. The data is in
 
 |Test|Bytes/msg|Interpreted ms/frame (P10-P90)|FPS|Alloc KB/frame|`@native` ms/frame (P10-P90)|FPS|Alloc KB/frame|
 |---|---:|---:|---:|---:|---:|---:|---:|
-|Booleans|128|11.49 (11.00-12.19)|87|4,000|2.28 (1.98-2.69)|439|4,000|
-|Entities|603|16.83 (16.13-18.68)|59|8,000|5.41 (5.02-6.17)|185|8,000|
-|Strings|3268|7.52 (7.07-8.13)|133|3,700|6.60 (6.27-7.13)|152|1,200|
-|Numbers|1003|3.56 (3.24-4.14)|281|4,250|3.26 (2.79-3.81)|307|4,250|
-|Dict|1956|16.00 (15.36-16.68)|62|2,000|6.79 (6.36-7.56)|147|2,000|
-|Vectors|1203|4.23 (3.94-4.70)|236|410|1.04 (0.91-1.35)|957|400|
+|Booleans|128|10.31 (9.99-10.78)|97|4,000|1.79 (1.59-2.06)|559|4,000|
+|Entities|603|13.54 (13.17-14.17)|74|7,750|4.30 (3.97-4.73)|232|7,750|
+|Strings|3268|5.91 (5.63-6.50)|169|1,200|5.78 (5.49-6.23)|173|1,200|
+|Numbers|1003|3.21 (2.82-3.52)|311|4,250|2.66 (2.37-3.02)|376|4,250|
+|Dict|1956|11.49 (11.10-12.03)|87|2,000|5.83 (5.53-6.19)|172|2,000|
+|Vectors|1203|3.64 (3.48-3.95)|275|400|0.88 (0.77-1.08)|1140|400|
 
 |Receive mode|Bytes/msg|Interpreted ms/frame (P10-P90)|FPS|Alloc KB/frame|`@native` ms/frame (P10-P90)|FPS|Alloc KB/frame|
 |---|---:|---:|---:|---:|---:|---:|---:|
-|`{Entity}`|603|17.05 (16.20-18.16)|59|8,000|5.09 (4.78-5.67)|196|8,000|
-|`Data.refilled({Entity})`|603|14.72 (13.97-16.17)|68|0|2.89 (2.77-3.08)|346|0|
-|`Data.view(Entity)`|603|9.45 (9.02-9.99)|106|74|1.44 (1.35-1.59)|695|74|
-|`Data.view(Entity)` + `get("x")`|603|15.23 (14.67-16.05)|66|74|3.47 (3.30-3.82)|288|75|
-|`Data.columns(Entity)`|603|3.97 (3.47-4.51)|252|2,500|2.94 (2.64-3.45)|340|2,500|
+|`{Entity}`|603|13.40 (12.93-13.84)|75|7,750|4.46 (4.13-4.80)|224|7,750|
+|`Data.refilled({Entity})`|603|11.32 (11.11-11.57)|88|0|2.41 (2.34-2.53)|415|0|
+|`Data.view(Entity)`|603|6.78 (6.63-7.00)|147|74|1.16 (1.11-1.28)|863|75|
+|`Data.view(Entity)` + `get("x")`|603|11.87 (11.57-12.25)|84|74|2.89 (2.78-3.08)|346|74|
+|`Data.columns(Entity)`|603|3.27 (3.06-3.58)|306|2,500|2.45 (2.25-2.71)|409|2,500|
 
 |Event|Bytes/msg|Interpreted ms/frame (P10-P90)|FPS|Alloc KB/frame|`@native` ms/frame (P10-P90)|FPS|Alloc KB/frame|
 |---|---:|---:|---:|---:|---:|---:|---:|
-|5 x `NumberU8`|6|0.45 (0.43-0.52)|2203|0|0.14 (0.13-0.15)|7426|0|
+|5 x `NumberU8`|6|0.40 (0.39-0.47)|2473|0|0.12 (0.12-0.14)|8547|0|
 
 Load-time probe picks for these runs: interpreted uses the string paths for u8
 and string arrays, the unpack decoder for string-to-u8 maps, and rows for
 booleans; `@native` uses the string path for u8 arrays only.
 
-Allocation is for both sides together. Two consecutive full runs agreed within
-5% on 17 of 24 cases and within 7.5% on all of them, on a machine that was also
-running Roblox Studio and a browser.
+Allocation is for both sides together. These are one full run on a quiet
+machine: code that had not changed ran 10-20% faster than in the previous
+baseline, so compare runs made in the same session. Earlier pairs of runs
+agreed within 7.5%.
 
 ### Milestone 1 optimization wins
 
@@ -282,6 +301,30 @@ Before and after on the same machine, 250 messages a frame, ms per frame
   no better interpreted. No change.
 
 These are Lune numbers. The Studio comparison has not been rerun since.
+
+### Encoders measured inside Studio
+
+The real codecs, run in Studio's VM, ms per 250 messages:
+
+|Change|Before|After|
+|---|---:|---:|
+|String arrays: `string.pack` 32 at a time, not all 300|3.5 encode, 5.3 decode|2.1 encode, 3.5 decode|
+|String-to-`u8` maps: no `type()` per pair|3.6 encode|2.7 encode|
+|Six-`u8` struct arrays: no `type()` per field|3.1 encode|2.6 encode|
+
+- `string.pack` builds a result over 512 bytes by doubling a heap buffer, so
+  packing 300 words left about 10 KB of garbage a message. Decoding got faster
+  because there is less to collect.
+- The length operator and range comparisons already refuse wrong types; a
+  checked loop redoes a failing value to report it, and the out-of-bounds error
+  the queue grows on still gets out.
+- In frame rate (12-round runs, three times): Strings 65 -> 68 FPS and client
+  allocation 13.5 -> 3.3 KB a message. Dict (98) and Entities (138 -> 139) did
+  not move, so codec time saved is not frame time saved there.
+- Dropped: a lookup-table boolean encoder, 18% faster in Studio on changing
+  data but 4.5 times slower under `@native`.
+- Studio's interpreter and Lune's differ enough to reverse a choice, so check a
+  speed change in both.
 
 ## Milestone 1
 

@@ -12,6 +12,7 @@ import csv
 import html
 import re
 import shutil
+import statistics
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -184,15 +185,15 @@ def studio_chart(results: list) -> str:
     groups = []
     for test, runs in results:
         names = sorted(runs, key=lambda name: not name.startswith("Celer"))
-        scale = max(sum(values) / len(values) for values in runs.values())
+        scale = max(statistics.median(values) for values in runs.values())
         bars = []
         for name in names:
             values = runs[name]
-            mean = sum(values) / len(values)
+            middle = statistics.median(values)
             short = "Celer" if name.startswith("Celer") else name.replace(" 0.6.2", "")
             series = "s1" if short == "Celer" else "muted"
-            tip = f"{name}, {test}: runs of {' and '.join(f'{v:.0f}' for v in values)} FPS"
-            bars.append(bar_row(short, mean, scale, series, f"{mean:.0f}", tip))
+            tip = f"{name}, {test}: runs of {', '.join(f'{v:.0f}' for v in values)} FPS"
+            bars.append(bar_row(short, middle, scale, series, f"{middle:.0f}", tip))
         groups.append(group(test, bars))
     return chart(groups, "Frames per second in Roblox Studio, by test and library", grid=True)
 
@@ -270,7 +271,7 @@ def benchmarks_page(readme: str, design: str) -> str:
     workloads = [(name, name) for name in WORKLOADS]
     studio, studio_table = studio_results(readme)
     described = "\n".join(f"| {name} | {what} |" for name, what in WORKLOADS.items())
-    changes = section(design, "### Phase 2: the measured gaps", "docs/DESIGN.md")
+    changes = section(design, "### Encoders measured inside Studio", "docs/DESIGN.md")
 
     return site_links(f"""# Benchmarks
 
@@ -284,15 +285,12 @@ bench, 250 messages a frame:
 ## In Roblox Studio
 
 Courier's bench with every library in one place, all running interpreted.
-**Frames per second, higher is better.** Celer is level with QuickNet² on
-Booleans, Numbers, Entities and Vectors, and behind it on Dict and Strings.
-Against Courier it is well ahead on Numbers, level on Strings, behind on
-Entities, and slightly behind on Booleans, Dict and Vectors.
+**Frames per second, higher is better; Studio caps at 240.** Celer leads or ties
+on Dict, Numbers, Strings and Vectors, ties Courier on Booleans (QuickNet² is 4%
+ahead), and trails Courier on Entities.
 
-Bars are the mean of two runs, each test on its own scale; run-to-run noise is
-large, so the table gives both runs. These measured Celer at commit `712730e`.
-Dict and Strings decoding have been made faster since and have not been rerun
-in Studio.
+Bars are the median of three runs, each test on its own scale. Runs of unchanged
+code differed by up to 7%, so treat gaps smaller than that as ties.
 
 {studio_chart(studio)}
 
@@ -303,8 +301,9 @@ in Studio.
 Celer alone, outside Roblox: 250 sends, flush, then server decode and dispatch.
 **Milliseconds per frame, lower is better**, interpreted (as Roblox clients run)
 and with `@native` (as servers can). Median over 11 rounds, each case in its own
-process, on an i7-12700F pinned to its performance cores. Two full runs agreed
-within 7.5% on every case, with other programs running.
+process, on an i7-12700F pinned to its performance cores. The machine's load
+moves all numbers together, by 10-20% between sessions, so compare runs made at
+the same time.
 
 {lune_charts(rows, "core", workloads, "Lune benchmark, milliseconds per frame by workload")}
 
@@ -321,7 +320,7 @@ it (100 entities per message). [What each mode hands the listener](api.md#receiv
 
 {lune_table(rows, "receive", RECEIVE_MODES, "Schema")}
 
-## What changed since the Studio run
+## Latest encoder changes
 
 {changes}
 
