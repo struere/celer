@@ -69,7 +69,6 @@ local function runLoadProbe()
 	local strHints = {
 		hasVector3Builtin = hasV3,
 		u8EncodeMode = "char",
-		u8CharSlice = 512,
 		useStringForU8Decode = true,
 		useStringForU8Array = true,
 		useStringForStringArray = true,
@@ -103,10 +102,7 @@ local function runLoadProbe()
 	-- measurement, best of five after one warm-up pass.
 	local lutHints = table.clone(strHints)
 	lutHints.u8EncodeMode = "lut"
-	local char4096Hints = table.clone(strHints)
-	char4096Hints.u8CharSlice = 4096
 	local u8ArrChar = Collections.compileArray(u8Prim, cfg, strHints, Structs)
-	local u8ArrChar4096 = Collections.compileArray(u8Prim, cfg, char4096Hints, Structs)
 	local u8ArrLut = Collections.compileArray(u8Prim, cfg, lutHints, Structs)
 	local u8ArrLoop = Collections.compileArray(u8Prim, cfg, loopHints, Structs)
 	local u8Samples = table.create(16)
@@ -129,7 +125,7 @@ local function runLoadProbe()
 			sample[513] = (sample[513] + 1) % 256
 		end
 	end
-	local dtU8EncChar, dtU8EncChar4096, dtU8EncLut, dtU8EncLoop = math.huge, math.huge, math.huge, math.huge
+	local dtU8EncChar, dtU8EncLut, dtU8EncLoop = math.huge, math.huge, math.huge
 	for round = 0, 5 do
 		touchU8Samples()
 		local t0 = clock()
@@ -137,7 +133,6 @@ local function runLoadProbe()
 			u8ArrChar.encode(probeBuf, 0, u8Samples[s])
 		end
 		local t1 = clock()
-		touchU8Samples()
 		local t2 = clock()
 		for s = 1, 16 do
 			u8ArrLut.encode(probeBuf, 0, u8Samples[s])
@@ -147,14 +142,7 @@ local function runLoadProbe()
 			u8ArrLoop.encode(probeBuf, 0, u8Samples[s])
 		end
 		local t4 = clock()
-		touchU8Samples()
-		local t5 = clock()
-		for s = 1, 16 do
-			u8ArrChar4096.encode(probeBuf, 0, u8Samples[s])
-		end
-		local t6 = clock()
 		if round > 0 then
-			dtU8EncChar4096 = math.min(dtU8EncChar4096, t6 - t5)
 			dtU8EncChar = math.min(dtU8EncChar, t1 - t0)
 			dtU8EncLut = math.min(dtU8EncLut, t3 - t2)
 			dtU8EncLoop = math.min(dtU8EncLoop, t4 - t3)
@@ -294,19 +282,12 @@ local function runLoadProbe()
 	end
 
 	-- Apply 0.95x margin to single-string u8Array and 0.75x to multi-allocating pack paths (see dict decode below).
-	-- The garbage-free writers win ties: char must beat them by 5%.
+	-- The garbage-free writers win ties: char (512-byte slices) must beat them by 5%.
 	local u8EncMode = if dtU8EncLut < dtU8EncLoop * 0.95 then "lut" else "loop"
 	local dtU8EncBest = if u8EncMode == "lut" then dtU8EncLut else dtU8EncLoop
-	-- 512-value slices win ties with 4096: less garbage.
-	local u8CharSlice = 512
-	local dtU8EncCharBest = dtU8EncChar
-	if dtU8EncChar4096 < dtU8EncChar * 0.95 then
-		u8CharSlice = 4096
-		dtU8EncCharBest = dtU8EncChar4096
-	end
-	if dtU8EncCharBest < dtU8EncBest * 0.95 then
+	if dtU8EncChar < dtU8EncBest * 0.95 then
 		u8EncMode = "char"
-		dtU8EncBest = dtU8EncCharBest
+		dtU8EncBest = dtU8EncChar
 	end
 	local useStrU8Dec = dtU8DecStr < dtU8DecLoop * 0.95
 	local useLutEnt = dtEntEncStr < dtEntEncLoop * 0.90
@@ -317,7 +298,6 @@ local function runLoadProbe()
 	return {
 		hasVector3Builtin = hasV3,
 		u8EncodeMode = u8EncMode,
-		u8CharSlice = u8CharSlice,
 		useStringForU8Decode = useStrU8Dec,
 		useStringForU8Array = u8EncMode ~= "loop" or useStrU8Dec,
 		useStringForStringArray = dtStrPack < dtStrLoop * 0.75,
@@ -333,7 +313,7 @@ local function runLoadProbe()
 		useTreeForBoolEncode = useTreeBool,
 		timings = {
 			u8Array = { string = dtU8EncBest + dtU8DecStr, loop = dtU8EncLoop + dtU8DecLoop },
-			u8Encode = { char = dtU8EncChar, char4096 = dtU8EncChar4096, lut = dtU8EncLut, loop = dtU8EncLoop },
+			u8Encode = { char = dtU8EncChar, lut = dtU8EncLut, loop = dtU8EncLoop },
 			u8Decode = { string = dtU8DecStr, loop = dtU8DecLoop },
 			stringArray = { string = dtStrPack, loop = dtStrLoop },
 			u8StructArray = { string = dtEntEncStr, loop = dtEntEncLoop },
@@ -382,7 +362,6 @@ function Codecs.getHints(config: any)
 			elseif useStrOverride == true then "char"
 			elseif useStrOverride == false then "loop"
 			else probeResults.u8EncodeMode,
-		u8CharSlice = probeResults.u8CharSlice,
 		useStringForU8Decode = if useStrOverride ~= nil then useStrOverride else probeResults.useStringForU8Decode,
 		useStringForU8Array = if useStrOverride ~= nil then useStrOverride else probeResults.useStringForU8Array,
 		useStringForStringArray = if useStrOverride ~= nil then useStrOverride else probeResults.useStringForStringArray,

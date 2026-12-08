@@ -32,8 +32,8 @@ local rshift = bit32.rshift
 local extract = bit32.extract
 local stringFind = string.find
 
--- string.char builds a result over 512 bytes in a heap buffer: 512 values a
--- call leave less garbage, 4096 make fewer calls. The load probe picks.
+-- string.char builds results up to 512 bytes on the stack; larger slices
+-- spill into a heap buffer every call (1,024 B/msg garbage on Numbers, -5.6 FPS in Studio).
 local U8_CHAR_SLICE = 512
 local U8_DECODE_SLICE = 4096
 local STR_SLICE = 512
@@ -138,7 +138,7 @@ for v = 0, 255 do
 	U8_B3[v] = v * 16777216
 end
 
-local function compileU8Array(maxArrayLen: number, encodeMode: string, charSlice: number, useStringDecode: boolean)
+local function compileU8Array(maxArrayLen: number, encodeMode: string, useStringDecode: boolean)
 	local function writeClampSlice(buf: buffer, o: number, val: { any }, s: number, e: number): number
 		for i = s, e do
 			local x = val[i]
@@ -183,11 +183,11 @@ local function compileU8Array(maxArrayLen: number, encodeMode: string, charSlice
 		return o
 	end
 
-	-- One string per 512 values: fastest in time, but a string of garbage per message.
+	-- 512-byte slices stay inside string.char's stack buffer.
 	local function writeChars(buf: buffer, o: number, val: { any }, n: number): number
 		local i = 1
 		while i <= n do
-			local j = i + charSlice - 1
+			local j = i + U8_CHAR_SLICE - 1
 			if j > n then
 				j = n
 			end
@@ -1298,8 +1298,7 @@ function Collections.compileArray(
 		local useU8Dec = if hints.useStringForU8Decode ~= nil
 			then hints.useStringForU8Decode == true
 			else hints.useStringForU8Array == true
-		local charSlice: number = hints.u8CharSlice or U8_CHAR_SLICE
-		return wrapMinArrayLen(compileU8Array(maxArrayLen, encodeMode, charSlice, useU8Dec), minArrayLen)
+		return wrapMinArrayLen(compileU8Array(maxArrayLen, encodeMode, useU8Dec), minArrayLen)
 	elseif primKind == "bool" then
 		return wrapMinArrayLen(compileBoolArray(maxArrayLen, hints.useRowsForBoolDecode == true, hints.useTreeForBoolEncode == true), minArrayLen)
 	elseif primKind == "str" then

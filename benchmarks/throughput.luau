@@ -677,12 +677,10 @@ local function runProbeWorker(modeName: string)
 	))
 	local u8 = probe.timings.u8Encode
 	print(string.format(
-		"PROBE2	%s	u8Encode=%s/%d (char512 %.4f, char4096 %.4f, lut %.4f, loop %.4f)",
+		"PROBE2	%s	u8Encode=%s (char %.4f, lut %.4f, loop %.4f)",
 		modeName,
 		tostring(probe.u8EncodeMode),
-		probe.u8CharSlice,
 		u8.char * 1000,
-		u8.char4096 * 1000,
 		u8.lut * 1000,
 		u8.loop * 1000
 	))
