@@ -2,4 +2,12 @@
 
 ## Unreleased
 
+- Milestone 1 runtime-schema networking implementation:
+  - Public API (`register`, `Data`, `FireClient`/`FireClients`/`FireAllClients`/`FireAllExcept`/`FireServer`, `OnServerEvent`/`OnClientEvent`, `Response`, `InvokeServer`/`InvokeClient`, `Unreliable`, `flush`, `SetRateLimit`, `SetResponseTimeout`) and configuration defaults (`Config`).
+  - Schema descriptors (`NumberU8/U16/U32`, `NumberI8/I16/I32`, `NumberF32/F64`, `Boolean`, `String`, `Buffer`, `Vector3F32`, `Vector2F32`, `CFrameF32`, `Instance`, `EnumItem`, `optional`, `literal`, arrays, string-keyed structs, maps) with deterministic canonicalization and FNV-1a schema hashing.
+  - Compile-time schema compiler with 0/1/2/3/N-arg fast paths, load-time runtime probes, specialized collection/struct codecs, and `table.clone` struct templates.
+  - Linked-list `Signal` with pooled coroutine `ConnectAsync`, `Once`, `Wait`, and `Disconnect`.
+  - Growable transactional `Queue` with grow-and-retry on OOB, ACID rollback (including speculative split undo), 900-byte unreliable splitting, packet buffer reuse, and idle-frame buffer release.
+  - `Protocol` and `Invokes` with 15-bit request IDs and `0x8000` reply bit, event ID `0` failure sentinels, per-player server pending maps, `Instance` side-list sanitization, rate limits, frame call caps, client early-call holding with 10-second expiry, and `PlayerRemoving` cleanup.
+  - Full test suite under `tests/Spec/` (codecs, security, signal, queue, events, functions) and Lune throughput benchmark under `benchmarks/throughput.luau`.
 - Project scaffolding.

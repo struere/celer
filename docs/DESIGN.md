@@ -140,6 +140,14 @@ Measurement pitfalls:
 - Studio run-to-run noise is about ±10%; use several runs, median.
 - `buffer.readvectorf32x3`/`writevectorf32x3` are in the Luau docs but not in
   Roblox 0.749; detect them at load.
+- Under Lune, passing `environment = env` to `luau.load` disables
+  `LUAU_SAFEENV`, which turns off Luau fastcalls and `--!native` codegen (~40x
+  slower on tight loops). `benchmarks/throughput.luau` wraps loaded modules in
+  a parameter-injected function without overriding `environment` so both
+  interpreted fastcalls and `@native` execute accurately.
+- Under Lune, `@lune/roblox`'s `Vector3` is a Rust `mlua` userdata rather than
+  Roblox's native Luau `vector`, so the `Vectors` workload under Lune measures
+  FFI boundary overhead rather than Roblox's native `Vector3` throughput.
 
 Courier's throughput bench in Studio (FPS, 250 payloads a frame, higher is
 better), the bar Celer has to clear:
@@ -156,6 +164,45 @@ better), the bar Celer has to clear:
 (Entities from the 10-round Entities-only run; the rest from the three
 six-test runs. Bytes per message there: Booleans 127-128, Dict 1954-2010,
 Entities 602-603, Numbers 1002-1003, Strings 3228-3309, Vectors 1202-1203.)
+
+## Milestone 1 Lune benchmark results
+
+Measured with `lune run benchmarks/throughput.luau` (Lune 0.10.4, 250 sends +
+flush + server decode/dispatch per frame, median over 50 frames after 10 warmup
+frames, `safeenv`-preserving wrapper):
+
+Load-time probe decisions:
+- **Interpreted**: `u8Str=true` (0.100 vs 0.849 ms), `strArrStr=true` (0.199 vs
+  0.532 ms), `entStr=false` (0.628 vs 0.618 ms), `dictStr=false` (0.631 vs
+  0.754 ms), `boolRows=true` (0.118 vs 0.199 ms).
+- **Native (`@native`)**: `u8Str=true` (0.139 vs 0.185 ms), `strArrStr=false`
+  (0.233 vs 0.225 ms), `entStr=false` (0.333 vs 0.232 ms), `dictStr=false`
+  (0.545 vs 0.429 ms), `boolRows=false` (0.087 vs 0.036 ms).
+
+|Test|Bytes/msg|Interpreted (ms/fr)|Interpreted FPS|`@native` (ms/fr)|`@native` FPS|
+|---|---:|---:|---:|---:|---:|
+|Booleans|128.0|11.136|89.8|2.198|454.9|
+|Entities|603.0|17.569|56.9|8.695|115.0|
+|Strings|3374.0|8.685|115.1|12.217|81.9|
+|Numbers|1003.0|3.525|283.7|4.820|207.5|
+|Dict|1981.0|33.525|29.8|13.204|75.7|
+|Vectors*|1203.0|36.065|27.7|29.878|33.5|
+
+(\*`Vectors` in Lune hits Rust `mlua` userdata FFI per `Vector3.new` / `.X/.Y/.Z`;
+see Measurement pitfalls above.)
+
+Measured before/after codec optimization wins (same 250-msg frame bench):
+- `Booleans` encode (inline `== true` / `~= false` vs `type()`): 13.742 -> 11.136 ms
+  interpreted, 3.043 -> 2.198 ms `@native` (encode microbench: 8.112 -> 5.230 ms
+  interpreted, 0.596 -> 0.374 ms `@native`).
+- `Entities` encode (inline `[0, 255]` range check vs helper + `math.clamp`):
+  encode microbench 7.749 -> 6.906 ms interpreted, 1.324 -> 0.598 ms `@native`;
+  end-to-end `@native` 8.909 -> 8.695 ms.
+- `Strings` (direct `pcall(string.pack)` skipping pre-loop for <=512 short
+  strings interpreted; single-pass loop writer for `@native`): 10.856 -> 8.685 ms
+  interpreted, 12.731 -> 12.217 ms `@native`.
+- `Dict` (single-pass hash iteration with inline range check): 35.942 -> 33.525 ms
+  interpreted, 16.150 -> 13.204 ms `@native`.
 
 ## Milestone 1
 
