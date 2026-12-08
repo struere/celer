@@ -1,0 +1,277 @@
+--!strict
+-- End-to-end event tests over FakeNetwork:
+-- 0/1/2/3/4+ args, Fire* variants, Unreliable & 900B split, Instance side list,
+-- rate limiting, frame call cap, schema hash mismatch, early calls + FIFO + 10s expiry,
+-- server unknown-id drop, and PlayerRemoving cleanup.
+
+local FakeNetwork = require("../Harness/FakeNetwork")
+local roblox = require("@lune/roblox")
+local Instance = roblox.Instance
+local Vector3 = roblox.Vector3
+
+-- 1. Arities (0, 1, 2, 3, 4+ args), flush, Heartbeat, and Fire* variants
+do
+	local pair = FakeNetwork.createPair()
+	local net = pair.net
+	local p1 = pair.player1
+	local p2 = net.addPlayer("Player2", false)
+	local s, c = pair.server, pair.client
+
+	local ev0S = s:register("Ev0")
+	local ev1S = s:register("Ev1", s.Data.NumberU8)
+	local ev2S = s:register("Ev2", s.Data.Vector3F32, s.Data.NumberU8)
+	local ev3S = s:register("Ev3", s.Data.Boolean, s.Data.String, s.Data.NumberI16)
+	local ev5S = s:register("Ev5", s.Data.NumberU8, s.Data.NumberU8, s.Data.NumberU8, s.Data.NumberU8, s.Data.String)
+
+	local ev0C = c:register("Ev0")
+	local ev1C = c:register("Ev1", c.Data.NumberU8)
+	local ev2C = c:register("Ev2", c.Data.Vector3F32, c.Data.NumberU8)
+	local ev3C = c:register("Ev3", c.Data.Boolean, c.Data.String, c.Data.NumberI16)
+	local ev5C = c:register("Ev5", c.Data.NumberU8, c.Data.NumberU8, c.Data.NumberU8, c.Data.NumberU8, c.Data.String)
+	net.flushDeferred()
+
+	local sLog, cLog = {}, {}
+	ev0S.OnServerEvent:Connect(function(p)
+		sLog[#sLog + 1] = { 0, p }
+	end)
+	ev2S.OnServerEvent:Connect(function(p, v, f)
+		sLog[#sLog + 1] = { 2, p, v, f }
+	end)
+	ev5S.OnServerEvent:Connect(function(p, a, b, d, e, str)
+		sLog[#sLog + 1] = { 5, p, a, b, d, e, str }
+	end)
+
+	ev1C.OnClientEvent:Connect(function(n)
+		cLog[#cLog + 1] = { 1, n }
+	end)
+	ev3C.OnClientEvent:Connect(function(ok, text, num)
+		cLog[#cLog + 1] = { 3, ok, text, num }
+	end)
+
+	ev0C:FireServer()
+	ev2C:FireServer(Vector3.new(1, 2, 3), 7)
+	ev5C:FireServer(10, 20, 30, 40, "five")
+	assert(#sLog == 0, "calls batch until flush/Heartbeat")
+	c:flush()
+	assert(#sLog == 3, "flush delivered 3 calls")
+	assert(sLog[1][2] == p1, "0-arg player")
+	assert(sLog[2][3] == Vector3.new(1, 2, 3) and sLog[2][4] == 7, "2-arg values")
+	assert(sLog[3][3] == 10 and sLog[3][6] == 40 and sLog[3][7] == "five", "5-arg values")
+
+	-- Broadcast FireAllClients, FireClients, FireAllExcept
+	ev1S:FireAllClients(11)
+	ev1S:FireClients({ p1, p2 }, 22)
+	ev1S:FireAllExcept(p2, 33)
+	ev3S:FireClient(p1, true, "hey", -500)
+	net.stepHeartbeat()
+
+	assert(#cLog == 4, `client received 4 events, got {#cLog}`)
+	assert(cLog[1][2] == 11 and cLog[2][2] == 22 and cLog[3][2] == 33, "Fire* variants for p1")
+	assert(cLog[4][2] == true and cLog[4][3] == "hey" and cLog[4][4] == -500, "3-arg values")
+end
+
+-- 2. Unreliable events and 900B splitting
+do
+	local pair = FakeNetwork.createPair()
+	local s, c, net = pair.server, pair.client, pair.net
+	local pingS = s:register("Ping", s.Data.String):Unreliable()
+	local pingC = c:register("Ping", c.Data.String):Unreliable()
+	net.flushDeferred()
+
+	local got = {}
+	pingS.OnServerEvent:Connect(function(_, msg)
+		got[#got + 1] = msg
+	end)
+
+	for i = 1, 5 do
+		pingC:FireServer(string.rep(tostring(i), 300))
+	end
+	local before = #net.sentPackets
+	c:flush()
+	local sentCount = #net.sentPackets - before
+	assert(sentCount == 3, `expected 3 unreliable packets, got {sentCount}`)
+	for idx = before + 1, #net.sentPackets do
+		local pkt = net.sentPackets[idx]
+		assert(pkt.channel == "Unreliable" and pkt.size <= 900, "packet channel & 900B cap")
+	end
+	assert(#got == 5 and got[5] == string.rep("5", 300), "all 5 unreliable calls received")
+end
+
+-- 3. Instance side list & hostile non-Instance sanitization
+do
+	local pair = FakeNetwork.createPair()
+	local s, c, net = pair.server, pair.client, pair.net
+	local evS = s:register("InstEv", s.Data.Instance, s.Data.Instance)
+	local evC = c:register("InstEv", c.Data.Instance, c.Data.Instance)
+	net.flushDeferred()
+
+	local gotA, gotB
+	evS.OnServerEvent:Connect(function(_, a, b)
+		gotA, gotB = a, b
+	end)
+
+	local part = Instance.new("Part")
+	evC:FireServer(part, nil)
+	c:flush()
+	assert(gotA == part and gotB == nil, "Instance round-trip over FakeNetwork")
+
+	-- Hostile client injects non-Instance entries in side list
+	local raw = buffer.create(7)
+	buffer.writeu16(raw, 0, 1)
+	buffer.writeu8(raw, 2, evS._id)
+	buffer.writeu16(raw, 3, 1)
+	buffer.writeu16(raw, 5, 2)
+	gotA, gotB = part, part
+	net.sendRawToServer(pair.player1, false, raw, { { fake = true }, "evil" })
+	assert(gotA == nil and gotB == nil, "non-Instance entries decode as nil")
+end
+
+-- 4. Server rate limit & frame call cap
+do
+	local pair = FakeNetwork.createPair()
+	local s, c, net = pair.server, pair.client, pair.net
+	local limitedS = s:register("Limited", s.Data.NumberU8):SetRateLimit(2, 1)
+	local normalS = s:register("Normal", s.Data.NumberU8)
+	local limitedC = c:register("Limited", c.Data.NumberU8)
+	local normalC = c:register("Normal", c.Data.NumberU8)
+	net.flushDeferred()
+
+	local limitedGot, normalGot = {}, {}
+	limitedS.OnServerEvent:Connect(function(_, v)
+		limitedGot[#limitedGot + 1] = v
+	end)
+	normalS.OnServerEvent:Connect(function(_, v)
+		normalGot[#normalGot + 1] = v
+	end)
+
+	limitedC:FireServer(1)
+	limitedC:FireServer(2)
+	limitedC:FireServer(3) -- rate-limited
+	normalC:FireServer(99) -- must still decode cleanly behind rate-limited call!
+	c:flush()
+
+	assert(#limitedGot == 2 and limitedGot[1] == 1 and limitedGot[2] == 2, "rate limit dropped 3rd call")
+	assert(#normalGot == 1 and normalGot[1] == 99, "stream stayed aligned after rate-limited call")
+
+	-- Advance past 1s window: rate limit resets
+	net.advance(1.01)
+	limitedC:FireServer(4)
+	c:flush()
+	assert(#limitedGot == 3 and limitedGot[3] == 4, "rate limit resets after window")
+
+	-- Frame call cap drops oversized callCount packets
+	s.Config.MaxCallsPerFrame = 5
+	local buf = buffer.create(14)
+	buffer.writeu16(buf, 0, 6)
+	for i = 0, 5 do
+		buffer.writeu8(buf, 2 + i * 2, normalS._id)
+		buffer.writeu8(buf, 3 + i * 2, i)
+	end
+	net.sendRawToServer(pair.player1, false, buf, nil)
+	assert(#normalGot == 1, "packet exceeding MaxCallsPerFrame dropped")
+end
+
+-- 5. Schema hash mismatch refused on client
+do
+	local pair = FakeNetwork.createPair()
+	local s, c = pair.server, pair.client
+	s:register("Typed", s.Data.NumberU8)
+	local ok, err = pcall(function()
+		c:register("Typed", c.Data.NumberU16)
+	end)
+	assert(not ok and string.find(tostring(err), "schema mismatch") ~= nil, "client refuses schema mismatch")
+end
+
+-- 6. Early calls: partial packet hold, FIFO ordering across later packets, one task.defer resume, 10s expiry
+do
+	local pair = FakeNetwork.createPair()
+	local s, c, net = pair.server, pair.client, pair.net
+
+	local firstS = s:register("First", s.Data.NumberU8)
+	local late1S = s:register("Late1", s.Data.String)
+	local late2S = s:register("Late2", s.Data.NumberU8)
+
+	local firstC = c:register("First", c.Data.NumberU8)
+	net.flushDeferred()
+
+	local log = {}
+	firstC.OnClientEvent:Connect(function(n)
+		log[#log + 1] = `first:{n}`
+	end)
+
+	-- Packet 1: First(1), Late1("a"), First(2) -> First(1) runs now, Late1("a") + First(2) held!
+	-- Packet 2: First(3), Late2(99) -> held behind Packet 1 to preserve FIFO order!
+	firstS:FireClient(pair.player1, 1)
+	late1S:FireClient(pair.player1, "a")
+	firstS:FireClient(pair.player1, 2)
+	s:flush()
+
+	firstS:FireClient(pair.player1, 3)
+	late2S:FireClient(pair.player1, 99)
+	s:flush()
+
+	assert(#log == 1 and log[1] == "first:1", "only calls before unknown event ran immediately")
+
+	-- Client registers Late1; Connect happens synchronously right after register() before task.defer drains!
+	local late1C = c:register("Late1", c.Data.String)
+	late1C.OnClientEvent:Connect(function(msg)
+		log[#log + 1] = `late1:{msg}`
+	end)
+	assert(#log == 1, "drain runs on task.defer so OnClientEvent:Connect sees held calls")
+
+	net.flushDeferred()
+	-- Should have drained Late1("a"), First(2), First(3), and stopped at Late2(99)!
+	assert(#log == 4, `expected 4 items drained, got {#log}`)
+	assert(log[1] == "first:1" and log[2] == "late1:a" and log[3] == "first:2" and log[4] == "first:3",
+		"FIFO ordering preserved across packets up to next unregistered event")
+
+	-- Register Late2 after 10 seconds -> Late2(99) should have expired and been dropped!
+	net.advance(10.1)
+	local late2C = c:register("Late2", c.Data.NumberU8)
+	late2C.OnClientEvent:Connect(function(v)
+		log[#log + 1] = `late2:{v}`
+	end)
+	net.flushDeferred()
+	assert(#log == 4, "expired early packet dropped after 10s")
+end
+
+-- 7. Server drops unknown event id immediately (even if a valid call follows in the same packet)
+do
+	local pair = FakeNetwork.createPair()
+	local s, c, net = pair.server, pair.client, pair.net
+	local knownS = s:register("Known", s.Data.NumberU8)
+	local _knownC = c:register("Known", c.Data.NumberU8)
+	net.flushDeferred()
+
+	local got = 0
+	knownS.OnServerEvent:Connect(function()
+		got += 1
+	end)
+
+	local pkt = buffer.create(6)
+	buffer.writeu16(pkt, 0, 2)
+	buffer.writeu8(pkt, 2, 240) -- unknown event id
+	buffer.writeu8(pkt, 3, 99)
+	buffer.writeu8(pkt, 4, knownS._id)
+	buffer.writeu8(pkt, 5, 7)
+	net.sendRawToServer(pair.player1, false, pkt, nil)
+	assert(got == 0, "server drops packet immediately on unknown event id")
+end
+
+-- 8. PlayerRemoving cleans up queues and ignores further FireClient for departed player
+do
+	local pair = FakeNetwork.createPair()
+	local s, c, net = pair.server, pair.client, pair.net
+	local evS = s:register("Bye", s.Data.NumberU8)
+	local _evC = c:register("Bye", c.Data.NumberU8)
+	net.flushDeferred()
+
+	evS:FireClient(pair.player1, 1)
+	assert(s._runtime._playerQueues[pair.player1] ~= nil, "player queue created")
+	net.removePlayer(pair.player1)
+	assert(s._runtime._playerQueues[pair.player1] == nil, "player queue removed on PlayerRemoving")
+	evS:FireClient(pair.player1, 2)
+	assert(s._runtime._playerQueues[pair.player1] == nil, "FireClient for departed player does not recreate queue")
+end
+
+print("events.spec: all event runtime tests passed")

@@ -1,0 +1,864 @@
+--!native
+--!optimize 2
+-- Event/function registration, remotes, queueing, dispatch, rate limits, and early-call holding.
+
+local Config = require(script.Parent.Config)
+local Schema = require(script.Parent.Schema)
+local Compiler = require(script.Parent.Compiler)
+local Signal = require(script.Parent.Signal)
+local Queue = require(script.Parent.Queue)
+
+local Protocol = {}
+
+local readu8 = buffer.readu8
+local writeu8 = buffer.writeu8
+local readu16 = buffer.readu16
+local bufCreate = buffer.create
+local bufLen = buffer.len
+
+local clock = os.clock
+local taskDefer = if type(task) == "table" and type(task.defer) == "function" then task.defer else nil
+local taskDelay = if type(task) == "table" and type(task.delay) == "function" then task.delay else nil
+local taskCancel = if type(task) == "table" and type(task.cancel) == "function" then task.cancel else nil
+
+local function escapeAttrName(name: string): string
+	return (string.gsub(name, "[^%w]", function(ch: string): string
+		return string.format("_%02X", string.byte(ch))
+	end))
+end
+
+local function isPlayerRemoved(runtime: any, player: any): boolean
+	if runtime._removedPlayers[player] then
+		return true
+	end
+	if typeof(player) == "Instance" and player.Parent == nil then
+		return true
+	end
+	return false
+end
+
+local function getPlayerQueues(runtime: any, player: any): { reliable: any, unreliable: any }
+	local map = runtime._playerQueues
+	local entry = map[player]
+	if entry == nil then
+		entry = {
+			reliable = Queue.new(Config.MaxPacketSize, Config.InitialQueueCapacity, Config.LargeBufferThreshold),
+			unreliable = Queue.new(
+				Config.MaxUnreliablePacketSize,
+				math.min(Config.InitialQueueCapacity, Config.MaxUnreliablePacketSize),
+				Config.LargeBufferThreshold
+			),
+		}
+		map[player] = entry
+	end
+	return entry
+end
+
+local function getTargetQueue(runtime: any, player: any, isUnreliable: boolean): any
+	if runtime.isServer then
+		local pq = getPlayerQueues(runtime, player)
+		return if isUnreliable then pq.unreliable else pq.reliable
+	end
+	return if isUnreliable then runtime._clientUnreliable else runtime._clientReliable
+end
+
+local function checkRateLimit(ev: any, player: any): boolean
+	local maxCalls = ev._rateMax
+	if maxCalls == nil then
+		return true
+	end
+	local now = clock()
+	local buckets = ev._rateBuckets
+	local entry = buckets[player]
+	if entry == nil or (now - entry.start) >= ev._rateWindow then
+		buckets[player] = { start = now, count = 1 }
+		return maxCalls >= 1
+	end
+	if entry.count >= maxCalls then
+		return false
+	end
+	entry.count += 1
+	return true
+end
+
+local function encodeBroadcast(runtime: any, eventId: number, maxSize: number, encodeFn: (...any) -> number, ...: any): (buffer, number)
+	local bBuf = runtime._broadcastBuf
+	local bCap = runtime._broadcastCap
+	local bInsts = runtime._broadcastInsts
+	while true do
+		writeu8(bBuf, 0, eventId)
+		local ok, res = pcall(encodeFn, bBuf, 1, bInsts, ...)
+		if ok then
+			if res > maxSize then
+				error("Celer: payload exceeds maximum packet size")
+			end
+			return bBuf, res
+		end
+		if type(res) == "string" and string.find(res, "buffer access out of bounds", 1, true) ~= nil then
+			if bCap >= maxSize then
+				error("Celer: payload exceeds maximum packet size")
+			end
+			local newCap = math.min(bCap * 2, maxSize)
+			bBuf = bufCreate(newCap)
+			runtime._broadcastBuf = bBuf
+			runtime._broadcastCap = newCap
+		else
+			error(res, 0)
+		end
+	end
+end
+
+local function makeServerFires(runtime: any, ev: any)
+	local tuple = ev._argsCodec
+	local argCount = tuple.argCount
+	local encode = tuple.encode
+	local fixedSize = tuple.fixedSize
+	local hasInstance = tuple.hasInstance
+	local isUnreliable = ev._isUnreliable
+	local eventId = ev._id
+	local maxSize = if isUnreliable then Config.MaxUnreliablePacketSize else Config.MaxPacketSize
+	local Players = runtime._Players
+
+	local function writeOne(player: any, ...: any)
+		if player == nil then
+			error("Celer: FireClient expected a Player, got nil")
+		end
+		if isPlayerRemoved(runtime, player) then
+			return
+		end
+		local q = getTargetQueue(runtime, player, isUnreliable)
+		if fixedSize ~= nil then
+			q:writeFixed(eventId, nil, fixedSize, hasInstance, encode, ...)
+		else
+			q:writeVar(eventId, nil, encode, ...)
+		end
+	end
+
+	local function fireTargets(targets: { any }, skipPlayer: any, ...: any)
+		local count = #targets
+		if count == 0 then
+			return
+		end
+		if hasInstance then
+			for i = 1, count do
+				local p = targets[i]
+				if p ~= skipPlayer and p ~= nil and not isPlayerRemoved(runtime, p) then
+					local q = getTargetQueue(runtime, p, isUnreliable)
+					if fixedSize ~= nil then
+						q:writeFixed(eventId, nil, fixedSize, true, encode, ...)
+					else
+						q:writeVar(eventId, nil, encode, ...)
+					end
+				end
+			end
+			return
+		end
+
+		-- Count valid targets first so 1-target avoids extra copy and 0-target is a no-op.
+		local activeCount = 0
+		local singleTarget: any = nil
+		for i = 1, count do
+			local p = targets[i]
+			if p ~= skipPlayer and p ~= nil and not isPlayerRemoved(runtime, p) then
+				activeCount += 1
+				singleTarget = p
+			end
+		end
+		if activeCount == 0 then
+			return
+		end
+		if activeCount == 1 then
+			local q = getTargetQueue(runtime, singleTarget, isUnreliable)
+			if fixedSize ~= nil then
+				q:writeFixed(eventId, nil, fixedSize, false, encode, ...)
+			else
+				q:writeVar(eventId, nil, encode, ...)
+			end
+			return
+		end
+
+		local bBuf, bLen = encodeBroadcast(runtime, eventId, maxSize, encode, ...)
+		for i = 1, count do
+			local p = targets[i]
+			if p ~= skipPlayer and p ~= nil and not isPlayerRemoved(runtime, p) then
+				local q = getTargetQueue(runtime, p, isUnreliable)
+				q:appendRaw(bBuf, 0, bLen)
+			end
+		end
+	end
+
+	if argCount == 0 then
+		ev.FireClient = function(_self: any, player: any)
+			writeOne(player)
+		end
+		ev.FireClients = function(_self: any, players: { any })
+			fireTargets(players, nil)
+		end
+		ev.FireAllClients = function(_self: any)
+			fireTargets(Players:GetPlayers(), nil)
+		end
+		ev.FireAllExcept = function(_self: any, exceptPlayer: any)
+			fireTargets(Players:GetPlayers(), exceptPlayer)
+		end
+	elseif argCount == 1 then
+		ev.FireClient = function(_self: any, player: any, a1: any)
+			writeOne(player, a1)
+		end
+		ev.FireClients = function(_self: any, players: { any }, a1: any)
+			fireTargets(players, nil, a1)
+		end
+		ev.FireAllClients = function(_self: any, a1: any)
+			fireTargets(Players:GetPlayers(), nil, a1)
+		end
+		ev.FireAllExcept = function(_self: any, exceptPlayer: any, a1: any)
+			fireTargets(Players:GetPlayers(), exceptPlayer, a1)
+		end
+	elseif argCount == 2 then
+		ev.FireClient = function(_self: any, player: any, a1: any, a2: any)
+			writeOne(player, a1, a2)
+		end
+		ev.FireClients = function(_self: any, players: { any }, a1: any, a2: any)
+			fireTargets(players, nil, a1, a2)
+		end
+		ev.FireAllClients = function(_self: any, a1: any, a2: any)
+			fireTargets(Players:GetPlayers(), nil, a1, a2)
+		end
+		ev.FireAllExcept = function(_self: any, exceptPlayer: any, a1: any, a2: any)
+			fireTargets(Players:GetPlayers(), exceptPlayer, a1, a2)
+		end
+	elseif argCount == 3 then
+		ev.FireClient = function(_self: any, player: any, a1: any, a2: any, a3: any)
+			writeOne(player, a1, a2, a3)
+		end
+		ev.FireClients = function(_self: any, players: { any }, a1: any, a2: any, a3: any)
+			fireTargets(players, nil, a1, a2, a3)
+		end
+		ev.FireAllClients = function(_self: any, a1: any, a2: any, a3: any)
+			fireTargets(Players:GetPlayers(), nil, a1, a2, a3)
+		end
+		ev.FireAllExcept = function(_self: any, exceptPlayer: any, a1: any, a2: any, a3: any)
+			fireTargets(Players:GetPlayers(), exceptPlayer, a1, a2, a3)
+		end
+	else
+		ev.FireClient = function(_self: any, player: any, ...: any)
+			writeOne(player, ...)
+		end
+		ev.FireClients = function(_self: any, players: { any }, ...: any)
+			fireTargets(players, nil, ...)
+		end
+		ev.FireAllClients = function(_self: any, ...: any)
+			fireTargets(Players:GetPlayers(), nil, ...)
+		end
+		ev.FireAllExcept = function(_self: any, exceptPlayer: any, ...: any)
+			fireTargets(Players:GetPlayers(), exceptPlayer, ...)
+		end
+	end
+end
+
+local function makeClientFire(runtime: any, ev: any)
+	local tuple = ev._argsCodec
+	local argCount = tuple.argCount
+	local encode = tuple.encode
+	local fixedSize = tuple.fixedSize
+	local hasInstance = tuple.hasInstance
+	local isUnreliable = ev._isUnreliable
+	local eventId = ev._id
+	local q = if isUnreliable then runtime._clientUnreliable else runtime._clientReliable
+
+	if argCount == 0 then
+		if fixedSize ~= nil then
+			ev.FireServer = function(_self: any)
+				q:writeFixed(eventId, nil, fixedSize, hasInstance, encode)
+			end
+		else
+			ev.FireServer = function(_self: any)
+				q:writeVar(eventId, nil, encode)
+			end
+		end
+	elseif argCount == 1 then
+		if fixedSize ~= nil then
+			ev.FireServer = function(_self: any, a1: any)
+				q:writeFixed(eventId, nil, fixedSize, hasInstance, encode, a1)
+			end
+		else
+			ev.FireServer = function(_self: any, a1: any)
+				q:writeVar(eventId, nil, encode, a1)
+			end
+		end
+	elseif argCount == 2 then
+		if fixedSize ~= nil then
+			ev.FireServer = function(_self: any, a1: any, a2: any)
+				q:writeFixed(eventId, nil, fixedSize, hasInstance, encode, a1, a2)
+			end
+		else
+			ev.FireServer = function(_self: any, a1: any, a2: any)
+				q:writeVar(eventId, nil, encode, a1, a2)
+			end
+		end
+	elseif argCount == 3 then
+		if fixedSize ~= nil then
+			ev.FireServer = function(_self: any, a1: any, a2: any, a3: any)
+				q:writeFixed(eventId, nil, fixedSize, hasInstance, encode, a1, a2, a3)
+			end
+		else
+			ev.FireServer = function(_self: any, a1: any, a2: any, a3: any)
+				q:writeVar(eventId, nil, encode, a1, a2, a3)
+			end
+		end
+	else
+		if fixedSize ~= nil then
+			ev.FireServer = function(_self: any, ...: any)
+				q:writeFixed(eventId, nil, fixedSize, hasInstance, encode, ...)
+			end
+		else
+			ev.FireServer = function(_self: any, ...: any)
+				q:writeVar(eventId, nil, encode, ...)
+			end
+		end
+	end
+end
+
+local scheduleEarlyExpiry: (runtime: any) -> ()
+
+local function holdEarlyPacket(
+	runtime: any,
+	isUnreliable: boolean,
+	buf: buffer,
+	callStartOffset: number,
+	remainingCalls: number,
+	instances: { any }?,
+	receivedAt: number?
+)
+	local eq = if isUnreliable then runtime._earlyUnreliable else runtime._earlyReliable
+	eq[#eq + 1] = {
+		buf = buf,
+		offset = callStartOffset,
+		remainingCalls = remainingCalls,
+		instances = instances,
+		receivedAt = receivedAt or clock(),
+	}
+	scheduleEarlyExpiry(runtime)
+end
+
+local function dispatchCalls(
+	runtime: any,
+	isUnreliable: boolean,
+	player: any,
+	buf: buffer,
+	startOffset: number,
+	callCount: number,
+	limit: number,
+	instances: { any }?,
+	isEarlyDrain: boolean
+): (number?, number?)
+	local eventsById = runtime._eventsById
+	local isServer = runtime.isServer
+	local inDecode = false
+	local offset = startOffset
+	local heldOffset: number? = nil
+	local heldRemaining: number? = nil
+
+	local function runLoop()
+		for idx = 1, callCount do
+			local callStart = offset
+			if offset + 1 > limit then
+				error("Celer: packet call header underrun")
+			end
+			local eventId = readu8(buf, offset)
+			offset += 1
+
+			if eventId == 0 then
+				if offset + 2 > limit then
+					error("Celer: sentinel underrun")
+				end
+				offset += 2
+				continue
+			end
+
+			local ev = eventsById[eventId]
+			if ev == nil then
+				if isServer then
+					-- Server drops unknown event ids immediately.
+					return
+				end
+				heldOffset = callStart
+				heldRemaining = callCount - idx + 1
+				return
+			end
+
+			if ev._isUnreliable ~= isUnreliable then
+				error("Celer: channel mismatch for event id")
+			end
+
+			local codec = ev._argsCodec
+			local argCount = codec.argCount
+			local dec = codec.decode
+			local allowed = if isServer then checkRateLimit(ev, player) else true
+
+			if argCount == 0 then
+				inDecode = true
+				offset = dec(buf, offset, limit, instances)
+				inDecode = false
+				if allowed then
+					local sig = if isServer then ev.OnServerEvent else ev.OnClientEvent
+					if isServer then
+						sig:Fire(player)
+					else
+						sig:Fire()
+					end
+				end
+			elseif argCount == 1 then
+				inDecode = true
+				local a1
+				offset, a1 = dec(buf, offset, limit, instances)
+				inDecode = false
+				if allowed then
+					local sig = if isServer then ev.OnServerEvent else ev.OnClientEvent
+					if isServer then
+						sig:Fire(player, a1)
+					else
+						sig:Fire(a1)
+					end
+				end
+			elseif argCount == 2 then
+				inDecode = true
+				local a1, a2
+				offset, a1, a2 = dec(buf, offset, limit, instances)
+				inDecode = false
+				if allowed then
+					local sig = if isServer then ev.OnServerEvent else ev.OnClientEvent
+					if isServer then
+						sig:Fire(player, a1, a2)
+					else
+						sig:Fire(a1, a2)
+					end
+				end
+			elseif argCount == 3 then
+				inDecode = true
+				local a1, a2, a3
+				offset, a1, a2, a3 = dec(buf, offset, limit, instances)
+				inDecode = false
+				if allowed then
+					local sig = if isServer then ev.OnServerEvent else ev.OnClientEvent
+					if isServer then
+						sig:Fire(player, a1, a2, a3)
+					else
+						sig:Fire(a1, a2, a3)
+					end
+				end
+			else
+				if allowed then
+					local sig = if isServer then ev.OnServerEvent else ev.OnClientEvent
+					local function fireTail(o: number, ...: any)
+						inDecode = false
+						offset = o
+						if isServer then
+							sig:Fire(player, ...)
+						else
+							sig:Fire(...)
+						end
+					end
+					inDecode = true
+					fireTail(dec(buf, offset, limit, instances))
+				else
+					inDecode = true
+					offset = dec(buf, offset, limit, instances)
+					inDecode = false
+				end
+			end
+		end
+	end
+
+	local ok, err = pcall(runLoop)
+	if not ok then
+		if not inDecode then
+			error(err, 0)
+		end
+		-- Wire/decode error: drop remainder of packet silently.
+		return nil, nil
+	end
+
+	if heldOffset ~= nil and heldRemaining ~= nil and not isEarlyDrain then
+		holdEarlyPacket(runtime, isUnreliable, buf, heldOffset, heldRemaining, instances, clock())
+	end
+	return heldOffset, heldRemaining
+end
+
+local function drainChannelEarly(runtime: any, isUnreliable: boolean)
+	local eq = if isUnreliable then runtime._earlyUnreliable else runtime._earlyReliable
+	while #eq > 0 do
+		local entry = eq[1]
+		if (clock() - entry.receivedAt) >= Config.MaxEarlyQueueSeconds then
+			table.remove(eq, 1)
+			continue
+		end
+		local limit = bufLen(entry.buf)
+		local heldOff, heldRem = dispatchCalls(
+			runtime,
+			isUnreliable,
+			nil,
+			entry.buf,
+			entry.offset,
+			entry.remainingCalls,
+			limit,
+			entry.instances,
+			true
+		)
+		if heldOff ~= nil and heldRem ~= nil then
+			entry.offset = heldOff
+			entry.remainingCalls = heldRem
+			return
+		end
+		table.remove(eq, 1)
+	end
+end
+
+local function earliestExpiryDelay(runtime: any): number?
+	local now = clock()
+	local maxAge = Config.MaxEarlyQueueSeconds
+	local minRem: number? = nil
+	for _, eq in { runtime._earlyReliable, runtime._earlyUnreliable } do
+		while #eq > 0 do
+			local age = now - eq[1].receivedAt
+			if age >= maxAge then
+				table.remove(eq, 1)
+			else
+				local rem = maxAge - age
+				if minRem == nil or rem < minRem then
+					minRem = rem
+				end
+				break
+			end
+		end
+	end
+	return minRem
+end
+
+scheduleEarlyExpiry = function(runtime: any)
+	if taskDelay == nil then
+		return
+	end
+	if runtime._expiryThread ~= nil then
+		if taskCancel ~= nil then
+			pcall(taskCancel, runtime._expiryThread)
+		end
+		runtime._expiryThread = nil
+	end
+	local rem = earliestExpiryDelay(runtime)
+	if rem == nil then
+		return
+	end
+	runtime._expiryThread = taskDelay(rem, function()
+		runtime._expiryThread = nil
+		earliestExpiryDelay(runtime)
+		drainChannelEarly(runtime, false)
+		drainChannelEarly(runtime, true)
+		scheduleEarlyExpiry(runtime)
+	end)
+end
+
+local function scheduleClientDrain(runtime: any)
+	if runtime._drainScheduled or taskDefer == nil then
+		return
+	end
+	runtime._drainScheduled = true
+	taskDefer(function()
+		runtime._drainScheduled = false
+		-- Validate chained modifiers (:Unreliable / :Response) against server attributes.
+		for _, ev in runtime._eventsByName do
+			if not ev._validatedMods then
+				ev._validatedMods = true
+				local uAttr = runtime._reliable:GetAttribute("U_" .. ev._escaped)
+				if uAttr == true and not ev._isUnreliable then
+					error(`Celer: event '{ev._name}' is marked Unreliable on the server`)
+				end
+			end
+		end
+		drainChannelEarly(runtime, false)
+		drainChannelEarly(runtime, true)
+		scheduleEarlyExpiry(runtime)
+	end)
+end
+
+local function receivePacket(runtime: any, isUnreliable: boolean, player: any, buf: any, instances: any)
+	if typeof(buf) ~= "buffer" then
+		return
+	end
+	local len = bufLen(buf)
+	local maxSize = if isUnreliable then Config.MaxUnreliablePacketSize else Config.MaxPacketSize
+	if len < 2 or len > maxSize then
+		return
+	end
+	local callCount = readu16(buf, 0)
+	if callCount == 0 then
+		return
+	end
+	local instList: { any }? = if type(instances) == "table" then instances else nil
+
+	if runtime.isServer then
+		if player == nil or isPlayerRemoved(runtime, player) then
+			return
+		end
+		local used = runtime._frameCallCounts[player] or 0
+		if used + callCount > Config.MaxCallsPerFrame then
+			return
+		end
+		runtime._frameCallCounts[player] = used + callCount
+		dispatchCalls(runtime, isUnreliable, player, buf, 2, callCount, len, instList, false)
+		return
+	end
+
+	local eq = if isUnreliable then runtime._earlyUnreliable else runtime._earlyReliable
+	if #eq > 0 then
+		holdEarlyPacket(runtime, isUnreliable, buf, 2, callCount, instList, clock())
+		return
+	end
+	dispatchCalls(runtime, isUnreliable, nil, buf, 2, callCount, len, instList, false)
+end
+
+function Protocol.createRuntime(gameObj: any)
+	local RunService = gameObj:GetService("RunService")
+	local Players = gameObj:GetService("Players")
+	local ReplicatedStorage = gameObj:GetService("ReplicatedStorage")
+	local isServer = RunService:IsServer()
+
+	local folder
+	local reliable
+	local unreliable
+	if isServer then
+		folder = ReplicatedStorage:FindFirstChild("CelerRemotes")
+		if folder == nil then
+			folder = Instance.new("Folder")
+			folder.Name = "CelerRemotes"
+			folder.Parent = ReplicatedStorage
+		end
+		reliable = folder:FindFirstChild("Reliable")
+		if reliable == nil then
+			reliable = Instance.new("RemoteEvent")
+			reliable.Name = "Reliable"
+			reliable.Parent = folder
+		end
+		unreliable = folder:FindFirstChild("Unreliable")
+		if unreliable == nil then
+			unreliable = Instance.new("UnreliableRemoteEvent")
+			unreliable.Name = "Unreliable"
+			unreliable.Parent = folder
+		end
+	else
+		folder = ReplicatedStorage:WaitForChild("CelerRemotes")
+		reliable = folder:WaitForChild("Reliable")
+		unreliable = folder:WaitForChild("Unreliable")
+	end
+
+	local runtime: any = {
+		isServer = isServer,
+		_Players = Players,
+		_reliable = reliable,
+		_unreliable = unreliable,
+		_nextEventId = 1,
+		_eventsByName = {},
+		_eventsById = {},
+		_playerQueues = {},
+		_frameCallCounts = {},
+		_removedPlayers = setmetatable({}, { __mode = "k" }),
+		_broadcastBuf = bufCreate(Config.InitialQueueCapacity),
+		_broadcastCap = Config.InitialQueueCapacity,
+		_broadcastInsts = {},
+		_earlyReliable = {},
+		_earlyUnreliable = {},
+		_drainScheduled = false,
+		_expiryThread = nil,
+		_clientReliable = if not isServer
+			then Queue.new(Config.MaxPacketSize, Config.InitialQueueCapacity, Config.LargeBufferThreshold)
+			else nil,
+		_clientUnreliable = if not isServer
+			then Queue.new(
+				Config.MaxUnreliablePacketSize,
+				math.min(Config.InitialQueueCapacity, Config.MaxUnreliablePacketSize),
+				Config.LargeBufferThreshold
+			)
+			else nil,
+	}
+
+	if isServer then
+		runtime._sendRel = function(target: any, pkt: buffer, insts: { any }?)
+			reliable:FireClient(target, pkt, insts)
+		end
+		runtime._sendUnrel = function(target: any, pkt: buffer, insts: { any }?)
+			unreliable:FireClient(target, pkt, insts)
+		end
+		reliable.OnServerEvent:Connect(function(player: any, buf: any, instances: any)
+			receivePacket(runtime, false, player, buf, instances)
+		end)
+		unreliable.OnServerEvent:Connect(function(player: any, buf: any, instances: any)
+			receivePacket(runtime, true, player, buf, instances)
+		end)
+		Players.PlayerRemoving:Connect(function(player: any)
+			Protocol.onPlayerRemoving(runtime, player)
+		end)
+	else
+		runtime._sendRel = function(pkt: buffer, insts: { any }?)
+			reliable:FireServer(pkt, insts)
+		end
+		runtime._sendUnrel = function(pkt: buffer, insts: { any }?)
+			unreliable:FireServer(pkt, insts)
+		end
+		reliable.OnClientEvent:Connect(function(buf: any, instances: any)
+			receivePacket(runtime, false, nil, buf, instances)
+		end)
+		unreliable.OnClientEvent:Connect(function(buf: any, instances: any)
+			receivePacket(runtime, true, nil, buf, instances)
+		end)
+	end
+
+	RunService.Heartbeat:Connect(function()
+		if isServer then
+			table.clear(runtime._frameCallCounts)
+		end
+		Protocol.flush(runtime)
+	end)
+
+	return runtime
+end
+
+function Protocol.onPlayerRemoving(runtime: any, player: any)
+	runtime._removedPlayers[player] = true
+	runtime._playerQueues[player] = nil
+	runtime._frameCallCounts[player] = nil
+end
+
+function Protocol.flush(runtime: any)
+	local sendRel = runtime._sendRel
+	local sendUnrel = runtime._sendUnrel
+	if runtime.isServer then
+		for player, pq in runtime._playerQueues do
+			if not isPlayerRemoved(runtime, player) then
+				pq.reliable:flush(sendRel, player)
+				pq.unreliable:flush(sendUnrel, player)
+			end
+		end
+		return
+	end
+
+	runtime._clientReliable:flush(sendRel, nil)
+	runtime._clientUnreliable:flush(sendUnrel, nil)
+end
+
+function Protocol.register(runtime: any, name: string, ...: any)
+	if type(name) ~= "string" or #name == 0 then
+		error("Celer: event name must be a non-empty string")
+	end
+	if runtime._eventsByName[name] ~= nil then
+		error(`Celer: event '{name}' is already registered`)
+	end
+	local escaped = escapeAttrName(name)
+	if #escaped + 2 > 100 then
+		error(`Celer: escaped attribute name for '{name}' exceeds 100 characters`)
+	end
+
+	local schemas = { ... }
+	local argsCodec = Compiler.compileTuple(schemas, Config)
+	local argsHash = Schema.hashSchemas(schemas, Config.MaxSchemaDepth)
+	local isServer = runtime.isServer
+
+	local ev: any = {
+		_name = name,
+		_escaped = escaped,
+		_argsCodec = argsCodec,
+		_argsHash = argsHash,
+		_isUnreliable = false,
+		_isFunction = false,
+		_validatedMods = false,
+		_rateMax = nil,
+		_rateWindow = nil,
+		_rateBuckets = nil,
+	}
+
+	function ev:Unreliable()
+		if self._isFunction then
+			error(`Celer: event '{self._name}' cannot be Unreliable after Response`)
+		end
+		if isServer then
+			if not self._isUnreliable then
+				self._isUnreliable = true
+				runtime._reliable:SetAttribute("U_" .. self._escaped, true)
+				makeServerFires(runtime, self)
+			end
+		else
+			local uAttr = runtime._reliable:GetAttribute("U_" .. self._escaped)
+			if uAttr ~= true then
+				error(`Celer: event '{self._name}' is not marked Unreliable on the server`)
+			end
+			if not self._isUnreliable then
+				self._isUnreliable = true
+				makeClientFire(runtime, self)
+			end
+		end
+		return self
+	end
+
+	function ev:SetRateLimit(maxCalls: number?, windowSeconds: number?)
+		if maxCalls == nil then
+			self._rateMax = nil
+			self._rateWindow = nil
+			self._rateBuckets = nil
+			return self
+		end
+		if type(maxCalls) ~= "number" or maxCalls < 0 then
+			error("Celer: SetRateLimit maxCalls must be a non-negative number")
+		end
+		local win = if windowSeconds == nil then 1 else windowSeconds
+		if type(win) ~= "number" or win <= 0 then
+			error("Celer: SetRateLimit windowSeconds must be positive")
+		end
+		self._rateMax = maxCalls
+		self._rateWindow = win
+		self._rateBuckets = setmetatable({}, { __mode = "k" })
+		return self
+	end
+
+	if isServer then
+		local id = runtime._nextEventId
+		if id > 255 then
+			error("Celer: maximum 255 registered events exceeded")
+		end
+		runtime._nextEventId = id + 1
+		ev._id = id
+		ev.OnServerEvent = Signal.new()
+		runtime._eventsByName[name] = ev
+		runtime._eventsById[id] = ev
+		makeServerFires(runtime, ev)
+		-- Publish hash before id so clients waking on id immediately see the hash.
+		runtime._reliable:SetAttribute("H_" .. escaped, argsHash)
+		runtime._reliable:SetAttribute("I_" .. escaped, id)
+		return ev
+	end
+
+	ev.OnClientEvent = Signal.new()
+	runtime._eventsByName[name] = ev
+
+	local rel = runtime._reliable
+	local idAttr = "I_" .. escaped
+	local id = rel:GetAttribute(idAttr)
+	while id == nil do
+		rel:GetAttributeChangedSignal(idAttr):Wait()
+		id = rel:GetAttribute(idAttr)
+	end
+	if type(id) ~= "number" or id < 1 or id > 255 or id ~= math.floor(id) then
+		runtime._eventsByName[name] = nil
+		error(`Celer: invalid server event id for '{name}'`)
+	end
+	local serverHash = rel:GetAttribute("H_" .. escaped)
+	if serverHash ~= argsHash then
+		runtime._eventsByName[name] = nil
+		error(`Celer: schema mismatch for event '{name}' (server {tostring(serverHash)}, client {argsHash})`)
+	end
+
+	ev._id = id
+	runtime._eventsById[id] = ev
+	makeClientFire(runtime, ev)
+	scheduleClientDrain(runtime)
+	return ev
+end
+
+return Protocol
