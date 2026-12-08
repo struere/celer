@@ -118,7 +118,7 @@ export type View<T> = {
 local data: Data = Schema.Data :: any
 
 local Celer = {
-	VERSION = "0.1.0",
+	VERSION = "0.1.1",
 	Data = data,
 }
 

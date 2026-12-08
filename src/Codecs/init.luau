@@ -80,6 +80,7 @@ local function runLoadProbe()
 		useStringForDictDecode = true,
 		useRowsForBoolDecode = true,
 		useTreeForBoolEncode = true,
+		useIpairsForVec3Encode = true,
 	}
 	local loopHints = {
 		hasVector3Builtin = hasV3,
@@ -95,6 +96,7 @@ local function runLoadProbe()
 		useStringForDictDecode = false,
 		useRowsForBoolDecode = false,
 		useTreeForBoolEncode = false,
+		useIpairsForVec3Encode = false,
 	}
 
 	local u8Prim = Primitives.get("u8", cfg, strHints) :: any
@@ -289,6 +291,25 @@ local function runLoadProbe()
 		end
 	end
 
+	-- 7. Vector3 array encode probe (ipairs + acc += v fast path vs typed unroll-4).
+	local useIpairsVec3 = false
+	local dtVecIpairs, dtVecU4 = 0, 0
+	if not hasV3 and type(Vector3) ~= "nil" then
+		local v3Prim = Primitives.get("v3", cfg, strHints) :: any
+		local vecArrIpairs = Collections.compileArray(v3Prim, cfg, strHints, Structs)
+		local vecArrU4 = Collections.compileArray(v3Prim, cfg, loopHints, Structs)
+		local vecSample = table.create(100)
+		for i = 1, 100 do
+			vecSample[i] = Vector3.new(i * 1.25, -i * 0.5, i * 0.25)
+		end
+		dtVecIpairs, dtVecU4 = timePair(20, function()
+			vecArrIpairs.encode(probeBuf, 0, vecSample)
+		end, function()
+			vecArrU4.encode(probeBuf, 0, vecSample)
+		end)
+		useIpairsVec3 = dtVecIpairs < dtVecU4 * 0.97
+	end
+
 	-- Apply 0.95x margin to single-string u8Array and 0.75x to multi-allocating pack paths (see dict decode below).
 	-- The garbage-free writers win ties: char (512-byte slices) must beat them by 5%.
 	local u8EncMode = if dtU8EncLut < dtU8EncLoop * 0.95 then "lut" else "loop"
@@ -323,6 +344,7 @@ local function runLoadProbe()
 		useStringForDictDecode = dtDictDecStr < dtDictDecLoop * 0.95,
 		useRowsForBoolDecode = useRowsBool,
 		useTreeForBoolEncode = useTreeBool,
+		useIpairsForVec3Encode = useIpairsVec3,
 		timings = {
 			u8Array = { string = dtU8EncBest + dtU8DecStr, loop = dtU8EncLoop + dtU8DecLoop },
 			u8Encode = { char = dtU8EncChar, lut = dtU8EncLut, loop = dtU8EncLoop },
@@ -337,6 +359,7 @@ local function runLoadProbe()
 			dictDecode = { string = dtDictDecStr, loop = dtDictDecLoop },
 			boolDecode = { rows = dtBoolRows, btest = dtBoolBtest },
 			boolEncode = { tree = dtBoolTree, branch = dtBoolBranch },
+			vec3Encode = { ipairs = dtVecIpairs, unroll4 = dtVecU4 },
 		},
 	}
 end
@@ -386,6 +409,7 @@ function Codecs.getHints(config: any)
 		useStringForDictEncode = if useStrOverride ~= nil then useStrOverride else probeResults.useStringForDictEncode,
 		useStringForDictDecode = if useStrOverride ~= nil then useStrOverride else probeResults.useStringForDictDecode,
 		useRowsForBoolDecode = useRows,
+		useIpairsForVec3Encode = if useStrOverride ~= nil then useStrOverride else probeResults.useIpairsForVec3Encode,
 	}
 end
 

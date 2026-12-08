@@ -842,7 +842,7 @@ local function compileStringArray(
 	}
 end
 
-local function compileVector3Array(maxArrayLen: number, useVecBuiltin: boolean)
+local function compileVector3Array(maxArrayLen: number, useVecBuiltin: boolean, useIpairsEncode: boolean?)
 	local function sizeFn(val: any): number?
 		if type(val) == "table" then
 			local n = #val
@@ -935,12 +935,80 @@ local function compileVector3Array(maxArrayLen: number, useVecBuiltin: boolean)
 		writef32(buf, o + 8, v.Z)
 	end
 
-	return {
-		fixedSize = nil,
-		minSize = 2,
-		hasInstance = false,
-		sizeFn = sizeFn,
-		encode = function(buf: buffer, off: number, val: any): number
+	local function encodeChecked(buf: buffer, off: number, val: any): number
+		if type(val) ~= "table" then
+			error(`Celer: expected table for array, got {typeof(val)}`)
+		end
+		local n = #val
+		if n > maxArrayLen then
+			error(`Celer: array length {n} exceeds limit {maxArrayLen}`)
+		end
+		writeu16(buf, off, n)
+		local o = off + 2
+		local n4 = n - (n % 4)
+		for i = 1, n4, 4 do
+			local v1: vector = val[i]
+			local v2: vector = val[i + 1]
+			local v3: vector = val[i + 2]
+			local v4: vector = val[i + 3]
+			if type(v1) == "vector" and type(v2) == "vector" and type(v3) == "vector" and type(v4) == "vector" then
+				writef32(buf, o, v1.X)
+				writef32(buf, o + 4, v1.Y)
+				writef32(buf, o + 8, v1.Z)
+				writef32(buf, o + 12, v2.X)
+				writef32(buf, o + 16, v2.Y)
+				writef32(buf, o + 20, v2.Z)
+				writef32(buf, o + 24, v3.X)
+				writef32(buf, o + 28, v3.Y)
+				writef32(buf, o + 32, v3.Z)
+				writef32(buf, o + 36, v4.X)
+				writef32(buf, o + 40, v4.Y)
+				writef32(buf, o + 44, v4.Z)
+			else
+				writeSlowVec(buf, o, v1)
+				writeSlowVec(buf, o + 12, v2)
+				writeSlowVec(buf, o + 24, v3)
+				writeSlowVec(buf, o + 36, v4)
+			end
+			o += 48
+		end
+		for i = n4 + 1, n do
+			local v: vector = val[i]
+			if type(v) == "vector" then
+				writef32(buf, o, v.X)
+				writef32(buf, o + 4, v.Y)
+				writef32(buf, o + 8, v.Z)
+			else
+				writeSlowVec(buf, o, v)
+			end
+			o += 12
+		end
+		return o
+	end
+
+	local encodeFn: (buffer, number, any) -> number
+	if useIpairsEncode then
+		-- Speculative ipairs loop verified faster in Studio's interpreter; adding to
+		-- vZero rejects non-vector tables/primitives and falls back to encodeChecked.
+		local vZero: any = if type(Vector3) ~= "nil" then Vector3.new(0, 0, 0) else nil
+		local function writeUsualVec3(buf: buffer, off: number, val: { any }, n: number): number
+			writeu16(buf, off, n)
+			local o = off + 2
+			local expectedEnd = o + n * 12
+			local acc = vZero
+			for _, v in ipairs(val) do
+				acc += v
+				writef32(buf, o, v.X)
+				writef32(buf, o + 4, v.Y)
+				writef32(buf, o + 8, v.Z)
+				o += 12
+			end
+			if o ~= expectedEnd then
+				error("unusual")
+			end
+			return o
+		end
+		encodeFn = function(buf: buffer, off: number, val: any): number
 			if type(val) ~= "table" then
 				error(`Celer: expected table for array, got {typeof(val)}`)
 			end
@@ -948,48 +1016,25 @@ local function compileVector3Array(maxArrayLen: number, useVecBuiltin: boolean)
 			if n > maxArrayLen then
 				error(`Celer: array length {n} exceeds limit {maxArrayLen}`)
 			end
-			writeu16(buf, off, n)
-			local o = off + 2
-			local n4 = n - (n % 4)
-			for i = 1, n4, 4 do
-				local v1: vector = val[i]
-				local v2: vector = val[i + 1]
-				local v3: vector = val[i + 2]
-				local v4: vector = val[i + 3]
-				if type(v1) == "vector" and type(v2) == "vector" and type(v3) == "vector" and type(v4) == "vector" then
-					writef32(buf, o, v1.X)
-					writef32(buf, o + 4, v1.Y)
-					writef32(buf, o + 8, v1.Z)
-					writef32(buf, o + 12, v2.X)
-					writef32(buf, o + 16, v2.Y)
-					writef32(buf, o + 20, v2.Z)
-					writef32(buf, o + 24, v3.X)
-					writef32(buf, o + 28, v3.Y)
-					writef32(buf, o + 32, v3.Z)
-					writef32(buf, o + 36, v4.X)
-					writef32(buf, o + 40, v4.Y)
-					writef32(buf, o + 44, v4.Z)
-				else
-					writeSlowVec(buf, o, v1)
-					writeSlowVec(buf, o + 12, v2)
-					writeSlowVec(buf, o + 24, v3)
-					writeSlowVec(buf, o + 36, v4)
-				end
-				o += 48
+			local ok, res = pcall(writeUsualVec3, buf, off, val, n)
+			if ok then
+				return res
 			end
-			for i = n4 + 1, n do
-				local v: vector = val[i]
-				if type(v) == "vector" then
-					writef32(buf, o, v.X)
-					writef32(buf, o + 4, v.Y)
-					writef32(buf, o + 8, v.Z)
-				else
-					writeSlowVec(buf, o, v)
-				end
-				o += 12
+			if type(res) == "string" and stringFind(res, "buffer access out of bounds", 1, true) ~= nil then
+				error(res, 0)
 			end
-			return o
-		end,
+			return encodeChecked(buf, off, val)
+		end
+	else
+		encodeFn = encodeChecked
+	end
+
+	return {
+		fixedSize = nil,
+		minSize = 2,
+		hasInstance = false,
+		sizeFn = sizeFn,
+		encode = encodeFn,
 		decode = function(buf: buffer, off: number, limit: number): ({ Vector3 }, number)
 			if off + 2 > limit then
 				error("Celer: buffer underrun")
@@ -1373,7 +1418,10 @@ function Collections.compileArray(
 			minArrayLen
 		)
 	elseif primKind == "v3" then
-		return wrapMinArrayLen(compileVector3Array(maxArrayLen, hints.hasVector3Builtin == true), minArrayLen)
+		return wrapMinArrayLen(
+			compileVector3Array(maxArrayLen, hints.hasVector3Builtin == true, hints.useIpairsForVec3Encode == true),
+			minArrayLen
+		)
 	elseif elemCodec.isAllU8 and structsMod ~= nil then
 		return wrapMinArrayLen(structsMod.compileU8StructArray(elemCodec, config, hints, maxArrayLen), minArrayLen)
 	end

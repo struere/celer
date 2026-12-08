@@ -68,4 +68,39 @@ expectError(Data.columns({ pos = Data.Vector3F32 }), { pos = { true } }, "column
 expectError(Data.columns({ pos = Data.Vector3F32 }), { pos = { fakeTable } }, "column plain table")
 expectError(Data.columns({ pos = Data.Vector3F32 }), { pos = { vectors[1], vectors[2], vectors[3], vectors[4], fakeTable } }, "column plain table tail")
 
+for _, mode in { "string", "loop" } do
+	Celer.Config.FastPathMode = mode
+	local vecArr = Celer._Compiler.compileType({ Data.Vector3F32 }, Celer.Config)
+	local function encodeMode(v: any): string
+		local buf = buffer.create(65536)
+		local last = vecArr.encode(buf, 0, v, {})
+		return buffer.readstring(buf, 0, last)
+	end
+	for _, count in { 0, 1, 2, 3, 4, 5, 100 } do
+		local sub = table.create(count)
+		for i = 1, count do
+			sub[i] = vector.create(i * 1.25, -i * 0.5, i * 0.25)
+		end
+		local wire = encodeMode(sub)
+		local out = (vecArr.decode(buffer.fromstring(wire), 0, #wire, {}))
+		assert(#out == count, `native_vector {mode} len {count}`)
+		for i = 1, count do
+			assert(out[i] == sub[i], `native_vector {mode} {count} element {i}`)
+		end
+	end
+	for _, bad in { { fakeTable }, { vectors[1], vectors[2], vectors[3], vectors[4], fakeTable }, { "no" }, { 5 }, { true } } do
+		local ok, err = pcall(encodeMode, bad)
+		assert(not ok and string.find(tostring(err), "expected Vector3", 1, true) ~= nil, `native_vector {mode} bad: {err}`)
+	end
+	local holed: { any } = { vectors[1], vectors[2], vectors[3] }
+	holed[2] = nil
+	if #holed == 3 then
+		local okHole, errHole = pcall(encodeMode, holed)
+		assert(not okHole and string.find(tostring(errHole), "expected Vector3", 1, true) ~= nil, `native_vector {mode} hole: {errHole}`)
+	end
+	local okOob, errOob = pcall(vecArr.encode, buffer.create(10), 0, vectors, {})
+	assert(not okOob and string.find(tostring(errOob), "buffer access out of bounds", 1, true) ~= nil, `native_vector {mode} oob: {errOob}`)
+end
+Celer.Config.FastPathMode = "auto"
+
 print("native_vector.spec: all native-vector Vector3 tests passed")

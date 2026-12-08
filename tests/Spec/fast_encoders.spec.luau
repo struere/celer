@@ -326,4 +326,41 @@ do
 	expectError(codecs.lut, { 1, 2, 3, 4, 5, 6, 7, 8, 9, "65" }, "expected number in u8 array", "u8 array lut numeric string")
 end
 
+-- Vector3 arrays with @lune/roblox userdata Vector3 under both FastPathMode = "string" and "loop".
+do
+	local vecStr = compile(sides[1], function(D)
+		return { D.Vector3F32 }
+	end)
+	local vecLoop = compile(sides[2], function(D)
+		return { D.Vector3F32 }
+	end)
+	for _, count in { 0, 1, 2, 3, 4, 5, 100 } do
+		local list = table.create(count)
+		for i = 1, count do
+			list[i] = Vector3.new(i * 1.25, -i * 0.5, i * 0.25)
+		end
+		local bStr, bLoop = bytes(vecStr, list), bytes(vecLoop, list)
+		assert(bStr == bLoop, `Vector3 array {count}: string vs loop wire mismatch`)
+		local back = decoded(vecLoop, bStr)
+		assert(#back == count, `Vector3 array {count}: count`)
+		for i = 1, count do
+			assert(back[i] == list[i], `Vector3 array {count} at {i}`)
+		end
+	end
+	local big = table.create(100, Vector3.new(1, 2, 3))
+	local fake = { X = 1, Y = 2, Z = 3 }
+	local holed: { any } = { Vector3.new(1, 2, 3), Vector3.new(4, 5, 6), Vector3.new(7, 8, 9) }
+	holed[2] = nil
+	for idx, codec in { vecStr, vecLoop } do
+		local tag = if idx == 1 then "string" else "loop"
+		expectGrowSignal(codec, big, 10, `vec3 {tag}`)
+		expectError(codec, { fake }, "expected Vector3 in array", `vec3 {tag} plain table`)
+		expectError(codec, { big[1], big[2], big[3], big[4], fake }, "expected Vector3 in array", `vec3 {tag} tail table`)
+		expectError(codec, { 5 }, "expected Vector3 in array", `vec3 {tag} number`)
+		if #holed == 3 then
+			expectError(codec, holed, "expected Vector3 in array", `vec3 {tag} nil hole`)
+		end
+	end
+end
+
 print("fast_encoders.spec: all fast encoder tests passed")

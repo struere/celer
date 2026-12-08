@@ -250,32 +250,33 @@ pinned to the performance cores. The data is in
 
 |Test|Bytes/msg|Interpreted ms/frame (P10-P90)|FPS|Alloc KB/frame|`@native` ms/frame (P10-P90)|FPS|Alloc KB/frame|
 |---|---:|---:|---:|---:|---:|---:|---:|
-|Booleans|127|8.95 (8.78-9.30)|112|4,000|1.92 (1.75-2.13)|520|4,000|
-|Entities|602|6.74 (6.54-7.04)|148|8,000|3.78 (3.62-4.04)|265|8,000|
-|Strings|3267|5.46 (5.23-5.76)|183|1,200|4.84 (4.61-5.22)|207|1,200|
-|Numbers|1002|3.35 (3.00-3.53)|299|4,000|3.10 (2.87-3.31)|322|4,000|
-|Dict|1955|10.12 (9.80-10.41)|99|2,000|5.64 (5.37-5.89)|178|2,000|
-|Vectors|1202|3.42 (3.26-3.60)|293|400|0.38 (0.30-0.54)|2650|400|
+|Booleans|127|8.99 (8.68-9.66)|111|4,000|2.01 (1.79-2.30)|498|4,000|
+|Entities|602|6.81 (6.54-7.46)|147|8,000|3.78 (3.60-4.20)|264|8,000|
+|Strings|3267|5.48 (5.20-6.00)|182|1,200|5.20 (4.78-5.70)|192|1,200|
+|Numbers|1002|3.47 (3.18-3.85)|288|4,000|3.11 (2.88-3.44)|321|4,000|
+|Dict|1955|10.27 (9.72-10.74)|97|2,000|5.68 (5.38-6.13)|176|2,000|
+|Vectors|1202|3.26 (3.07-3.60)|307|400|0.37 (0.30-0.54)|2698|400|
 
 |Receive mode|Bytes/msg|Interpreted ms/frame (P10-P90)|FPS|Alloc KB/frame|`@native` ms/frame (P10-P90)|FPS|Alloc KB/frame|
 |---|---:|---:|---:|---:|---:|---:|---:|
-|`{Entity}`|602|6.72 (6.55-7.01)|149|8,000|3.77 (3.60-4.05)|266|8,000|
-|`Data.refilled({Entity})`|602|7.61 (7.45-7.83)|132|0|2.24 (2.14-2.37)|446|0|
-|`Data.view(Entity)`|602|3.11 (2.99-3.26)|322|74|1.04 (0.98-1.16)|962|74|
-|`Data.view(Entity)` + `get("x")`|602|8.08 (7.94-8.24)|124|74|2.76 (2.64-2.91)|362|74|
-|`Data.columns(Entity)`|602|3.00 (2.80-3.23)|333|2,500|2.25 (2.04-2.46)|444|2,500|
+|`{Entity}`|602|6.77 (6.57-7.35)|148|8,000|3.78 (3.54-4.11)|264|8,000|
+|`Data.refilled({Entity})`|602|7.61 (7.38-8.00)|131|0|2.26 (2.18-2.44)|444|0|
+|`Data.view(Entity)`|602|3.10 (3.00-3.33)|323|74|1.04 (0.98-1.14)|963|74|
+|`Data.view(Entity)` + `get("x")`|602|8.12 (7.89-8.63)|123|74|2.75 (2.63-2.91)|364|74|
+|`Data.columns(Entity)`|602|3.08 (2.83-3.50)|325|2,500|2.33 (2.08-2.62)|429|2,500|
 
 |Event|Bytes/msg|Interpreted ms/frame (P10-P90)|FPS|Alloc KB/frame|`@native` ms/frame (P10-P90)|FPS|Alloc KB/frame|
 |---|---:|---:|---:|---:|---:|---:|---:|
-|5 x `NumberU8`|5|0.35 (0.34-0.40)|2890|0|0.08 (0.08-0.09)|12097|0|
+|5 x `NumberU8`|5|0.36 (0.35-0.39)|2812|0|0.08 (0.08-0.09)|11858|0|
 
 Load-time probe picks for these runs: interpreted uses the string paths for u8
 and string arrays, LUT encode and `string.byte` decode for six-u8 structs, loop
-encode and unpack decode for string-to-u8 maps, and trees + rows for booleans;
-`@native` uses the 512-byte `string.char` / `string.byte` paths for u8 arrays
-and `string.unpack` for string-array decoding (after splitting the encode and
-decode probes, cutting `@native` Strings from 5.78 to 4.84 ms), plus typed
-`vector` locals cutting `@native` Vectors from 0.80 to 0.38 ms.
+encode and unpack decode for string-to-u8 maps, trees + rows for booleans, and
+the speculative `ipairs` encoder for Vector3 arrays; `@native` uses the 512-byte
+`string.char` / `string.byte` paths for u8 arrays, `string.unpack` for
+string-array decoding (after splitting the encode and decode probes, cutting
+`@native` Strings from 5.78 to 5.20 ms), and typed `vector` locals on unroll-4
+for Vector3 arrays (`0.80 -> 0.37 ms`).
 
 Allocation is for both sides together. These are one full run on a quiet
 machine: code that had not changed ran 10-20% faster than in the previous
@@ -530,6 +531,27 @@ Shipped wins (`36c3ad4`, `2d53e2b`, `8d62bbf`):
   232.00, `QuickNet` 228.0 / 225.20, `Courier` 222.0 / 221.20; `Celer - Prev`
   95% CI `[-18.40, +2.00]`, crossing zero because Studio frame jitter dominates at
   the cap).
+- **Vectors Studio `ipairs` encoder (`compileVector3Array`, `src/Codecs/init.luau`)**:
+  at 4× Studio load (`FiresPerFrame = 1000`, `~1.20 MB/frame`, dropping below
+  the 240 ceiling to `104–120 FPS` with `0.0%` loss), `v0.1.0` trailed
+  `QuickNet²` (`112` vs `116`, prior 10-run `110` vs `119`) because checking
+  `type(v) == "vector"` per element in Studio's interpreter cost ~0.35 ms per
+  1,000 messages (`3.25 ms` vs `2.91 ms` unchecked). A speculative
+  `ipairs(val)` helper with `acc += v` (vector addition rejects numbers,
+  strings, booleans, and plain tables `{ X = 1, Y = 2, Z = 3 }`) plus
+  `o ~= expectedEnd` nil-hole detection inside `pcall` (rethrowing OOB and
+  falling back to `encodeChecked`) is **12/12** chosen in Studio Edit
+  (`useIpairsForVec3Encode`, ratio `0.855–0.964` against `0.97`), and **false**
+  under Lune `@native` (`0.0217` vs `0.0036 ms`). In a 10-run 4× `Vectors`
+  Studio proof (`FiresPerFrame = 1000`, `4` rounds): `Celer` jumped from
+  `v0.1.0` **112.0** (`114.00` mean) to **127.0** (`124.40` mean, `[116..130]`),
+  leading `QuickNet²` (**116.0** / `117.60`, paired `+7.0` med / `+6.80` mean,
+  95% CI `[+3.80, +9.80]`), `Courier` (**114.0** / `115.00`, paired `+8.0` med /
+  `+9.40` mean, 95% CI `[+7.60, +11.40]`), `v0.1.0` (paired `+10.0` med /
+  `+10.40` mean, 95% CI `[+6.60, +14.40]`), and `QuickNet` (**107.0** /
+  `106.10`). In the 11-round P-core Lune bench: `@native` Vectors stayed fast at
+  **0.371 ms** (`2,698 FPS`, encode `0.102 ms`) while interpreted Vectors
+  dropped `-4.68%` (`3.419 -> 3.259 ms`, encode `-7.70%` `1.949 -> 1.799 ms`).
 - **Load-probe stability (`src/Codecs/init.luau`)**: auditing 12 Studio Edit
   loads caught three probe instabilities — `Strings` misfired 9/12 in Edit mode
   and 3/10 in Play Solo (dropping `76–79` to `60–62` FPS) because `PACK_CHUNK =
@@ -594,7 +616,11 @@ Rejected and failed experiments (Studio VM / Lune measurements):
   - `vector.max(v, v)` branchless type check (`0.779` vs `0.679 ms`) and
     `v + vector.zero` (accepts fake tables with `__add` metamethods).
   - Pre-filling decode arrays with `table.create(n, Vector3.zero)` (`0.669` vs
-    `0.661 ms`); lowercase `v.x/.y/.z` vs `v.X/.Y/.Z` (`0.678` vs `0.679 ms`).
+    `0.661 ms`); lowercase `v.x/.y/.z` vs `v.X/.Y/.Z` (`0.678` vs `0.679 ms`);
+    `typeof(v) == "Vector3"` vs `type(v) == "vector"` (1,000 × 100 in Studio VM:
+    `3.390` vs `3.308 ms` med); `vector.create` vs `Vector3.new` and `buffer.readf32`
+    upvalue vs global in zero-GC decode (`2.111–2.146 ms` across 15 interleaved
+    rounds, unroll-4 vs unroll-1 `2.269 ms` and unroll-8 `2.198 ms`).
   - Removing `Queue:writeSized1` + `sizeFn` indirection: measured `0.015 ms` total
     for 250 calls — negligible compared to codec and allocation cost.
 - **Lune `@native` JIT code-layout sensitivity**:

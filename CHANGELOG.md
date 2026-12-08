@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.1 - 2026-12-08
+
+- Added a load-probed `ipairs` + `acc += v` fast-path encoder for `{ Data.Vector3F32 }` arrays (`useIpairsForVec3Encode`), picking the `ipairs` path in interpreted Studio (`12/12` loads) while keeping the typed unroll-4 encoder for `--!native` (`0.371 ms`, `2,698 FPS` in Lune; interpreted `Vectors` `-4.68%` `3.419 -> 3.259 ms`, encode `-7.70%`). In a 10-run 4× `Vectors` Studio stress test (`1,000` msgs/frame, below the 240 FPS ceiling), Celer improved from `112.0` (`v0.1.0`) to **127.0 FPS** (`124.40` mean), beating QuickNet² (`116.0`), Courier (`114.0`), and QuickNet (`107.0`).
+
 ## 0.1.0 - 2026-12-08
 
 - Optimized `Vector3` codecs for `--!native` and preserved Luau type annotations in minified builds (`.darklua.json5` no longer strips types, keeping `--!native` hints and public `export type` definitions): typed `vector` locals, unroll-4 encode/decode across arrays and `Data.columns`, and split `useVecBuiltin` closures cut Lune `@native Vectors` by **-52.88%** (`0.800 -> 0.377 ms`, encode `-79.44%`, `2,650 FPS`; interpreted `-2.54%`, Studio VM encode `-5.8%`).
