@@ -387,6 +387,23 @@ session, so each difference is one change. FPS, median of 3 runs:
   Strings) and collecting them, which every library pays; the loop around it
   is already one `string.unpack` per slice.
 
+Client garbage does not set the frame either. Two diagnostic builds, 10 runs
+each in one session (Celer / diagnostic / QuickNet², median FPS):
+
+|Build|Strings|Dict|Numbers|
+|---|---:|---:|---:|
+|Garbage-free encoders: `writestring` loop for string arrays and maps, lookup tables for `u8` arrays|75.5 / 74.5 / 69.5|112 / 107 / 104|208 / 212 / 208|
+|Large flush packets padded to a 1/128 size bucket so one buffer is reused (Strings: 825 KB a frame)|77 / 78 / 75|-|-|
+
+Neither moved FPS beyond noise; the padding costs 0.4% more bytes, so
+neither shipped. The two sessions also show how close Strings is: Celer led
+QuickNet² by 6 and by 2.
+
+Decoding 250 messages of 300 strings in Studio's VM, best of 15:
+`string.unpack` with `"s1"` 2.8-3.8 ms, `string.split` on a separator byte
+4.1-6.0, a `readstring` loop 4.7-6.9, and zero-terminated `"z"` the same as
+`"s1"` within 5%. The cost is creating the strings, not reading them.
+
 ### Entities: literal keys
 
 Courier generates code, so its decoder writes `{ id = a, x = b, ... }` with
