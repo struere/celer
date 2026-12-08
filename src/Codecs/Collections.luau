@@ -875,26 +875,69 @@ local function compileStringU8Map(maxMapLen: number, maxStrLen: number, strCodec
 	}
 end
 
-function Collections.compileArray(elemCodec: any, config: any, hints: any, structsMod: any)
-	local maxArrayLen = math.min(config.MaxArrayLength, 65535)
+local function wrapMinArrayLen(codec: any, minLen: number): any
+	if minLen <= 0 then
+		return codec
+	end
+	local enc = codec.encode
+	local dec = codec.decode
+	return {
+		fixedSize = codec.fixedSize,
+		minSize = codec.minSize,
+		hasInstance = codec.hasInstance,
+		encode = function(buf: buffer, off: number, val: any, instances: { any }): number
+			if type(val) ~= "table" then
+				error(`Celer: expected table for array, got {typeof(val)}`)
+			end
+			if #val < minLen then
+				error(`Celer: array length {#val} is below minimum {minLen}`)
+			end
+			return enc(buf, off, val, instances)
+		end,
+		decode = function(buf: buffer, off: number, limit: number, instances: { any }?): ({ any }, number)
+			if off + 2 <= limit then
+				local count = readu16(buf, off)
+				if count < minLen then
+					error(`Celer: decoded array length {count} is below minimum {minLen}`)
+				end
+			end
+			return dec(buf, off, limit, instances)
+		end,
+	}
+end
+
+function Collections.compileArray(
+	elemCodec: any,
+	config: any,
+	hints: any,
+	structsMod: any,
+	maxLenOverride: number?,
+	minLenOverride: number?
+)
+	local maxArrayLen = math.min(maxLenOverride or config.MaxArrayLength, 65535)
+	local minArrayLen = minLenOverride or 0
 	local primKind = elemCodec.primKind
 
 	if primKind == "u8" then
-		return compileU8Array(maxArrayLen, hints.useStringForU8Array == true)
+		return wrapMinArrayLen(compileU8Array(maxArrayLen, hints.useStringForU8Array == true), minArrayLen)
 	elseif primKind == "bool" then
-		return compileBoolArray(maxArrayLen, hints.useRowsForBoolDecode == true)
+		return wrapMinArrayLen(compileBoolArray(maxArrayLen, hints.useRowsForBoolDecode == true), minArrayLen)
 	elseif primKind == "str" then
-		return compileStringArray(maxArrayLen, config.MaxStringLength, elemCodec, hints.useStringForStringArray == true)
+		local strMax = elemCodec.maxStrLen or config.MaxStringLength
+		return wrapMinArrayLen(
+			compileStringArray(maxArrayLen, strMax, elemCodec, hints.useStringForStringArray == true),
+			minArrayLen
+		)
 	elseif primKind == "v3" then
-		return compileVector3Array(maxArrayLen, hints.hasVector3Builtin == true)
+		return wrapMinArrayLen(compileVector3Array(maxArrayLen, hints.hasVector3Builtin == true), minArrayLen)
 	elseif elemCodec.isAllU8 and structsMod ~= nil then
-		return structsMod.compileU8StructArray(elemCodec, config, hints)
+		return wrapMinArrayLen(structsMod.compileU8StructArray(elemCodec, config, hints, maxArrayLen), minArrayLen)
 	end
 
 	local enc = elemCodec.encode
 	local dec = elemCodec.decode
 	local elemMin = elemCodec.minSize
-	return {
+	return wrapMinArrayLen({
 		fixedSize = nil,
 		minSize = 2,
 		hasInstance = elemCodec.hasInstance,
@@ -933,15 +976,16 @@ function Collections.compileArray(elemCodec: any, config: any, hints: any, struc
 			end
 			return out, o
 		end,
-	}
+	}, minArrayLen)
 end
 
-function Collections.compileMap(keyCodec: any, valCodec: any, config: any, hints: any)
-	local maxMapLen = math.min(config.MaxMapLength, 65535)
+function Collections.compileMap(keyCodec: any, valCodec: any, config: any, hints: any, maxLenOverride: number?)
+	local maxMapLen = math.min(maxLenOverride or config.MaxMapLength, 65535)
 	if keyCodec.primKind == "str" and valCodec.primKind == "u8" then
+		local strMax = keyCodec.maxStrLen or config.MaxStringLength
 		return compileStringU8Map(
 			maxMapLen,
-			config.MaxStringLength,
+			strMax,
 			keyCodec,
 			valCodec,
 			hints.useStringForDict == true
@@ -997,6 +1041,140 @@ function Collections.compileMap(keyCodec: any, valCodec: any, config: any, hints
 				end
 				v, o = decV(buf, o, limit, instances)
 				out[k] = v
+			end
+			return out, o
+		end,
+	}
+end
+
+function Collections.compileTuple(elemCodecs: { any })
+	local n = #elemCodecs
+	local fixedSize: number? = 0
+	local minSize = 0
+	local hasInstance = false
+	local encoders = tableCreate(n)
+	local decoders = tableCreate(n)
+	for i = 1, n do
+		local c = elemCodecs[i]
+		encoders[i] = c.encode
+		decoders[i] = c.decode
+		if fixedSize ~= nil and c.fixedSize ~= nil then
+			fixedSize += c.fixedSize
+		else
+			fixedSize = nil
+		end
+		minSize += c.minSize
+		if c.hasInstance then
+			hasInstance = true
+		end
+	end
+
+	if n == 1 then
+		local e1, d1 = encoders[1], decoders[1]
+		return {
+			fixedSize = fixedSize,
+			minSize = minSize,
+			hasInstance = hasInstance,
+			encode = function(buf: buffer, off: number, val: any, instances: { any }): number
+				if type(val) ~= "table" then
+					error(`Celer: expected table for tuple, got {typeof(val)}`)
+				end
+				return e1(buf, off, val[1], instances)
+			end,
+			decode = function(buf: buffer, off: number, limit: number, instances: { any }?): ({ any }, number)
+				local v1, o1 = d1(buf, off, limit, instances)
+				return { v1 }, o1
+			end,
+		}
+	elseif n == 2 then
+		local e1, e2 = encoders[1], encoders[2]
+		local d1, d2 = decoders[1], decoders[2]
+		return {
+			fixedSize = fixedSize,
+			minSize = minSize,
+			hasInstance = hasInstance,
+			encode = function(buf: buffer, off: number, val: any, instances: { any }): number
+				if type(val) ~= "table" then
+					error(`Celer: expected table for tuple, got {typeof(val)}`)
+				end
+				local o1 = e1(buf, off, val[1], instances)
+				return e2(buf, o1, val[2], instances)
+			end,
+			decode = function(buf: buffer, off: number, limit: number, instances: { any }?): ({ any }, number)
+				local v1, o1 = d1(buf, off, limit, instances)
+				local v2, o2 = d2(buf, o1, limit, instances)
+				return { v1, v2 }, o2
+			end,
+		}
+	elseif n == 3 then
+		local e1, e2, e3 = encoders[1], encoders[2], encoders[3]
+		local d1, d2, d3 = decoders[1], decoders[2], decoders[3]
+		return {
+			fixedSize = fixedSize,
+			minSize = minSize,
+			hasInstance = hasInstance,
+			encode = function(buf: buffer, off: number, val: any, instances: { any }): number
+				if type(val) ~= "table" then
+					error(`Celer: expected table for tuple, got {typeof(val)}`)
+				end
+				local o1 = e1(buf, off, val[1], instances)
+				local o2 = e2(buf, o1, val[2], instances)
+				return e3(buf, o2, val[3], instances)
+			end,
+			decode = function(buf: buffer, off: number, limit: number, instances: { any }?): ({ any }, number)
+				local v1, o1 = d1(buf, off, limit, instances)
+				local v2, o2 = d2(buf, o1, limit, instances)
+				local v3, o3 = d3(buf, o2, limit, instances)
+				return { v1, v2, v3 }, o3
+			end,
+		}
+	elseif n == 4 then
+		local e1, e2, e3, e4 = encoders[1], encoders[2], encoders[3], encoders[4]
+		local d1, d2, d3, d4 = decoders[1], decoders[2], decoders[3], decoders[4]
+		return {
+			fixedSize = fixedSize,
+			minSize = minSize,
+			hasInstance = hasInstance,
+			encode = function(buf: buffer, off: number, val: any, instances: { any }): number
+				if type(val) ~= "table" then
+					error(`Celer: expected table for tuple, got {typeof(val)}`)
+				end
+				local o1 = e1(buf, off, val[1], instances)
+				local o2 = e2(buf, o1, val[2], instances)
+				local o3 = e3(buf, o2, val[3], instances)
+				return e4(buf, o3, val[4], instances)
+			end,
+			decode = function(buf: buffer, off: number, limit: number, instances: { any }?): ({ any }, number)
+				local v1, o1 = d1(buf, off, limit, instances)
+				local v2, o2 = d2(buf, o1, limit, instances)
+				local v3, o3 = d3(buf, o2, limit, instances)
+				local v4, o4 = d4(buf, o3, limit, instances)
+				return { v1, v2, v3, v4 }, o4
+			end,
+		}
+	end
+
+	return {
+		fixedSize = fixedSize,
+		minSize = minSize,
+		hasInstance = hasInstance,
+		encode = function(buf: buffer, off: number, val: any, instances: { any }): number
+			if type(val) ~= "table" then
+				error(`Celer: expected table for tuple, got {typeof(val)}`)
+			end
+			local o = off
+			for i = 1, n do
+				o = encoders[i](buf, o, val[i], instances)
+			end
+			return o
+		end,
+		decode = function(buf: buffer, off: number, limit: number, instances: { any }?): ({ any }, number)
+			local out = tableCreate(n)
+			local o = off
+			for i = 1, n do
+				local v
+				v, o = decoders[i](buf, o, limit, instances)
+				out[i] = v
 			end
 			return out, o
 		end,

@@ -358,6 +358,7 @@ end
 local function makeStringCodec(maxStrLen: number): Codec
 	return {
 		primKind = "str",
+		maxStrLen = maxStrLen,
 		fixedSize = nil,
 		minSize = 1,
 		hasInstance = false,
@@ -596,6 +597,9 @@ function Primitives.compileOptional(inner: Codec): Codec
 		end,
 	}
 end
+
+Primitives.makeStringCodec = makeStringCodec
+Primitives.makeBufferCodec = makeBufferCodec
 
 function Primitives.get(tag: string, config: any, hints: any): Codec?
 	if tag == "v3" then

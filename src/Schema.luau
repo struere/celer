@@ -147,6 +147,10 @@ function Data.literal(...: any): any
 	})
 end
 
+local function isNonNegInt(v: any): boolean
+	return type(v) == "number" and v >= 0 and v == math.floor(v) and v ~= math.huge
+end
+
 function Data.fixed(minVal: number, maxVal: number, bits: number?): any
 	if type(minVal) ~= "number" or minVal ~= minVal or math.abs(minVal) == math.huge then
 		error("Celer: Data.fixed min must be a finite number")
@@ -166,6 +170,114 @@ function Data.fixed(minVal: number, maxVal: number, bits: number?): any
 		min = minVal,
 		max = maxVal,
 		bits = b,
+	})
+end
+
+function Data.string(maxLen: number): any
+	if not isNonNegInt(maxLen) then
+		error("Celer: Data.string maxLen must be a non-negative integer")
+	end
+	return table.freeze({
+		[SCHEMA_KEY] = "bstr",
+		maxLen = maxLen,
+	})
+end
+
+function Data.buffer(maxLen: number): any
+	if not isNonNegInt(maxLen) then
+		error("Celer: Data.buffer maxLen must be a non-negative integer")
+	end
+	return table.freeze({
+		[SCHEMA_KEY] = "bbuf",
+		maxLen = maxLen,
+	})
+end
+
+function Data.array(elemSchema: any, maxLen: number, minLen: number?): any
+	classifyInternal(elemSchema, 0, Config.MaxSchemaDepth)
+	if not isNonNegInt(maxLen) or maxLen > 65535 then
+		error("Celer: Data.array maxLen must be an integer in 0..65535")
+	end
+	local minL = if minLen == nil then 0 else minLen
+	if not isNonNegInt(minL) or minL > maxLen then
+		error("Celer: Data.array minLen must be an integer in 0..maxLen")
+	end
+	return table.freeze({
+		[SCHEMA_KEY] = "barr",
+		elem = elemSchema,
+		minLen = minL,
+		maxLen = maxLen,
+	})
+end
+
+function Data.map(keySchema: any, valSchema: any, maxLen: number): any
+	classifyInternal(keySchema, 0, Config.MaxSchemaDepth)
+	classifyInternal(valSchema, 0, Config.MaxSchemaDepth)
+	if not isNonNegInt(maxLen) or maxLen > 65535 then
+		error("Celer: Data.map maxLen must be an integer in 0..65535")
+	end
+	return table.freeze({
+		[SCHEMA_KEY] = "bmap",
+		key = keySchema,
+		val = valSchema,
+		maxLen = maxLen,
+	})
+end
+
+function Data.tuple(...: any): any
+	local count = select("#", ...)
+	if count == 0 then
+		error("Celer: Data.tuple requires at least one schema")
+	end
+	local items = table.create(count)
+	for i = 1, count do
+		local item = select(i, ...)
+		classifyInternal(item, 0, Config.MaxSchemaDepth)
+		items[i] = item
+	end
+	return table.freeze({
+		[SCHEMA_KEY] = "tuple",
+		items = table.freeze(items),
+	})
+end
+
+function Data.union(tagField: string, variants: { [string]: any }): any
+	if type(tagField) ~= "string" or #tagField == 0 then
+		error("Celer: Data.union tagField must be a non-empty string")
+	end
+	if type(variants) ~= "table" then
+		error("Celer: Data.union variants must be a table")
+	end
+	local names = {}
+	local cleanVariants: { [string]: any } = {}
+	for vName, vSchema in variants do
+		if type(vName) ~= "string" then
+			error(`Celer: Data.union variant key must be string, got {typeof(vName)}`)
+		end
+		if type(vSchema) ~= "table" or vSchema[SCHEMA_KEY] ~= nil then
+			error(`Celer: Data.union variant '{vName}' must be a struct table or empty table`)
+		end
+		for fk, fv in vSchema do
+			if type(fk) ~= "string" then
+				error(`Celer: Data.union variant '{vName}' has non-string key`)
+			end
+			if fk == tagField then
+				error(`Celer: Data.union variant '{vName}' field collides with tagField '{tagField}'`)
+			end
+			classifyInternal(fv, 1, Config.MaxSchemaDepth)
+		end
+		names[#names + 1] = vName
+		cleanVariants[vName] = vSchema
+	end
+	if #names == 0 or #names > 256 then
+		error("Celer: Data.union requires 1..256 variants")
+	end
+	table.sort(names)
+	return table.freeze({
+		[SCHEMA_KEY] = "union",
+		tagField = tagField,
+		names = table.freeze(names),
+		variants = table.freeze(cleanVariants),
 	})
 end
 
@@ -191,6 +303,45 @@ local function canonicalizeInto(schema: any, parts: { string }, depth: number, m
 			parts[#parts + 1] = ")"
 		elseif a == "fixed" then
 			parts[#parts + 1] = string.format("fixed(%.17g,%.17g,%d)", schema.min, schema.max, schema.bits)
+		elseif a == "bstr" then
+			parts[#parts + 1] = `str({schema.maxLen})`
+		elseif a == "bbuf" then
+			parts[#parts + 1] = `buf({schema.maxLen})`
+		elseif a == "barr" then
+			parts[#parts + 1] = "arr("
+			canonicalizeInto(schema.elem, parts, depth + 1, maxDepth)
+			parts[#parts + 1] = `,{schema.minLen},{schema.maxLen})`
+		elseif a == "bmap" then
+			parts[#parts + 1] = "map("
+			canonicalizeInto(schema.key, parts, depth + 1, maxDepth)
+			parts[#parts + 1] = ","
+			canonicalizeInto(schema.val, parts, depth + 1, maxDepth)
+			parts[#parts + 1] = `,{schema.maxLen})`
+		elseif a == "tuple" then
+			parts[#parts + 1] = "tuple("
+			local items = schema.items
+			for i = 1, #items do
+				if i > 1 then
+					parts[#parts + 1] = ","
+				end
+				canonicalizeInto(items[i], parts, depth + 1, maxDepth)
+			end
+			parts[#parts + 1] = ")"
+		elseif a == "union" then
+			parts[#parts + 1] = string.format("union(%q", schema.tagField)
+			local names = schema.names
+			local variants = schema.variants
+			for i = 1, #names do
+				local vName = names[i]
+				local vSchema = variants[vName]
+				parts[#parts + 1] = string.format(",%q:", vName)
+				if next(vSchema) == nil then
+					parts[#parts + 1] = "unit()"
+				else
+					canonicalizeInto(vSchema, parts, depth + 1, maxDepth)
+				end
+			end
+			parts[#parts + 1] = ")"
 		else
 			parts[#parts + 1] = a
 		end

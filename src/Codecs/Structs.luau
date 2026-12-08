@@ -334,7 +334,7 @@ local function compileAllU8Struct(keys: { string }, template: { [string]: any })
 	}
 end
 
-function Structs.compile(keys: { string }, fieldCodecs: { any })
+function Structs.compile(keys: { string }, fieldCodecs: { any }, tagField: string?, tagValue: string?)
 	local n = #keys
 	local encoders = tableCreate(n)
 	local decoders = tableCreate(n)
@@ -343,6 +343,10 @@ function Structs.compile(keys: { string }, fieldCodecs: { any })
 	local minSize = 0
 	local hasInstance = false
 	local isAllU8 = true
+
+	if tagField ~= nil then
+		template[tagField] = tagValue
+	end
 
 	for i = 1, n do
 		local c = fieldCodecs[i]
@@ -369,12 +373,94 @@ function Structs.compile(keys: { string }, fieldCodecs: { any })
 	return compileUnrolledGeneral(keys, encoders, decoders, template, fixedSize, minSize, hasInstance)
 end
 
+function Structs.compileUnion(tagField: string, names: { string }, variantCodecs: { any })
+	local count = #names
+	local nameToIdx: { [string]: number } = {}
+	local encoders: { [number]: any } = {}
+	local decoders: { [number]: any } = {}
+	local unitTemplates: { [number]: any } = {}
+
+	local sharedFixed: number? = nil
+	local firstFixed = true
+	local minVariantSize = math.huge
+	local hasInstance = false
+
+	for i = 1, count do
+		local idx = i - 1
+		local vName = names[i]
+		nameToIdx[vName] = idx
+		local vc = variantCodecs[i]
+		if vc == false then
+			unitTemplates[idx] = { [tagField] = vName }
+			if firstFixed then
+				sharedFixed = 0
+				firstFixed = false
+			elseif sharedFixed ~= 0 then
+				sharedFixed = nil
+			end
+			minVariantSize = 0
+		else
+			encoders[idx] = vc.encode
+			decoders[idx] = vc.decode
+			if firstFixed then
+				sharedFixed = vc.fixedSize
+				firstFixed = false
+			elseif sharedFixed ~= vc.fixedSize then
+				sharedFixed = nil
+			end
+			if vc.minSize < minVariantSize then
+				minVariantSize = vc.minSize
+			end
+			if vc.hasInstance then
+				hasInstance = true
+			end
+		end
+	end
+
+	return {
+		fixedSize = if sharedFixed ~= nil then 1 + sharedFixed else nil,
+		minSize = 1 + (if minVariantSize == math.huge then 0 else minVariantSize),
+		hasInstance = hasInstance,
+		encode = function(buf: buffer, off: number, val: any, instances: { any }): number
+			if type(val) ~= "table" then
+				error(`Celer: expected table for union, got {typeof(val)}`)
+			end
+			local tag = val[tagField]
+			local idx = nameToIdx[tag]
+			if idx == nil then
+				error(`Celer: unknown union variant '{tostring(tag)}' for tag '{tagField}'`)
+			end
+			writeu8(buf, off, idx)
+			local enc = encoders[idx]
+			if enc == nil then
+				return off + 1
+			end
+			return enc(buf, off + 1, val, instances)
+		end,
+		decode = function(buf: buffer, off: number, limit: number, instances: { any }?): (any, number)
+			if off + 1 > limit then
+				error("Celer: buffer underrun")
+			end
+			local idx = readu8(buf, off)
+			local dec = decoders[idx]
+			if dec ~= nil then
+				return dec(buf, off + 1, limit, instances)
+			end
+			local ut = unitTemplates[idx]
+			if ut ~= nil then
+				return tableClone(ut), off + 1
+			end
+			error(`Celer: invalid union tag index {idx}`)
+		end,
+	}
+end
+
 -- Fast array-of-all-u8-struct codec (e.g. Entities: 100 structs of 6 u8 fields).
-function Structs.compileU8StructArray(structCodec: any, config: any, hints: any)
+function Structs.compileU8StructArray(structCodec: any, config: any, hints: any, maxLenOverride: number?)
 	local keys: { string } = structCodec.keys
 	local fieldCount = #keys
 	local template = structCodec.template
-	local maxArrayLen = math.min(config.MaxArrayLength, 65535)
+	local maxArrayLen = math.min(maxLenOverride or config.MaxArrayLength, 65535)
 	local useStringWrite = hints.useStringForU8StructArray == true
 
 	local k1, k2, k3, k4, k5, k6 = keys[1], keys[2], keys[3], keys[4], keys[5], keys[6]

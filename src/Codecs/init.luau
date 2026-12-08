@@ -225,6 +225,48 @@ function Codecs.compile(schema: any, config: any, hints: any): any
 			return Primitives.compileLiteral(schema.values)
 		elseif a == "fixed" then
 			return Quantized.compileFixed(schema.min, schema.max, schema.bits)
+		elseif a == "bstr" then
+			return Primitives.makeStringCodec(schema.maxLen)
+		elseif a == "bbuf" then
+			return Primitives.makeBufferCodec(schema.maxLen)
+		elseif a == "barr" then
+			local elemCodec = Codecs.compile(schema.elem, config, hints)
+			return Collections.compileArray(elemCodec, config, hints, Structs, schema.maxLen, schema.minLen)
+		elseif a == "bmap" then
+			local keyCodec = Codecs.compile(schema.key, config, hints)
+			local valCodec = Codecs.compile(schema.val, config, hints)
+			return Collections.compileMap(keyCodec, valCodec, config, hints, schema.maxLen)
+		elseif a == "tuple" then
+			local items = schema.items
+			local elemCodecs = table.create(#items)
+			for i = 1, #items do
+				elemCodecs[i] = Codecs.compile(items[i], config, hints)
+			end
+			return Collections.compileTuple(elemCodecs)
+		elseif a == "union" then
+			local tagField = schema.tagField
+			local names = schema.names
+			local variants = schema.variants
+			local compiled = table.create(#names)
+			for i = 1, #names do
+				local vName = names[i]
+				local vSchema = variants[vName]
+				if next(vSchema) == nil then
+					compiled[i] = false
+				else
+					local keys = {}
+					for k in vSchema do
+						keys[#keys + 1] = k
+					end
+					table.sort(keys)
+					local fieldCodecs = table.create(#keys)
+					for j = 1, #keys do
+						fieldCodecs[j] = Codecs.compile(vSchema[keys[j]], config, hints)
+					end
+					compiled[i] = Structs.compile(keys, fieldCodecs, tagField, vName)
+				end
+			end
+			return Structs.compileUnion(tagField, names, compiled)
 		end
 		local prim = Primitives.get(a, config, hints)
 		if prim ~= nil then
