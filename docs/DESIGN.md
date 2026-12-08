@@ -201,32 +201,32 @@ pinned to the performance cores. The data is in
 
 |Test|Bytes/msg|Interpreted ms/frame (P10-P90)|FPS|Alloc KB/frame|`@native` ms/frame (P10-P90)|FPS|Alloc KB/frame|
 |---|---:|---:|---:|---:|---:|---:|---:|
-|Booleans|128|11.70 (11.00-13.23)|86|4,000|2.23 (1.92-2.71)|448|4,000|
-|Entities|603|17.33 (16.37-18.70)|58|7,750|5.39 (4.97-5.96)|186|7,750|
-|Strings|3268|9.29 (8.77-9.99)|108|3,700|6.71 (6.28-7.23)|149|1,200|
-|Numbers|1003|3.67 (3.24-4.18)|272|4,250|3.35 (2.96-3.96)|299|4,250|
-|Dict|1956|22.00 (20.87-23.70)|45|2,000|7.75 (7.31-8.40)|129|2,000|
-|Vectors|1203|4.12 (3.88-4.52)|242|400|1.02 (0.90-1.26)|979|410|
+|Booleans|128|11.49 (11.00-12.19)|87|4,000|2.28 (1.98-2.69)|439|4,000|
+|Entities|603|16.83 (16.13-18.68)|59|8,000|5.41 (5.02-6.17)|185|8,000|
+|Strings|3268|7.52 (7.07-8.13)|133|3,700|6.60 (6.27-7.13)|152|1,200|
+|Numbers|1003|3.56 (3.24-4.14)|281|4,250|3.26 (2.79-3.81)|307|4,250|
+|Dict|1956|16.00 (15.36-16.68)|62|2,000|6.79 (6.36-7.56)|147|2,000|
+|Vectors|1203|4.23 (3.94-4.70)|236|410|1.04 (0.91-1.35)|957|400|
 
 |Receive mode|Bytes/msg|Interpreted ms/frame (P10-P90)|FPS|Alloc KB/frame|`@native` ms/frame (P10-P90)|FPS|Alloc KB/frame|
 |---|---:|---:|---:|---:|---:|---:|---:|
-|`{Entity}`|603|17.04 (16.16-18.15)|59|7,750|5.16 (4.73-5.92)|194|7,750|
-|`Data.refilled({Entity})`|603|14.48 (13.90-15.92)|69|0|2.89 (2.76-3.08)|346|0|
-|`Data.view(Entity)`|603|9.41 (8.98-10.34)|106|74|1.49 (1.38-1.61)|673|74|
-|`Data.view(Entity)` + `get("x")`|603|15.01 (14.39-16.14)|67|74|3.49 (3.34-3.69)|286|74|
-|`Data.columns(Entity)`|603|3.93 (3.53-4.64)|255|2,500|2.88 (2.63-3.22)|347|2,500|
+|`{Entity}`|603|17.05 (16.20-18.16)|59|8,000|5.09 (4.78-5.67)|196|8,000|
+|`Data.refilled({Entity})`|603|14.72 (13.97-16.17)|68|0|2.89 (2.77-3.08)|346|0|
+|`Data.view(Entity)`|603|9.45 (9.02-9.99)|106|74|1.44 (1.35-1.59)|695|74|
+|`Data.view(Entity)` + `get("x")`|603|15.23 (14.67-16.05)|66|74|3.47 (3.30-3.82)|288|75|
+|`Data.columns(Entity)`|603|3.97 (3.47-4.51)|252|2,500|2.94 (2.64-3.45)|340|2,500|
 
 |Event|Bytes/msg|Interpreted ms/frame (P10-P90)|FPS|Alloc KB/frame|`@native` ms/frame (P10-P90)|FPS|Alloc KB/frame|
 |---|---:|---:|---:|---:|---:|---:|---:|
-|5 x `NumberU8`|6|0.45 (0.43-0.51)|2201|0|0.14 (0.13-0.16)|7407|0|
+|5 x `NumberU8`|6|0.45 (0.43-0.52)|2203|0|0.14 (0.13-0.15)|7426|0|
 
 Load-time probe picks for these runs: interpreted uses the string paths for u8
-and string arrays and rows for booleans; `@native` uses the string path for u8
-arrays only.
+and string arrays, the unpack decoder for string-to-u8 maps, and rows for
+booleans; `@native` uses the string path for u8 arrays only.
 
 Allocation is for both sides together. Two consecutive full runs agreed within
-5% on 20 of 24 cases and within 10.3% on all of them, on a machine that was
-also running Roblox Studio and a browser.
+5% on 17 of 24 cases and within 7.5% on all of them, on a machine that was also
+running Roblox Studio and a browser.
 
 ### Milestone 1 optimization wins
 

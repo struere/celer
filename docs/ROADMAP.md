@@ -6,6 +6,25 @@ throughout: clean implementation, a measured before/after number for every
 speed change, specs with every change, and ask before pushing, tagging or
 releasing.
 
+## Status
+
+|Phase|State|
+|---|---|
+|0|Done.|
+|1|Tooling done. Two full Lune runs agree within 7.5%, not 5%, on a machine running other programs; rerun on an idle one.|
+|2|Dict and Strings decoding faster in the Lune bench. The Studio comparison has not been run.|
+|3|Done.|
+|4|Done, except version `0.1.0`, which waits on phases 1 and 2.|
+|5|Item 1 is a draft on the hub's `celer-network` branch, blocked (below). Items 2 and 3 wait for the maintainer.|
+
+Phase 5 blockers, both needing a design decision:
+
+- The hub's `Data` function returns a free-form table. Celer has no schema for
+  that; `Data.Instance` carries Instances only.
+- Each hub injection clones its own packages, so a second one loads a second
+  Celer, which phase 0 item 5 made an error. The runtime marker also outlives a
+  destroyed copy.
+
 ## Where Celer stands (review of 712730e)
 
 Courier's throughput bench in Roblox Studio (see `docs/BENCHMARKING.md`), FPS,

@@ -109,10 +109,10 @@ fields, 250 messages a frame, `@native` ms per frame from the Lune benchmark):
 
 | Schema | ms/frame | What the listener gets |
 | --- | ---: | --- |
-| `{ Entity }` | 5.2 | a new array of new tables |
+| `{ Entity }` | 5.1 | a new array of new tables |
 | `Data.refilled({ Entity })` | 2.9 | the same tables, refilled: copy what you keep |
 | `Data.columns(Entity)` | 2.9 | one array per field (a different wire format) |
-| `Data.view(Entity)` | 1.5 | a read-only view of the buffer, decoded on `get` |
+| `Data.view(Entity)` | 1.4 | a read-only view of the buffer, decoded on `get` |
 
 Reading one field of every element through a view costs 3.5 ms in total.
 
