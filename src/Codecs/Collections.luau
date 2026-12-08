@@ -16,6 +16,8 @@ local readstring = buffer.readstring
 local writestring = buffer.writestring
 
 local tableCreate = table.create
+local tableClone = table.clone
+local tableClear = table.clear
 local tableMove = table.move
 local tableUnpack = table.unpack
 local stringChar = string.char
@@ -79,6 +81,27 @@ local function getFmtS1B(n: number): string
 		FMT_S1B[n] = fmt
 	end
 	return fmt
+end
+
+-- Empty tables that already have hash capacity, by power-of-two size. Cloning
+-- one skips the rehashes a `{}` goes through while a string-keyed map fills.
+local SIZED_MAPS: { [number]: { [any]: any } } = {}
+
+local function newStringMap(count: number): { [any]: any }
+	local size = 1
+	while size < count do
+		size *= 2
+	end
+	local template = SIZED_MAPS[size]
+	if template == nil then
+		template = {}
+		for i = 1, size do
+			template[-i] = true
+		end
+		tableClear(template)
+		SIZED_MAPS[size] = template
+	end
+	return tableClone(template)
 end
 
 local function compileU8Array(maxArrayLen: number, useString: boolean)
@@ -497,9 +520,12 @@ local function compileStringArray(maxArrayLen: number, maxStrLen: number, strCod
 					error("Celer: corrupt string slice")
 				end
 				out[count + 1] = nil
-				for k = 1, count do
-					if #out[k] > maxStrLen then
-						error("Celer: decoded string exceeds limit")
+				-- "s1" cannot exceed 255 bytes, so only a lower limit needs a pass.
+				if maxStrLen < 255 then
+					for k = 1, count do
+						if #out[k] > maxStrLen then
+							error("Celer: decoded string exceeds limit")
+						end
 					end
 				end
 				return out, o
@@ -526,9 +552,11 @@ local function compileStringArray(maxArrayLen: number, maxStrLen: number, strCod
 					if tmp[sliceLen + 1] ~= sliceByteLen + 1 then
 						error("Celer: corrupt string slice")
 					end
-					for k = 1, sliceLen do
-						if #tmp[k] > maxStrLen then
-							error("Celer: decoded string exceeds limit")
+					if maxStrLen < 255 then
+						for k = 1, sliceLen do
+							if #tmp[k] > maxStrLen then
+								error("Celer: decoded string exceeds limit")
+							end
 						end
 					end
 					tableMove(tmp, 1, sliceLen, idx, out)
@@ -652,7 +680,16 @@ local function compileVector3Array(maxArrayLen: number, useVecBuiltin: boolean)
 	}
 end
 
-local function compileStringU8Map(maxMapLen: number, maxStrLen: number, strCodec: any, u8Codec: any, useString: boolean)
+local FMT_S1B_8 = stringRep("s1B", 8)
+
+local function compileStringU8Map(
+	maxMapLen: number,
+	maxStrLen: number,
+	strCodec: any,
+	u8Codec: any,
+	useStringEncode: boolean,
+	useStringDecode: boolean
+)
 	local strEnc = strCodec.encode
 	local strDec = strCodec.decode
 	local u8Enc = u8Codec.encode
@@ -668,7 +705,7 @@ local function compileStringU8Map(maxMapLen: number, maxStrLen: number, strCodec
 		local o = off + 3
 		local longKey = false
 
-		if useString then
+		if useStringEncode then
 			local p = 0
 			for k, v in val do
 				count += 1
@@ -778,6 +815,9 @@ local function compileStringU8Map(maxMapLen: number, maxStrLen: number, strCodec
 		return o
 	end
 
+	-- "s1" keys cannot exceed 255 bytes; a lower limit needs the checked loop.
+	local unpackDecode = useStringDecode and maxStrLen >= 255
+
 	local function decode(buf: buffer, off: number, limit: number, instances: { any }?): ({ [string]: number }, number)
 		if off + 2 > limit then
 			error("Celer: buffer underrun")
@@ -795,11 +835,11 @@ local function compileStringU8Map(maxMapLen: number, maxStrLen: number, strCodec
 		end
 		local mode = readu8(buf, o)
 		o += 1
-		local out: { [string]: number } = {}
+		if o + count * 2 > limit then
+			error("Celer: buffer underrun")
+		end
+		local out: { [string]: number } = newStringMap(count)
 		if mode == 0 then
-			if o + count * 2 > limit then
-				error("Celer: buffer underrun")
-			end
 			local remaining = count
 			while remaining > 0 do
 				local slicePairs = if remaining > DICT_PAIR_SLICE then DICT_PAIR_SLICE else remaining
@@ -811,20 +851,35 @@ local function compileStringU8Map(maxMapLen: number, maxStrLen: number, strCodec
 				if sliceByteLen > limit - o or sliceByteLen < slicePairs * 2 or sliceByteLen > slicePairs * 257 then
 					error("Celer: invalid map slice length")
 				end
-				if useString then
+				if unpackDecode then
+					-- Eight pairs per call go straight into `out`, with no
+					-- temporary table for the slice.
 					local raw = readstring(buf, o, sliceByteLen)
 					o += sliceByteLen
-					local tmp = { stringUnpack(getFmtS1B(slicePairs), raw) }
-					local expectedNext = slicePairs * 2 + 1
-					if tmp[expectedNext] ~= sliceByteLen + 1 then
-						error("Celer: corrupt map slice")
+					local pos = 1
+					for _ = 1, slicePairs // 8 do
+						local k1, v1, k2, v2, k3, v3, k4, v4, k5, v5, k6, v6, k7, v7, k8, v8, nextPos =
+							stringUnpack(FMT_S1B_8, raw, pos)
+						out[k1] = v1
+						out[k2] = v2
+						out[k3] = v3
+						out[k4] = v4
+						out[k5] = v5
+						out[k6] = v6
+						out[k7] = v7
+						out[k8] = v8
+						pos = nextPos
 					end
-					for p = 1, slicePairs do
-						local k = tmp[p * 2 - 1]
-						if #k > maxStrLen then
-							error("Celer: decoded map key exceeds limit")
+					local rest = slicePairs % 8
+					if rest > 0 then
+						local tmp = { stringUnpack(getFmtS1B(rest), raw, pos) }
+						for p = 1, rest do
+							out[tmp[p * 2 - 1]] = tmp[p * 2]
 						end
-						out[k] = tmp[p * 2]
+						pos = tmp[rest * 2 + 1]
+					end
+					if pos ~= sliceByteLen + 1 then
+						error("Celer: corrupt map slice")
 					end
 				else
 					local sliceEnd = o + sliceByteLen
@@ -852,9 +907,6 @@ local function compileStringU8Map(maxMapLen: number, maxStrLen: number, strCodec
 			end
 			return out, o
 		elseif mode == 1 then
-			if o + count * 2 > limit then
-				error("Celer: buffer underrun")
-			end
 			for _ = 1, count do
 				local k, v
 				k, o = strDec(buf, o, limit, instances)
@@ -988,7 +1040,8 @@ function Collections.compileMap(keyCodec: any, valCodec: any, config: any, hints
 			strMax,
 			keyCodec,
 			valCodec,
-			hints.useStringForDict == true
+			hints.useStringForDictEncode == true,
+			hints.useStringForDictDecode == true
 		)
 	end
 
@@ -998,6 +1051,9 @@ function Collections.compileMap(keyCodec: any, valCodec: any, config: any, hints
 	local decV = valCodec.decode
 	local pairMin = keyCodec.minSize + valCodec.minSize
 	local hasInstance = keyCodec.hasInstance or valCodec.hasInstance
+	-- Number keys stay on `{}`: presizing would move them out of the array part
+	-- and change the order the receiver iterates them in.
+	local stringKeys = keyCodec.primKind == "str"
 
 	return {
 		fixedSize = nil,
@@ -1032,7 +1088,7 @@ function Collections.compileMap(keyCodec: any, valCodec: any, config: any, hints
 			if o + count * pairMin > limit then
 				error("Celer: buffer underrun")
 			end
-			local out: { [any]: any } = {}
+			local out: { [any]: any } = if stringKeys and count > 0 then newStringMap(count) else {}
 			for _ = 1, count do
 				local k, v
 				k, o = decK(buf, o, limit, instances)

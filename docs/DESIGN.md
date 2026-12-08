@@ -243,6 +243,38 @@ Measured before/after codec optimization wins (same 250-msg frame bench):
 - `Dict` (single-pass hash iteration with inline range check): 35.942 -> 33.525 ms
   interpreted, 16.150 -> 13.204 ms `@native`.
 
+### Phase 2: the measured gaps
+
+Before and after on the same machine, 250 messages a frame, ms per frame
+(the other workloads moved less than 6% either way):
+
+|Test|Mode|Before|After|Alloc KB/frame|
+|---|---|---:|---:|---:|
+|Dict|interpreted|23.0|17.0 (-26%)|2,000, unchanged|
+|Dict|`@native`|8.1|7.0 (-14%)|2,000, unchanged|
+|Strings|interpreted|9.7|7.3 (-24%)|3,700, unchanged|
+
+- Dict decode (interpreted): `string.unpack` of eight `s1B` pairs per call,
+  assigned straight into the result, with no temporary table per slice
+  (decode 12.2 -> 5.9 ms). Natively the loop stays faster; the load-time probe
+  now picks the Dict encoder and decoder separately.
+- String-keyed maps are decoded into a clone of an empty table that already has
+  the capacity, which skips the rehashes (native Dict decode 5.9 -> 4.7 ms).
+  Number-keyed maps stay on `{}` so their iteration order does not change.
+- Dict encode keeps the loop: `string.pack` was 4% faster end to end for 75%
+  more garbage.
+- Strings: the per-string length check after decoding is skipped when the limit
+  is 255 or more, which `s1` cannot exceed (decode 5.8 -> 3.7 ms).
+- Entities: the loop encoder the probe already picks beats one `string.char`
+  per message end to end (11% interpreted, 29% `@native`). Use
+  `Data.columns`, `Data.view` or `Data.refilled` to go past the table-per-struct
+  floor.
+- Vectors: the array codec already reads each vector once and writes three
+  `writef32` (or `writevectorf32x3` when present); unrolling by four measured
+  no better interpreted. No change.
+
+These are Lune numbers. The Studio comparison has not been rerun since.
+
 ## Milestone 1
 
 1. `src/` modules: `init.luau` (API, remotes, queues, dispatch), a schema

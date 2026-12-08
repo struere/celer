@@ -1,7 +1,7 @@
 --!strict
 -- Lune throughput benchmark for the six Courier workloads, receive modes, and 5-arg zero-alloc dispatch.
 -- Runs each configuration in a fresh subprocess for isolated heap/GC measurements.
--- Usage: lune run benchmarks/throughput.luau [--rounds N] [--frames N] [--warmup N] [--suite all|core|receive|fivearg] [--mode all|interpreted|native] [--out results.csv]
+-- Usage: lune run benchmarks/throughput.luau [--rounds N] [--frames N] [--warmup N] [--suite all|core|receive|fivearg] [--mode all|interpreted|native] [--fastpath auto|string|loop] [--out results.csv]
 -- For comparable numbers on a hybrid CPU, pin the run to the performance cores first (workers inherit it), e.g. in PowerShell:
 --	(Get-Process -Id $PID).ProcessorAffinity = 0x5555; lune run benchmarks/throughput.luau
 
@@ -431,7 +431,8 @@ local function runWorkerCase(
 	testName: string,
 	measureFrames: number,
 	warmupFrames: number,
-	runAlloc: boolean
+	runAlloc: boolean,
+	fastPath: string
 )
 	local codegenEnabled = (modeName == "native")
 	local env = makeBenchEnv()
@@ -442,6 +443,8 @@ local function runWorkerCase(
 	local Client = cLoader:require("src/init.luau")
 	Server.Config.MaxPacketSize = 2_000_000
 	Client.Config.MaxPacketSize = 2_000_000
+	Server.Config.FastPathMode = fastPath
+	Client.Config.FastPathMode = fastPath
 
 	local evS: any
 	local evC: any
@@ -650,7 +653,7 @@ local function runProbeWorker(modeName: string)
 	local Server = sLoader:require("src/init.luau")
 	local probe = Server._Codecs.probeResults
 	print(string.format(
-		"PROBE\t%s\thasVector3Builtin=%s | u8Str=%s (%.4f vs %.4f) | strArrStr=%s (%.4f vs %.4f) | entStr=%s (%.4f vs %.4f) | dictStr=%s (%.4f vs %.4f) | boolRows=%s (%.4f vs %.4f)",
+		"PROBE\t%s\thasVector3Builtin=%s | u8Str=%s (%.4f vs %.4f) | strArrStr=%s (%.4f vs %.4f) | entStr=%s (%.4f vs %.4f) | dictEnc=%s (%.4f vs %.4f) | dictDec=%s (%.4f vs %.4f) | boolRows=%s (%.4f vs %.4f)",
 		modeName,
 		tostring(probe.hasVector3Builtin),
 		tostring(probe.useStringForU8Array),
@@ -662,9 +665,12 @@ local function runProbeWorker(modeName: string)
 		tostring(probe.useStringForU8StructArray),
 		probe.timings.u8StructArray.string * 1000,
 		probe.timings.u8StructArray.loop * 1000,
-		tostring(probe.useStringForDict),
-		probe.timings.dict.string * 1000,
-		probe.timings.dict.loop * 1000,
+		tostring(probe.useStringForDictEncode),
+		probe.timings.dictEncode.string * 1000,
+		probe.timings.dictEncode.loop * 1000,
+		tostring(probe.useStringForDictDecode),
+		probe.timings.dictDecode.string * 1000,
+		probe.timings.dictDecode.loop * 1000,
 		tostring(probe.useRowsForBoolDecode),
 		probe.timings.boolDecode.rows * 1000,
 		probe.timings.boolDecode.btest * 1000
@@ -682,7 +688,8 @@ elseif process.args[1] == "--worker" then
 	local measureFrames = tonumber(process.args[5]) or DEFAULT_MEASURE_FRAMES
 	local warmupFrames = tonumber(process.args[6]) or DEFAULT_WARMUP_FRAMES
 	local runAlloc = (process.args[7] ~= "noalloc")
-	runWorkerCase(suite, modeName, testName, measureFrames, warmupFrames, runAlloc)
+	local fastPath = process.args[8] or "auto"
+	runWorkerCase(suite, modeName, testName, measureFrames, warmupFrames, runAlloc, fastPath)
 	return
 end
 
@@ -692,6 +699,7 @@ local measureFrames = DEFAULT_MEASURE_FRAMES
 local warmupFrames = DEFAULT_WARMUP_FRAMES
 local suiteFilter = "all"
 local modeFilter = "all"
+local fastPathMode = "auto"
 local outCsvPath: string? = nil
 
 do
@@ -713,6 +721,9 @@ do
 		elseif arg == "--mode" then
 			i += 1
 			modeFilter = process.args[i] or modeFilter
+		elseif arg == "--fastpath" then
+			i += 1
+			fastPathMode = process.args[i] or fastPathMode
 		elseif arg == "--out" then
 			i += 1
 			outCsvPath = process.args[i]
@@ -808,6 +819,7 @@ for round = 1, rounds do
 			tostring(measureFrames),
 			tostring(warmupFrames),
 			allocFlag,
+			fastPathMode,
 		})
 		local f = parseLineWithPrefix(out, "ROW")
 		if f == nil then

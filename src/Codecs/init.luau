@@ -71,7 +71,8 @@ local function runLoadProbe()
 		useStringForU8Array = true,
 		useStringForStringArray = true,
 		useStringForU8StructArray = true,
-		useStringForDict = true,
+		useStringForDictEncode = true,
+		useStringForDictDecode = true,
 		useRowsForBoolDecode = true,
 	}
 	local loopHints = {
@@ -79,7 +80,8 @@ local function runLoadProbe()
 		useStringForU8Array = false,
 		useStringForStringArray = false,
 		useStringForU8StructArray = false,
-		useStringForDict = false,
+		useStringForDictEncode = false,
+		useStringForDictDecode = false,
 		useRowsForBoolDecode = false,
 	}
 
@@ -147,11 +149,14 @@ local function runLoadProbe()
 		dictSample[`key_{i}`] = i % 256
 	end
 	local dictLimit = dictStr.encode(probeBuf, 0, dictSample, {})
-	local dtDictStr, dtDictLoop = timePair(20, function()
+	local dtDictEncStr, dtDictEncLoop = timePair(20, function()
 		dictStr.encode(probeBuf, 0, dictSample, {})
-		dictStr.decode(probeBuf, 0, dictLimit)
 	end, function()
 		dictLoop.encode(probeBuf, 0, dictSample, {})
+	end)
+	local dtDictDecStr, dtDictDecLoop = timePair(20, function()
+		dictStr.decode(probeBuf, 0, dictLimit)
+	end, function()
 		dictLoop.decode(probeBuf, 0, dictLimit)
 	end)
 
@@ -169,19 +174,24 @@ local function runLoadProbe()
 		boolBtest.decode(probeBuf, 0, boolLimit)
 	end)
 
-	-- Apply 0.95x margin to single-string u8Array and 0.75x to multi-allocating pack paths.
+	-- Apply 0.95x margin to single-string u8Array and 0.75x to multi-allocating pack paths (see dict decode below).
 	return {
 		hasVector3Builtin = hasV3,
 		useStringForU8Array = dtU8Str < dtU8Loop * 0.95,
 		useStringForStringArray = dtStrPack < dtStrLoop * 0.75,
 		useStringForU8StructArray = dtEntStr < dtEntLoop * 0.75,
-		useStringForDict = dtDictStr < dtDictLoop * 0.75,
+		-- Packing a map allocates a string per slice (about 4% faster interpreted
+		-- for 75% more garbage end to end, so keep the high bar); unpacking only
+		-- reads a copy of the slice.
+		useStringForDictEncode = dtDictEncStr < dtDictEncLoop * 0.75,
+		useStringForDictDecode = dtDictDecStr < dtDictDecLoop * 0.95,
 		useRowsForBoolDecode = dtBoolRows <= dtBoolBtest,
 		timings = {
 			u8Array = { string = dtU8Str, loop = dtU8Loop },
 			stringArray = { string = dtStrPack, loop = dtStrLoop },
 			u8StructArray = { string = dtEntStr, loop = dtEntLoop },
-			dict = { string = dtDictStr, loop = dtDictLoop },
+			dictEncode = { string = dtDictEncStr, loop = dtDictEncLoop },
+			dictDecode = { string = dtDictDecStr, loop = dtDictDecLoop },
 			boolDecode = { rows = dtBoolRows, btest = dtBoolBtest },
 		},
 	}
@@ -212,7 +222,8 @@ function Codecs.getHints(config: any)
 		useStringForU8Array = if useStrOverride ~= nil then useStrOverride else probeResults.useStringForU8Array,
 		useStringForStringArray = if useStrOverride ~= nil then useStrOverride else probeResults.useStringForStringArray,
 		useStringForU8StructArray = if useStrOverride ~= nil then useStrOverride else probeResults.useStringForU8StructArray,
-		useStringForDict = if useStrOverride ~= nil then useStrOverride else probeResults.useStringForDict,
+		useStringForDictEncode = if useStrOverride ~= nil then useStrOverride else probeResults.useStringForDictEncode,
+		useStringForDictDecode = if useStrOverride ~= nil then useStrOverride else probeResults.useStringForDictDecode,
 		useRowsForBoolDecode = useRows,
 	}
 end

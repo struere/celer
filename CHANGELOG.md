@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Faster receiving of string-keyed maps and string arrays on interpreted clients (Dict workload -26%, Strings -24% in the Lune bench); the wire format is unchanged.
 - Benchmarks: each case runs in its own process over several rounds, with median, P10-P90 and allocation columns, CSV output, and `benchmarks/compare.luau` to flag changes over 5%.
 - Vector3 codecs accept Luau's native `vector` by `type` before falling back to `typeof`.
 - Phase 0 correctness fixes:

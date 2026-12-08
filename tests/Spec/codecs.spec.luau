@@ -408,3 +408,46 @@ do
 end
 
 print("codecs.spec: all round-trip tests passed")
+
+-- String -> u8 maps around the eight-pair unpack groups and 256-pair slices,
+-- with the encoder and decoder paths mixed, and with a key limit under 255.
+do
+	local paths = { loadCeler("string", "auto"), loadCeler("loop", "auto") }
+	for _, count in { 1, 7, 8, 9, 16, 255, 256, 257, 264, 520 } do
+		local dict = {}
+		for i = 1, count do
+			dict[`k{i}`] = i % 256
+		end
+		for _, writer in paths do
+			for _, reader in paths do
+				local enc = writer._Compiler.compileType({ [writer.Data.String] = writer.Data.NumberU8 }, writer.Config)
+				local dec = reader._Compiler.compileType({ [reader.Data.String] = reader.Data.NumberU8 }, reader.Config)
+				local buf = buffer.create(65536)
+				local last = enc.encode(buf, 0, dict, {})
+				local out, read = dec.decode(buf, 0, last, {})
+				assert(read == last, `map of {count}: consumed {read} of {last}`)
+				local seen = 0
+				for k, v in out do
+					assert(dict[k] == v, `map of {count}: wrong value for {k}`)
+					seen += 1
+				end
+				assert(seen == count, `map of {count}: got {seen} pairs`)
+				-- The decoded table is a normal, independent table.
+				out.extra = 1
+				assert(dec.decode(buf, 0, last, {}).extra == nil, "decoded maps are not shared")
+			end
+		end
+	end
+	for _, side in paths do
+		local limited = side._Compiler.compileType(side.Data.map(side.Data.string(4), side.Data.NumberU8, 8), side.Config)
+		local open = side._Compiler.compileType({ [side.Data.String] = side.Data.NumberU8 }, side.Config)
+		local buf = buffer.create(256)
+		local last = open.encode(buf, 0, { toolong = 1 }, {})
+		assert(not pcall(limited.decode, buf, 0, last, {}), "over-long key rejected on decode")
+		local strings = side._Compiler.compileType({ side.Data.string(4) }, side.Config)
+		local any = side._Compiler.compileType({ side.Data.String }, side.Config)
+		last = any.encode(buf, 0, { "ok", "toolong" }, {})
+		assert(not pcall(strings.decode, buf, 0, last, {}), "over-long string rejected on decode")
+	end
+	print("codecs.spec: map grouping and key limit tests passed")
+end
