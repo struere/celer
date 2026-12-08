@@ -4,11 +4,13 @@ Celer is a runtime-schema networking library for Roblox: events and functions
 declared with Luau schemas, batched into one buffer per frame, with codecs
 built once per event when it is registered.
 
-Status: pre-release (0.0.0). Nothing is published yet.
+Release: [v0.1.0](https://gitlab.com/adiont/iterum/celer/-/releases/v0.1.0) · [Docs & benchmarks](https://celer-03641a.gitlab.io/)
 
 ## Install
 
-Build the model and put it in `ReplicatedStorage` under the name `Celer`:
+Download `Celer.rbxm` (minified, with `--!native` hints and Luau types preserved) or `Celer-source.rbxm` (readable source) from [GitLab Releases](https://gitlab.com/adiont/iterum/celer/-/releases) and put it in `ReplicatedStorage` under the name `Celer`.
+
+Or build from source:
 
 ```sh
 rokit install

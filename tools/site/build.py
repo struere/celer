@@ -207,7 +207,14 @@ def studio_chart(results: list) -> str:
 # ---------------------------------------------------------------- pages
 
 
-def index_page(readme: str) -> str:
+def read_version() -> str:
+    match = re.search(r'VERSION\s*=\s*"([^"]+)"', read("src/init.luau"))
+    if not match:
+        raise SystemExit("src/init.luau: could not find VERSION")
+    return match.group(1)
+
+
+def index_page(readme: str, version: str) -> str:
     return f"""# Celer
 
 Celer is a runtime-schema networking library for Roblox. Events and functions
@@ -215,7 +222,7 @@ are declared with Luau schema values, with no code generator. Calls are batched
 into one buffer per frame, and the encoder and decoder for each event are built
 once, when it is registered.
 
-Status: pre-release (0.0.0). [Source on GitLab]({REPO}).
+Release: [v{version}]({REPO}/-/releases/v{version}). [Source on GitLab]({REPO}).
 
 ## What you get
 
@@ -376,7 +383,7 @@ def main() -> None:
     shutil.rmtree(OUT, ignore_errors=True)
     OUT.mkdir(parents=True)
     readme, design = read("README.md"), read("docs/DESIGN.md")
-    write("index.md", index_page(readme))
+    write("index.md", index_page(readme, read_version()))
     write("getting-started.md", getting_started_page(readme))
     write("api.md", read("docs/API.md"))
     write("design.md", design_page(design))

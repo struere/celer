@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.0 - 2026-12-08
+
 - Optimized `Vector3` codecs for `--!native` and preserved Luau type annotations in minified builds (`.darklua.json5` no longer strips types, keeping `--!native` hints and public `export type` definitions): typed `vector` locals, unroll-4 encode/decode across arrays and `Data.columns`, and split `useVecBuiltin` closures cut Lune `@native Vectors` by **-52.88%** (`0.800 -> 0.377 ms`, encode `-79.44%`, `2,650 FPS`; interpreted `-2.54%`, Studio VM encode `-5.8%`).
 - Optimized array and map codecs and hardened load-time probes (10-run Studio medians: Dict **114**, Strings **76**, Numbers **216**, Booleans **228**, Vectors **226**, Entities **170.5**):
   - Dict mode-0 wire format now uses a single `u32` total byte length (`[u16 count][u8 0][u32 byteLen]`) with a simplified `writeUsualMap` encoder and `FMT_S1B_32`/`16`/`8` unpack decoder.
