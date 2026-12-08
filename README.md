@@ -141,6 +141,20 @@ Specs run under Lune from the repository root:
 find tests -type f -name '*.spec.luau' | sort | xargs -n 1 lune run
 ```
 
+## Documentation site
+
+CI publishes the docs and benchmark charts to GitLab Pages from `main`. To build
+it locally (Python 3), then open `public/index.html`:
+
+```sh
+pip install -r tools/site/requirements.txt
+python tools/site/build.py
+mkdocs build --strict -f tools/site/mkdocs.yml
+```
+
+The pages come from this README, `docs/`, `CHANGELOG.md` and
+`benchmarks/results/baseline.csv`.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).

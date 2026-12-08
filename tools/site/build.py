@@ -1,0 +1,356 @@
+"""Assemble the documentation site's pages into build/site-docs.
+
+The pages are made from files the repository already keeps (README.md, docs/,
+CHANGELOG.md and benchmarks/results/baseline.csv), so the site cannot drift from
+them. A missing section or benchmark row stops the build. Standard library only.
+
+    python tools/site/build.py
+    mkdocs build --strict -f tools/site/mkdocs.yml
+"""
+
+import csv
+import html
+import re
+import shutil
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+OUT = ROOT / "build" / "site-docs"
+REPO = "https://gitlab.com/adiont/iterum/celer"
+
+WORKLOADS = {
+    "Booleans": "`{ Boolean }`, 1,000 values",
+    "Entities": "100 structs of six `u8` fields",
+    "Strings": "300 strings of 4-16 letters",
+    "Numbers": "`{ NumberU8 }`, 1,000 values",
+    "Dict": "200 words, each to a `u8`",
+    "Vectors": "100 `Vector3F32`",
+}
+RECEIVE_MODES = [
+    ("Entities (AoS)", "{ Entity }"),
+    ("Entities (refilled)", "Data.refilled"),
+    ("Entities (view)", "Data.view"),
+    ("Entities (view+get)", "Data.view + get"),
+    ("Entities (columns)", "Data.columns"),
+]
+MODES = [("interpreted", "Interpreted", "s1"), ("native", "@native", "s2")]
+
+
+def read(path: str) -> str:
+    return (ROOT / path).read_text(encoding="utf-8").replace("\r\n", "\n")
+
+
+def nest_lists(text: str) -> str:
+    """Python-Markdown nests list items at four spaces; the sources use two."""
+    lines, fenced = [], False
+    for line in text.split("\n"):
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+        indent = len(line) - len(line.lstrip(" "))
+        if not fenced and indent and re.match(r"([-*]|\d+\.) ", line.lstrip(" ")):
+            line = " " * indent + line
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def write(name: str, text: str) -> None:
+    (OUT / name).write_text(nest_lists(text).rstrip() + "\n", encoding="utf-8", newline="\n")
+
+
+def section(text: str, heading: str, source: str) -> str:
+    """The body under `heading`, up to the next heading of the same or higher level."""
+    level = len(heading) - len(heading.lstrip("#"))
+    lines = text.split("\n")
+    starts = [i for i, line in enumerate(lines) if line.startswith(heading)]
+    if len(starts) != 1:
+        raise SystemExit(f"{source}: expected one section '{heading}', found {len(starts)}")
+    body, fenced = [], False
+    for line in lines[starts[0] + 1 :]:
+        if line.startswith("```"):
+            fenced = not fenced
+        marks = len(line) - len(line.lstrip("#"))
+        if not fenced and 0 < marks <= level and line[marks:].startswith(" "):
+            break
+        body.append(line)
+    return "\n".join(body).strip()
+
+
+def site_links(text: str) -> str:
+    """Point repository-relative links at the matching site page or at GitLab."""
+    pages = {"docs/API.md": "api.md", "docs/DESIGN.md": "design.md"}
+
+    def swap(match: re.Match) -> str:
+        label, target = match.group(1), match.group(2)
+        path, _, anchor = target.partition("#")
+        if not path or "://" in path:
+            return match.group(0)
+        if label == path and path in pages:
+            label = {"api.md": "the API reference", "design.md": "the design notes"}[pages[path]]
+        if path in pages:
+            url = pages[path] + (f"#{anchor}" if anchor else "")
+        else:
+            url = f"{REPO}/-/blob/main/{path}"
+        return f"[{label}]({url})"
+
+    return re.sub(r"\[([^\]]+)\]\(([^)]+)\)", swap, text)
+
+
+# ---------------------------------------------------------------- charts
+
+
+def bar_row(label: str, value: float, scale: float, series: str, shown: str, tip: str) -> str:
+    share = max(0.0, min(1.0, value / scale))
+    return (
+        f'<div class="viz-row" tabindex="0" data-tip="{html.escape(tip, quote=True)}">'
+        f'<span class="viz-label">{html.escape(label)}</span>'
+        f'<span class="viz-track"><span class="viz-bar {series}" style="--share:{share:.4f}"></span>'
+        f'<span class="viz-value">{html.escape(shown)}</span></span></div>'
+    )
+
+
+def group(title: str, rows: list) -> str:
+    return f'<div class="viz-group"><div class="viz-title">{html.escape(title)}</div>{"".join(rows)}</div>'
+
+
+def chart(groups: list, label: str, legend: list = None, grid: bool = False) -> str:
+    keys = ""
+    if legend:
+        keys = "".join(f'<span><i class="{series}"></i>{html.escape(name)}</span>' for name, series in legend)
+        keys = f'<div class="viz-legend">{keys}</div>'
+    layout = "viz viz-grid" if grid else "viz"
+    # One line, so Markdown passes the block through untouched.
+    return f'<div class="{layout}" role="group" aria-label="{html.escape(label, quote=True)}">{keys}{"".join(groups)}</div>'
+
+
+# ---------------------------------------------------------------- data
+
+
+def load_baseline() -> dict:
+    rows = {}
+    with open(ROOT / "benchmarks" / "results" / "baseline.csv", newline="", encoding="utf-8") as file:
+        for row in csv.DictReader(file):
+            rows[(row["suite"], row["mode"], row["test"])] = row
+    return rows
+
+
+def lune_charts(rows: dict, suite: str, tests: list, label: str) -> str:
+    scale = max(float(rows[(suite, mode, test)]["median_ms"]) for test, _ in tests for mode, _, _ in MODES)
+    groups = []
+    for test, title in tests:
+        bars = []
+        for mode, name, series in MODES:
+            row = rows[(suite, mode, test)]
+            value = float(row["median_ms"])
+            tip = (
+                f"{title}, {name}: median {value:.2f} ms a frame "
+                f"(P10-P90 {float(row['p10_ms']):.2f}-{float(row['p90_ms']):.2f})"
+            )
+            bars.append(bar_row(name, value, scale, series, f"{value:.1f}", tip))
+        groups.append(group(title, bars))
+    return chart(groups, label, legend=[(name, series) for _, name, series in MODES])
+
+
+def lune_table(rows: dict, suite: str, tests: list, first: str) -> str:
+    out = [
+        f"| {first} | Bytes/msg | Interpreted ms (P10-P90) | Alloc KB | `@native` ms (P10-P90) | Alloc KB |",
+        "| --- | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for test, title in tests:
+        cells = []
+        for mode, _, _ in MODES:
+            row = rows[(suite, mode, test)]
+            cells.append(f"{float(row['median_ms']):.2f} ({float(row['p10_ms']):.2f}-{float(row['p90_ms']):.2f})")
+            cells.append(f"{float(row['alloc_kb_per_frame']):,.0f}")
+        size = float(rows[(suite, "interpreted", test)]["bytes_per_msg"])
+        out.append(f"| {title} | {size:,.0f} | {' | '.join(cells)} |")
+    return "\n".join(out)
+
+
+def studio_results(readme: str) -> tuple:
+    body = section(readme, "## Performance", "README.md")
+    table = [line for line in body.split("\n") if line.startswith("|")]
+    header = [cell.strip() for cell in table[0].strip("|").split("|")]
+    results = []
+    for line in table[2:]:
+        cells = [cell.strip() for cell in line.strip("|").split("|")]
+        runs = {name: [float(v) for v in cells[i].split(",")] for i, name in enumerate(header) if i > 0}
+        results.append((cells[0], runs))
+    if len(results) != len(WORKLOADS):
+        raise SystemExit(f"README.md: expected {len(WORKLOADS)} rows in the Studio table, found {len(results)}")
+    return results, "\n".join(table)
+
+
+def studio_chart(results: list) -> str:
+    groups = []
+    for test, runs in results:
+        names = sorted(runs, key=lambda name: not name.startswith("Celer"))
+        scale = max(sum(values) / len(values) for values in runs.values())
+        bars = []
+        for name in names:
+            values = runs[name]
+            mean = sum(values) / len(values)
+            short = "Celer" if name.startswith("Celer") else name.replace(" 0.6.2", "")
+            series = "s1" if short == "Celer" else "muted"
+            tip = f"{name}, {test}: runs of {' and '.join(f'{v:.0f}' for v in values)} FPS"
+            bars.append(bar_row(short, mean, scale, series, f"{mean:.0f}", tip))
+        groups.append(group(test, bars))
+    return chart(groups, "Frames per second in Roblox Studio, by test and library", grid=True)
+
+
+# ---------------------------------------------------------------- pages
+
+
+def index_page(readme: str) -> str:
+    return f"""# Celer
+
+Celer is a runtime-schema networking library for Roblox. Events and functions
+are declared with Luau schema values, with no code generator. Calls are batched
+into one buffer per frame, and the encoder and decoder for each event are built
+once, when it is registered.
+
+Status: pre-release (0.0.0). [Source on GitLab]({REPO}).
+
+## What you get
+
+- **Events and functions** with a familiar shape: `register`, `FireServer`,
+  `FireClient`, `:Response(...)`, `InvokeServer`.
+- **A schema for every argument**: numbers, strings, Roblox datatypes, structs,
+  arrays, maps, unions and quantized values.
+- **Receive modes** that skip building a table per element when that is the cost.
+- **Hostile input handled by construction**: lengths are capped before
+  allocating, a bad packet is dropped, and one player cannot answer another's
+  invoke.
+- **Luau types** for checked arguments and autocomplete.
+
+## A first event
+
+{section(readme, "## Quick start", "README.md").split("Calls go out together")[0].strip()}
+
+## Where next
+
+- [Getting started](getting-started.md): install it and switch from QuickNet.
+- [API reference](api.md): every method, schema, receive mode and limit.
+- [Benchmarks](benchmarks.md): how it compares, and how that was measured.
+- [Design](design.md): the architecture, security rules and performance findings.
+"""
+
+
+def getting_started_page(readme: str) -> str:
+    parts = ["# Getting started"]
+    for heading in ("## Install", "## Quick start", "## Coming from QuickNet", "## Large struct arrays"):
+        parts.append(f"{heading}\n\n{section(readme, heading, 'README.md')}")
+    return site_links("\n\n".join(parts))
+
+
+def design_page(design: str) -> str:
+    architecture = section(design, "## Architecture", "docs/DESIGN.md")
+    security = section(design, "## Security", "docs/DESIGN.md")
+    findings = section(design, "## Performance findings", "docs/DESIGN.md")
+    return site_links(f"""# Design
+
+## Architecture
+
+{architecture}
+
+## Security
+
+{security}
+
+## Performance findings
+
+These were measured while optimizing a similar library, and Celer's codecs are
+built on them.
+
+{findings}
+""")
+
+
+def benchmarks_page(readme: str, design: str) -> str:
+    rows = load_baseline()
+    workloads = [(name, name) for name in WORKLOADS]
+    studio, studio_table = studio_results(readme)
+    described = "\n".join(f"| {name} | {what} |" for name, what in WORKLOADS.items())
+    changes = section(design, "### Phase 2: the measured gaps", "docs/DESIGN.md")
+
+    return site_links(f"""# Benchmarks
+
+Six workloads from [Courier](https://github.com/XoifaiI/Courier)'s throughput
+bench, 250 messages a frame:
+
+| Test | One message |
+| --- | --- |
+{described}
+
+## In Roblox Studio
+
+Courier's bench with every library in one place, all running interpreted.
+**Frames per second, higher is better.** Celer is level with QuickNet² on
+Booleans, Numbers, Entities and Vectors, and behind it on Dict and Strings.
+Against Courier it is well ahead on Numbers, level on Strings, behind on
+Entities, and slightly behind on Booleans, Dict and Vectors.
+
+Bars are the mean of two runs, each test on its own scale; run-to-run noise is
+large, so the table gives both runs. These measured Celer at commit `712730e`.
+Dict and Strings decoding have been made faster since and have not been rerun
+in Studio.
+
+{studio_chart(studio)}
+
+{studio_table}
+
+## Current build, under Lune
+
+Celer alone, outside Roblox: 250 sends, flush, then server decode and dispatch.
+**Milliseconds per frame, lower is better**, interpreted (as Roblox clients run)
+and with `@native` (as servers can). Median over 11 rounds, each case in its own
+process, on an i7-12700F pinned to its performance cores. Two full runs agreed
+within 7.5% on every case, with other programs running.
+
+{lune_charts(rows, "core", workloads, "Lune benchmark, milliseconds per frame by workload")}
+
+{lune_table(rows, "core", workloads, "Test")}
+
+Allocation is KB per frame for both sides together.
+
+## Receive modes
+
+A `{{ Struct }}` argument builds a table per element on every call. These avoid
+it (100 entities per message). [What each mode hands the listener](api.md#receive-modes).
+
+{lune_charts(rows, "receive", RECEIVE_MODES, "Receive modes, milliseconds per frame")}
+
+{lune_table(rows, "receive", RECEIVE_MODES, "Schema")}
+
+## What changed since the Studio run
+
+{changes}
+
+## Run them yourself
+
+```sh
+lune run benchmarks/throughput.luau --out build/new.csv
+lune run benchmarks/compare.luau benchmarks/results/baseline.csv build/new.csv
+```
+
+A full run takes about 12 minutes. [How to compare against other libraries in
+Studio](docs/BENCHMARKING.md), and how to get steady numbers on a hybrid CPU.
+""")
+
+
+def main() -> None:
+    shutil.rmtree(OUT, ignore_errors=True)
+    OUT.mkdir(parents=True)
+    readme, design = read("README.md"), read("docs/DESIGN.md")
+    write("index.md", index_page(readme))
+    write("getting-started.md", getting_started_page(readme))
+    write("api.md", read("docs/API.md"))
+    write("design.md", design_page(design))
+    write("benchmarks.md", benchmarks_page(readme, design))
+    write("changelog.md", read("CHANGELOG.md"))
+    (OUT / "assets").mkdir()
+    shutil.copyfile(ROOT / "tools" / "site" / "bench.css", OUT / "assets" / "bench.css")
+    print(f"wrote {len(list(OUT.glob('*.md')))} pages to {OUT.relative_to(ROOT)}")
+
+
+if __name__ == "__main__":
+    main()

@@ -10,7 +10,7 @@ default:
   tags: [local-docker]
   interruptible: true
 
-stages: [test, build]
+stages: [test, build, deploy]
 
 .install_tools: &install_tools
   - apt-get update && apt-get install -y --no-install-recommends curl unzip ca-certificates
@@ -43,3 +43,18 @@ build_model:
     paths:
       - build/Celer.rbxm
       - build/Celer-source.rbxm
+
+# The documentation site (GitLab Pages), built from the docs and the committed
+# benchmark results. --strict fails the job on a broken link.
+pages:
+  stage: deploy
+  image: python:3.13-slim
+  script:
+    - pip install --no-cache-dir -r tools/site/requirements.txt
+    - python tools/site/build.py
+    - mkdocs build --strict -f tools/site/mkdocs.yml
+  artifacts:
+    paths:
+      - public
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
