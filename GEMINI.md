@@ -3,6 +3,8 @@
 Read `docs/DESIGN.md` before changing code; it holds the plan, the API and the
 performance findings the design is built on.
 
+`docs/ROADMAP.md` is the plan of record: work through its phases in order.
+
 ## Rules
 
 - **Clean implementation.** Do not copy code from QuickNet, QuickNet²,
