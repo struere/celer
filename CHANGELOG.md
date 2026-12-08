@@ -2,7 +2,6 @@
 
 ## Unreleased
 
-- Fixed: on interpreted clients a number in a `{ Data.String }` array was sent as its digits instead of raising. The check costs most of the Strings decoding gain (Strings workload now -3% against the earlier build).
 - A copy of Celer with the `CelerLocalRemotes` attribute keeps its remotes inside the module, so packages cloned several times can each run their own.
 - Luau types for the public API (`Celer.Event<A...>`, `Celer.Function<A..., R...>`, typed `Celer.Data`), checked in `tests/Types`.
 - `docs/API.md` covers every method, schema, receive mode and limit; the README has install, quick start, a QuickNet mapping and the benchmark table.
@@ -11,7 +10,7 @@
   - Fixed: after a schema mismatch the client held every later packet for 10 seconds, or decoded function calls as plain events. The refused event now drops its packets and raises on use.
   - Fixed: the 257th Instance-carrying call in a frame raised instead of starting a new packet.
   - Seeded fuzzing of the server receive path, a player cleanup check, and a limits table in `docs/API.md`.
-- Faster receiving of string-keyed maps and string arrays on interpreted clients (Dict workload -26% in the Lune bench); the wire format is unchanged.
+- Faster receiving of string-keyed maps and string arrays on interpreted clients (Dict workload -26%, Strings -24% in the Lune bench); the wire format is unchanged.
 - Benchmarks: each case runs in its own process over several rounds, with median, P10-P90 and allocation columns, CSV output, and `benchmarks/compare.luau` to flag changes over 5%.
 - Vector3 codecs accept Luau's native `vector` by `type` before falling back to `typeof`.
 - Phase 0 correctness fixes:

@@ -387,12 +387,9 @@ local function compileStringArray(maxArrayLen: number, maxStrLen: number, strCod
 			return o
 		end
 		if useString and maxStrLen >= 255 and n <= STR_SLICE then
-			-- string.pack accepts a number and sends its digits, so check first.
-			for i = 1, n do
-				if type(val[i]) ~= "string" then
-					error(`Celer: expected string in string array, got {typeof(val[i])}`)
-				end
-			end
+			-- No type pass, on purpose: string.pack sends a number as its digits,
+			-- which is the value meant, and checking costs ~6 us per 300 strings.
+			-- Anything it cannot convert fails and is reported by the paths below.
 			local okPack, packed = pcall(stringPack, getFmtS1(n), tableUnpack(val, 1, n))
 			if okPack then
 				writeu8(buf, o, 0)

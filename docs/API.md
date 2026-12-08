@@ -158,6 +158,11 @@ zero.
 | `Data.Region3int16` | 12 | |
 | `Data.Faces` / `Axes` | 1 | |
 
+Send each value as its schema's type. Some of the faster array paths convert
+between a number and its text instead of raising (`5` arrives as `"5"` in a
+string array, `"65"` as `65` in a `u8` array); other paths raise, and which one
+runs depends on the machine.
+
 ### Containers
 
 | Schema | Bytes | Notes |
