@@ -14,8 +14,12 @@ local Protocol = {}
 local readu8 = buffer.readu8
 local writeu8 = buffer.writeu8
 local readu16 = buffer.readu16
+local readstring = buffer.readstring
 local bufCreate = buffer.create
 local bufLen = buffer.len
+
+local errorHandler = Signal._errorHandler
+local warnFn = Signal._warnFn
 
 local clock = os.clock
 local taskDefer = if type(task) == "table" and type(task.defer) == "function" then task.defer else nil
@@ -90,16 +94,15 @@ local function checkRateLimit(ev: any, player: any): boolean
 	return true
 end
 
-local function encodeBroadcast(runtime: any, eventId: number, isUnreliable: boolean, encodeFn: (...any) -> number, ...: any): (buffer, number)
+local function encodeBroadcast(runtime: any, isUnreliable: boolean, encodeFn: (...any) -> number, ...: any): (buffer, number)
 	local maxSize = if isUnreliable then Config.MaxUnreliablePacketSize else Config.MaxPacketSize
 	local bBuf = runtime._broadcastBuf
 	local bCap = runtime._broadcastCap
 	local bInsts = runtime._broadcastInsts
 	while true do
-		writeu8(bBuf, 0, eventId)
-		local ok, res = pcall(encodeFn, bBuf, 1, bInsts, ...)
+		local ok, res = pcall(encodeFn, bBuf, 0, bInsts, ...)
 		if ok then
-			if res > maxSize then
+			if res + 4 > maxSize then
 				error("Celer: payload exceeds maximum packet size")
 			end
 			return bBuf, res
@@ -127,6 +130,9 @@ local function makeServerFires(runtime: any, ev: any)
 	local isUnreliable = ev._isUnreliable
 	local eventId = ev._id
 	local Players = runtime._Players
+	local codec1 = if argCount == 1 and fixedSize == nil then tuple.codecs[1] else nil
+	local enc1 = if codec1 ~= nil then codec1.encode else nil
+	local sizeFn1 = if codec1 ~= nil then codec1.sizeFn else nil
 
 	local function writeOne(player: any, ...: any)
 		if player == nil then
@@ -146,6 +152,24 @@ local function makeServerFires(runtime: any, ev: any)
 		end
 	end
 
+	local function writeOne1(player: any, a1: any)
+		if player == nil then
+			error("Celer: FireClient expected a Player, got nil")
+		end
+		if isPlayerRemoved(runtime, player) then
+			return
+		end
+		local q = getTargetQueue(runtime, player, isUnreliable)
+		if sizeFn1 ~= nil and not hasInstance then
+			q:writeSized1(eventId, sizeFn1, enc1, a1)
+		else
+			q:writeVar1(eventId, enc1, hasInstance, a1)
+		end
+		if runtime._hbConn == nil then
+			ensureHeartbeat(runtime)
+		end
+	end
+
 	local function fireTargets(targets: { any }, skipPlayer: any, ...: any)
 		local count = #targets
 		if count == 0 then
@@ -159,6 +183,8 @@ local function makeServerFires(runtime: any, ev: any)
 					local q = getTargetQueue(runtime, p, isUnreliable)
 					if fixedSize ~= nil then
 						q:writeFixed(eventId, nil, fixedSize, true, encode, ...)
+					elseif enc1 ~= nil then
+						q:writeVar1(eventId, enc1, true, ...)
 					else
 						q:writeVar(eventId, nil, encode, ...)
 					end
@@ -188,6 +214,10 @@ local function makeServerFires(runtime: any, ev: any)
 			local q = getTargetQueue(runtime, singleTarget, isUnreliable)
 			if fixedSize ~= nil then
 				q:writeFixed(eventId, nil, fixedSize, false, encode, ...)
+			elseif sizeFn1 ~= nil then
+				q:writeSized1(eventId, sizeFn1, enc1, ...)
+			elseif enc1 ~= nil then
+				q:writeVar1(eventId, enc1, false, ...)
 			else
 				q:writeVar(eventId, nil, encode, ...)
 			end
@@ -197,12 +227,12 @@ local function makeServerFires(runtime: any, ev: any)
 			return
 		end
 
-		local bBuf, bLen = encodeBroadcast(runtime, eventId, isUnreliable, encode, ...)
+		local bBuf, bLen = encodeBroadcast(runtime, isUnreliable, encode, ...)
 		for i = 1, count do
 			local p = targets[i]
 			if p ~= skipPlayer and p ~= nil and not isPlayerRemoved(runtime, p) then
 				local q = getTargetQueue(runtime, p, isUnreliable)
-				q:appendRaw(bBuf, 0, bLen)
+				q:appendRaw(eventId, bBuf, 0, bLen)
 			end
 		end
 		if runtime._hbConn == nil then
@@ -224,8 +254,14 @@ local function makeServerFires(runtime: any, ev: any)
 			fireTargets(Players:GetPlayers(), exceptPlayer)
 		end
 	elseif argCount == 1 then
-		ev.FireClient = function(_self: any, player: any, a1: any)
-			writeOne(player, a1)
+		if fixedSize == nil then
+			ev.FireClient = function(_self: any, player: any, a1: any)
+				writeOne1(player, a1)
+			end
+		else
+			ev.FireClient = function(_self: any, player: any, a1: any)
+				writeOne(player, a1)
+			end
 		end
 		ev.FireClients = function(_self: any, players: { any }, a1: any)
 			fireTargets(players, nil, a1)
@@ -310,10 +346,21 @@ local function makeClientFire(runtime: any, ev: any)
 				if runtime._hbConn == nil then ensureHeartbeat(runtime) end
 			end
 		else
-			ev.FireServer = function(_self: any, a1: any)
-				q.maxPacketSize = if isUnreliable then Config.MaxUnreliablePacketSize else Config.MaxPacketSize
-				q:writeVar(eventId, nil, encode, a1)
-				if runtime._hbConn == nil then ensureHeartbeat(runtime) end
+			local codec1 = tuple.codecs[1]
+			local enc1 = codec1.encode
+			local sizeFn1 = codec1.sizeFn
+			if sizeFn1 ~= nil and not hasInstance then
+				ev.FireServer = function(_self: any, a1: any)
+					q.maxPacketSize = if isUnreliable then Config.MaxUnreliablePacketSize else Config.MaxPacketSize
+					q:writeSized1(eventId, sizeFn1, enc1, a1)
+					if runtime._hbConn == nil then ensureHeartbeat(runtime) end
+				end
+			else
+				ev.FireServer = function(_self: any, a1: any)
+					q.maxPacketSize = if isUnreliable then Config.MaxUnreliablePacketSize else Config.MaxPacketSize
+					q:writeVar1(eventId, enc1, hasInstance, a1)
+					if runtime._hbConn == nil then ensureHeartbeat(runtime) end
+				end
 			end
 		end
 	elseif argCount == 2 then
@@ -383,6 +430,309 @@ local function holdEarlyPacket(
 	scheduleEarlyExpiry(runtime)
 end
 
+-- Pooled batch-dispatch state: avoids per-run closure allocation while staying safe across yields and re-entrancy.
+local freeBatchState: any = nil
+
+local function acquireBatchState()
+	local st = freeBatchState
+	if st ~= nil then
+		freeBatchState = st._next
+		st._next = nil
+		return st
+	end
+	return {
+		_next = nil,
+		isServer = false,
+		idx = 0,
+		offset = 0,
+		inListener = false,
+		fn = nil :: any,
+		sig = nil :: any,
+		player = nil :: any,
+		buf = nil :: any,
+		limit = 0,
+		instances = nil :: any,
+		runCount = 0,
+		dec = nil :: any,
+		decRaw = nil :: any,
+		raw = nil :: any,
+		rawBase = 0,
+	}
+end
+
+local function releaseBatchState(st: any)
+	st.fn = nil
+	st.sig = nil
+	st.player = nil
+	st.buf = nil
+	st.instances = nil
+	st.dec = nil
+	st.decRaw = nil
+	st.raw = nil
+	st._next = freeBatchState
+	freeBatchState = st
+end
+
+local function runFast0(st: any)
+	local fn, sig, buf, limit, instances, runCount, dec = st.fn, st.sig, st.buf, st.limit, st.instances, st.runCount, st.dec
+	local o = st.offset
+	if st.isServer then
+		local player = st.player
+		while st.idx <= runCount do
+			o = dec(buf, o, limit, instances)
+			st.offset = o
+			st.idx += 1
+			st.inListener = true
+			fn(player)
+			st.inListener = false
+			if sig._singleFn ~= fn then break end
+		end
+	else
+		while st.idx <= runCount do
+			o = dec(buf, o, limit, instances)
+			st.offset = o
+			st.idx += 1
+			st.inListener = true
+			fn()
+			st.inListener = false
+			if sig._singleFn ~= fn then break end
+		end
+	end
+end
+
+local function runFast1(st: any)
+	local fn, sig, buf, limit, instances, runCount = st.fn, st.sig, st.buf, st.limit, st.instances, st.runCount
+	local dec, decRaw, raw, rawBase = st.dec, st.decRaw, st.raw, st.rawBase
+	local o = st.offset
+	if st.isServer then
+		local player = st.player
+		if raw ~= nil then
+			while st.idx <= runCount do
+				local v1
+				v1, o = decRaw(buf, o, limit, raw, rawBase)
+				st.offset = o
+				st.idx += 1
+				st.inListener = true
+				fn(player, v1)
+				st.inListener = false
+				if sig._singleFn ~= fn then break end
+			end
+		else
+			while st.idx <= runCount do
+				local v1
+				v1, o = dec(buf, o, limit, instances)
+				st.offset = o
+				st.idx += 1
+				st.inListener = true
+				fn(player, v1)
+				st.inListener = false
+				if sig._singleFn ~= fn then break end
+			end
+		end
+	else
+		if raw ~= nil then
+			while st.idx <= runCount do
+				local v1
+				v1, o = decRaw(buf, o, limit, raw, rawBase)
+				st.offset = o
+				st.idx += 1
+				st.inListener = true
+				fn(v1)
+				st.inListener = false
+				if sig._singleFn ~= fn then break end
+			end
+		else
+			while st.idx <= runCount do
+				local v1
+				v1, o = dec(buf, o, limit, instances)
+				st.offset = o
+				st.idx += 1
+				st.inListener = true
+				fn(v1)
+				st.inListener = false
+				if sig._singleFn ~= fn then break end
+			end
+		end
+	end
+end
+
+local function runFast2(st: any)
+	local fn, sig, buf, limit, instances, runCount, dec = st.fn, st.sig, st.buf, st.limit, st.instances, st.runCount, st.dec
+	local o = st.offset
+	if st.isServer then
+		local player = st.player
+		while st.idx <= runCount do
+			local v1, v2
+			o, v1, v2 = dec(buf, o, limit, instances)
+			st.offset = o
+			st.idx += 1
+			st.inListener = true
+			fn(player, v1, v2)
+			st.inListener = false
+			if sig._singleFn ~= fn then break end
+		end
+	else
+		while st.idx <= runCount do
+			local v1, v2
+			o, v1, v2 = dec(buf, o, limit, instances)
+			st.offset = o
+			st.idx += 1
+			st.inListener = true
+			fn(v1, v2)
+			st.inListener = false
+			if sig._singleFn ~= fn then break end
+		end
+	end
+end
+
+local function runFast3(st: any)
+	local fn, sig, buf, limit, instances, runCount, dec = st.fn, st.sig, st.buf, st.limit, st.instances, st.runCount, st.dec
+	local o = st.offset
+	if st.isServer then
+		local player = st.player
+		while st.idx <= runCount do
+			local v1, v2, v3
+			o, v1, v2, v3 = dec(buf, o, limit, instances)
+			st.offset = o
+			st.idx += 1
+			st.inListener = true
+			fn(player, v1, v2, v3)
+			st.inListener = false
+			if sig._singleFn ~= fn then break end
+		end
+	else
+		while st.idx <= runCount do
+			local v1, v2, v3
+			o, v1, v2, v3 = dec(buf, o, limit, instances)
+			st.offset = o
+			st.idx += 1
+			st.inListener = true
+			fn(v1, v2, v3)
+			st.inListener = false
+			if sig._singleFn ~= fn then break end
+		end
+	end
+end
+
+local function runFast4(st: any)
+	local fn, sig, buf, limit, instances, runCount, dec = st.fn, st.sig, st.buf, st.limit, st.instances, st.runCount, st.dec
+	local o = st.offset
+	if st.isServer then
+		local player = st.player
+		while st.idx <= runCount do
+			local v1, v2, v3, v4
+			o, v1, v2, v3, v4 = dec(buf, o, limit, instances)
+			st.offset = o
+			st.idx += 1
+			st.inListener = true
+			fn(player, v1, v2, v3, v4)
+			st.inListener = false
+			if sig._singleFn ~= fn then break end
+		end
+	else
+		while st.idx <= runCount do
+			local v1, v2, v3, v4
+			o, v1, v2, v3, v4 = dec(buf, o, limit, instances)
+			st.offset = o
+			st.idx += 1
+			st.inListener = true
+			fn(v1, v2, v3, v4)
+			st.inListener = false
+			if sig._singleFn ~= fn then break end
+		end
+	end
+end
+
+local function runFast5(st: any)
+	local fn, sig, buf, limit, instances, runCount, dec = st.fn, st.sig, st.buf, st.limit, st.instances, st.runCount, st.dec
+	local o = st.offset
+	if st.isServer then
+		local player = st.player
+		while st.idx <= runCount do
+			local v1, v2, v3, v4, v5
+			o, v1, v2, v3, v4, v5 = dec(buf, o, limit, instances)
+			st.offset = o
+			st.idx += 1
+			st.inListener = true
+			fn(player, v1, v2, v3, v4, v5)
+			st.inListener = false
+			if sig._singleFn ~= fn then break end
+		end
+	else
+		while st.idx <= runCount do
+			local v1, v2, v3, v4, v5
+			o, v1, v2, v3, v4, v5 = dec(buf, o, limit, instances)
+			st.offset = o
+			st.idx += 1
+			st.inListener = true
+			fn(v1, v2, v3, v4, v5)
+			st.inListener = false
+			if sig._singleFn ~= fn then break end
+		end
+	end
+end
+
+local function runBatchFast(st: any, runFastFn: (any) -> ()): any
+	local sig = st.sig
+	local runCount = st.runCount
+	while st.idx <= runCount do
+		local ok, err = xpcall(runFastFn, errorHandler, st)
+		if ok then
+			return nil
+		end
+		if not st.inListener then
+			return err
+		end
+		st.inListener = false
+		warnFn("Celer listener error:\n" .. tostring(err))
+		if sig._singleFn ~= st.fn then
+			return nil
+		end
+	end
+	return nil
+end
+
+local function tryFastBatch(
+	isServer: boolean,
+	sig: any,
+	player: any,
+	buf: buffer,
+	offset: number,
+	limit: number,
+	instances: { any }?,
+	runCount: number,
+	dec: any,
+	decRaw: any,
+	raw: string?,
+	rawBase: number,
+	runFastFn: (any) -> ()
+): (number, number)
+	local st = acquireBatchState()
+	st.isServer = isServer
+	st.idx = 1
+	st.offset = offset
+	st.inListener = false
+	st.fn = sig._singleFn
+	st.sig = sig
+	st.player = player
+	st.buf = buf
+	st.limit = limit
+	st.instances = instances
+	st.runCount = runCount
+	st.dec = dec
+	st.decRaw = decRaw
+	st.raw = raw
+	st.rawBase = rawBase
+	local decodeErr = runBatchFast(st, runFastFn)
+	local nextIdx = st.idx
+	local nextOff = st.offset
+	releaseBatchState(st)
+	if decodeErr ~= nil then
+		error(decodeErr, 0)
+	end
+	return nextIdx, nextOff
+end
+
 local function makeEventDispatch(runtime: any, ev: any)
 	local codec = ev._argsCodec
 	local argCount = codec.argCount
@@ -390,127 +740,153 @@ local function makeEventDispatch(runtime: any, ev: any)
 	local isServer = runtime.isServer
 	local sig = if isServer then ev.OnServerEvent else ev.OnClientEvent
 
-	if isServer then
-		if argCount == 0 then
-			ev._dispatch = function(player: any, buf: buffer, offset: number, limit: number, instances: { any }?, allowed: boolean): number
-				offset = dec(buf, offset, limit, instances)
-				if allowed then
-					sig:Fire(player)
-				end
-				return offset
-			end
-		elseif argCount == 1 then
-			-- The argument's own decoder, without the tuple around it.
-			local one = codec.codecs[1].decode
-			ev._dispatch = function(player: any, buf: buffer, offset: number, limit: number, instances: { any }?, allowed: boolean): number
-				local a1
-				a1, offset = one(buf, offset, limit, instances)
-				if allowed then
-					sig:Fire(player, a1)
-				end
-				return offset
-			end
-		elseif argCount == 2 then
-			ev._dispatch = function(player: any, buf: buffer, offset: number, limit: number, instances: { any }?, allowed: boolean): number
-				local a1, a2
-				offset, a1, a2 = dec(buf, offset, limit, instances)
-				if allowed then
-					sig:Fire(player, a1, a2)
-				end
-				return offset
-			end
-		elseif argCount == 3 then
-			ev._dispatch = function(player: any, buf: buffer, offset: number, limit: number, instances: { any }?, allowed: boolean): number
-				local a1, a2, a3
-				offset, a1, a2, a3 = dec(buf, offset, limit, instances)
-				if allowed then
-					sig:Fire(player, a1, a2, a3)
-				end
-				return offset
-			end
-		elseif argCount == 4 then
-			ev._dispatch = function(player: any, buf: buffer, offset: number, limit: number, instances: { any }?, allowed: boolean): number
-				local a1, a2, a3, a4
-				offset, a1, a2, a3, a4 = dec(buf, offset, limit, instances)
-				if allowed then
-					sig:Fire(player, a1, a2, a3, a4)
-				end
-				return offset
-			end
-		elseif argCount == 5 then
-			ev._dispatch = function(player: any, buf: buffer, offset: number, limit: number, instances: { any }?, allowed: boolean): number
-				local a1, a2, a3, a4, a5
-				offset, a1, a2, a3, a4, a5 = dec(buf, offset, limit, instances)
-				if allowed then
-					sig:Fire(player, a1, a2, a3, a4, a5)
-				end
-				return offset
-			end
-		else
-			local function fireTail(player: any, o: number, ...: any): number
-				sig:Fire(player, ...)
-				return o
-			end
-			ev._dispatch = function(player: any, buf: buffer, offset: number, limit: number, instances: { any }?, allowed: boolean): number
-				if allowed then
-					return fireTail(player, dec(buf, offset, limit, instances))
-				end
-				local o = dec(buf, offset, limit, instances)
-				return o
-			end
-		end
-		return
-	end
-
 	if argCount == 0 then
-		ev._dispatch = function(_player: any, buf: buffer, offset: number, limit: number, instances: { any }?): number
-			offset = dec(buf, offset, limit, instances)
-			sig:Fire()
+		ev._dispatchBatch = function(player: any, buf: buffer, offset: number, limit: number, instances: { any }?, runCount: number): number
+			local hasRate = isServer and ev._rateMax ~= nil
+			local idx = 1
+			if not hasRate and sig._singleFn ~= nil then
+				idx, offset = tryFastBatch(isServer, sig, player, buf, offset, limit, instances, runCount, dec, nil, nil, 0, runFast0)
+			end
+			for _ = idx, runCount do
+				local allowed = not hasRate or checkRateLimit(ev, player)
+				offset = dec(buf, offset, limit, instances)
+				if allowed and sig._head ~= nil then
+					if isServer then sig:Fire(player) else sig:Fire() end
+				end
+			end
 			return offset
 		end
 	elseif argCount == 1 then
-		local one = codec.codecs[1].decode
-		ev._dispatch = function(_player: any, buf: buffer, offset: number, limit: number, instances: { any }?): number
-			local a1
-			a1, offset = one(buf, offset, limit, instances)
-			sig:Fire(a1)
+		local codec1 = codec.codecs[1]
+		local one = codec1.decode
+		local decRaw = codec1.decodeWithRaw
+		ev._dispatchBatch = function(player: any, buf: buffer, offset: number, limit: number, instances: { any }?, runCount: number): number
+			local raw: string? = nil
+			local rawBase = 0
+			if decRaw ~= nil and runCount > 1 and limit > offset then
+				raw = readstring(buf, offset, limit - offset)
+				rawBase = offset - 1
+			end
+			local hasRate = isServer and ev._rateMax ~= nil
+			local idx = 1
+			if not hasRate and sig._singleFn ~= nil then
+				idx, offset = tryFastBatch(isServer, sig, player, buf, offset, limit, instances, runCount, one, decRaw, raw, rawBase, runFast1)
+			end
+			if idx <= runCount then
+				if raw ~= nil then
+					for _ = idx, runCount do
+						local allowed = not hasRate or checkRateLimit(ev, player)
+						local a1
+						a1, offset = decRaw(buf, offset, limit, raw, rawBase)
+						if allowed and sig._head ~= nil then
+							if isServer then sig:Fire(player, a1) else sig:Fire(a1) end
+						end
+					end
+				else
+					for _ = idx, runCount do
+						local allowed = not hasRate or checkRateLimit(ev, player)
+						local a1
+						a1, offset = one(buf, offset, limit, instances)
+						if allowed and sig._head ~= nil then
+							if isServer then sig:Fire(player, a1) else sig:Fire(a1) end
+						end
+					end
+				end
+			end
 			return offset
 		end
 	elseif argCount == 2 then
-		ev._dispatch = function(_player: any, buf: buffer, offset: number, limit: number, instances: { any }?): number
-			local a1, a2
-			offset, a1, a2 = dec(buf, offset, limit, instances)
-			sig:Fire(a1, a2)
+		ev._dispatchBatch = function(player: any, buf: buffer, offset: number, limit: number, instances: { any }?, runCount: number): number
+			local hasRate = isServer and ev._rateMax ~= nil
+			local idx = 1
+			if not hasRate and sig._singleFn ~= nil then
+				idx, offset = tryFastBatch(isServer, sig, player, buf, offset, limit, instances, runCount, dec, nil, nil, 0, runFast2)
+			end
+			for _ = idx, runCount do
+				local allowed = not hasRate or checkRateLimit(ev, player)
+				local a1, a2
+				offset, a1, a2 = dec(buf, offset, limit, instances)
+				if allowed and sig._head ~= nil then
+					if isServer then sig:Fire(player, a1, a2) else sig:Fire(a1, a2) end
+				end
+			end
 			return offset
 		end
 	elseif argCount == 3 then
-		ev._dispatch = function(_player: any, buf: buffer, offset: number, limit: number, instances: { any }?): number
-			local a1, a2, a3
-			offset, a1, a2, a3 = dec(buf, offset, limit, instances)
-			sig:Fire(a1, a2, a3)
+		ev._dispatchBatch = function(player: any, buf: buffer, offset: number, limit: number, instances: { any }?, runCount: number): number
+			local hasRate = isServer and ev._rateMax ~= nil
+			local idx = 1
+			if not hasRate and sig._singleFn ~= nil then
+				idx, offset = tryFastBatch(isServer, sig, player, buf, offset, limit, instances, runCount, dec, nil, nil, 0, runFast3)
+			end
+			for _ = idx, runCount do
+				local allowed = not hasRate or checkRateLimit(ev, player)
+				local a1, a2, a3
+				offset, a1, a2, a3 = dec(buf, offset, limit, instances)
+				if allowed and sig._head ~= nil then
+					if isServer then sig:Fire(player, a1, a2, a3) else sig:Fire(a1, a2, a3) end
+				end
+			end
 			return offset
 		end
 	elseif argCount == 4 then
-		ev._dispatch = function(_player: any, buf: buffer, offset: number, limit: number, instances: { any }?): number
-			local a1, a2, a3, a4
-			offset, a1, a2, a3, a4 = dec(buf, offset, limit, instances)
-			sig:Fire(a1, a2, a3, a4)
+		ev._dispatchBatch = function(player: any, buf: buffer, offset: number, limit: number, instances: { any }?, runCount: number): number
+			local hasRate = isServer and ev._rateMax ~= nil
+			local idx = 1
+			if not hasRate and sig._singleFn ~= nil then
+				idx, offset = tryFastBatch(isServer, sig, player, buf, offset, limit, instances, runCount, dec, nil, nil, 0, runFast4)
+			end
+			for _ = idx, runCount do
+				local allowed = not hasRate or checkRateLimit(ev, player)
+				local a1, a2, a3, a4
+				offset, a1, a2, a3, a4 = dec(buf, offset, limit, instances)
+				if allowed and sig._head ~= nil then
+					if isServer then sig:Fire(player, a1, a2, a3, a4) else sig:Fire(a1, a2, a3, a4) end
+				end
+			end
 			return offset
 		end
 	elseif argCount == 5 then
-		ev._dispatch = function(_player: any, buf: buffer, offset: number, limit: number, instances: { any }?): number
-			local a1, a2, a3, a4, a5
-			offset, a1, a2, a3, a4, a5 = dec(buf, offset, limit, instances)
-			sig:Fire(a1, a2, a3, a4, a5)
+		ev._dispatchBatch = function(player: any, buf: buffer, offset: number, limit: number, instances: { any }?, runCount: number): number
+			local hasRate = isServer and ev._rateMax ~= nil
+			local idx = 1
+			if not hasRate and sig._singleFn ~= nil then
+				idx, offset = tryFastBatch(isServer, sig, player, buf, offset, limit, instances, runCount, dec, nil, nil, 0, runFast5)
+			end
+			for _ = idx, runCount do
+				local allowed = not hasRate or checkRateLimit(ev, player)
+				local a1, a2, a3, a4, a5
+				offset, a1, a2, a3, a4, a5 = dec(buf, offset, limit, instances)
+				if allowed and sig._head ~= nil then
+					if isServer then sig:Fire(player, a1, a2, a3, a4, a5) else sig:Fire(a1, a2, a3, a4, a5) end
+				end
+			end
 			return offset
 		end
 	else
-		local function fireTail(o: number, ...: any): number
+		local function fireServerTail(player: any, o: number, ...: any): number
+			sig:Fire(player, ...)
+			return o
+		end
+		local function fireClientTail(o: number, ...: any): number
 			sig:Fire(...)
 			return o
 		end
-		ev._dispatch = function(_player: any, buf: buffer, offset: number, limit: number, instances: { any }?): number
-			return fireTail(dec(buf, offset, limit, instances))
+		ev._dispatchBatch = function(player: any, buf: buffer, offset: number, limit: number, instances: { any }?, runCount: number): number
+			local hasRate = isServer and ev._rateMax ~= nil
+			for _ = 1, runCount do
+				local allowed = not hasRate or checkRateLimit(ev, player)
+				if allowed and sig._head ~= nil then
+					if isServer then
+						offset = fireServerTail(player, dec(buf, offset, limit, instances))
+					else
+						offset = fireClientTail(dec(buf, offset, limit, instances))
+					end
+				else
+					offset = dec(buf, offset, limit, instances)
+				end
+			end
+			return offset
 		end
 	end
 end
@@ -528,8 +904,9 @@ local function dispatchLoop(
 	local eventsById = runtime._eventsById
 	local isServer = runtime.isServer
 	local offset = startOffset
+	local remaining = callCount
 
-	for idx = 1, callCount do
+	while remaining > 0 do
 		local callStart = offset
 		if offset + 1 > limit then
 			error("Celer: packet call header underrun")
@@ -541,6 +918,7 @@ local function dispatchLoop(
 			if isUnreliable then
 				error("Celer: failure sentinel on unreliable channel")
 			end
+			remaining -= 1
 			offset = Invokes.handleFailureSentinel(runtime, player, buf, offset, limit)
 			continue
 		end
@@ -551,15 +929,29 @@ local function dispatchLoop(
 				-- Server drops unknown event ids immediately.
 				return nil, nil
 			end
-			return callStart, callCount - idx + 1
+			return callStart, remaining
 		end
 
 		if ev._isUnreliable ~= isUnreliable then
 			error("Celer: channel mismatch for event id")
 		end
 
-		local allowed = not isServer or ev._rateMax == nil or checkRateLimit(ev, player)
-		offset = ev._dispatch(player, buf, offset, limit, instances, allowed)
+		if ev._isFunction then
+			remaining -= 1
+			local allowed = not isServer or ev._rateMax == nil or checkRateLimit(ev, player)
+			offset = ev._dispatch(player, buf, offset, limit, instances, allowed)
+		else
+			if offset + 1 > limit then
+				error("Celer: event run count underrun")
+			end
+			local runCount = readu8(buf, offset)
+			offset += 1
+			if runCount == 0 or runCount > remaining then
+				error("Celer: invalid event run count")
+			end
+			remaining -= runCount
+			offset = ev._dispatchBatch(player, buf, offset, limit, instances, runCount)
+		end
 	end
 
 	return nil, nil
@@ -677,6 +1069,9 @@ end
 local function refuse(ev: any, message: string)
 	ev._validatedMods = true
 	ev._dispatch = function()
+		error(message, 0)
+	end
+	ev._dispatchBatch = function()
 		error(message, 0)
 	end
 	local function reject()

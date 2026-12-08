@@ -283,10 +283,11 @@ do
 	net.sendRawToServer(pair.player1, false, truncFn, nil)
 
 	-- Channel mismatch (reliable event sent on unreliable remote)
-	local wrongChan = buffer.create(4)
+	local wrongChan = buffer.create(5)
 	buffer.writeu16(wrongChan, 0, 1)
 	buffer.writeu8(wrongChan, 2, relEv._id)
-	buffer.writeu8(wrongChan, 3, 42)
+	buffer.writeu8(wrongChan, 3, 1)
+	buffer.writeu8(wrongChan, 4, 42)
 	net.sendRawToServer(pair.player1, true, wrongChan, nil)
 
 	-- Failure sentinel on unreliable channel

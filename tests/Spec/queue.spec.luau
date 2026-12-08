@@ -129,4 +129,43 @@ do
 	assert(q._reusablePacket == nil and q._reusablePacketSize == 0, "reusable packet cleared after idle frames")
 end
 
+-- 6. writeSized1 exact-size fast path, OOB grow, sealing, and bad-value rollback
+do
+	local q = Queue.new(100, 16, 4096, 2)
+	local function sz(v: any): number?
+		if type(v) == "string" then
+			return 1 + #v
+		end
+		return nil
+	end
+	local function enc(buf: buffer, off: number, v: any): number
+		if type(v) ~= "string" then
+			error("expected string")
+		end
+		local n = #v
+		buffer.writeu8(buf, off, n)
+		buffer.writestring(buf, off + 1, v, n)
+		return off + 1 + n
+	end
+	q:writeSized1(3, sz, enc, "hello")
+	q:writeSized1(3, sz, enc, string.rep("a", 50))
+	assert(q.callCount == 2 and q._runCount == 2 and q._runEventId == 3, "writeSized1 grows and batches runs")
+
+	-- Third call overflows 100B packet -> seals previous 2 calls cleanly
+	q:writeSized1(3, sz, enc, string.rep("b", 50))
+	assert(#q.sealedPackets == 1 and q.callCount == 1 and q._runCount == 1, "writeSized1 seals full packet")
+
+	-- Oversized call checked before sealing
+	local okBig = pcall(function()
+		q:writeSized1(3, sz, enc, string.rep("c", 97))
+	end)
+	assert(not okBig and #q.sealedPackets == 1 and q.callCount == 1, "oversized writeSized1 fails cleanly without corrupting queue")
+
+	-- Non-string falls back to writeVar1 and raises exact error without corrupting queue
+	local okBad, errBad = pcall(function()
+		q:writeSized1(3, sz, enc, 123 :: any)
+	end)
+	assert(not okBad and string.find(tostring(errBad), "expected string") ~= nil and q.callCount == 1, "writeSized1 fallback raises and preserves state")
+end
+
 print("queue.spec: all queue tests passed")

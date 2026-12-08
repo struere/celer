@@ -48,6 +48,15 @@ local function spawnAsync(fn: (...any) -> (), ...: any)
 	taskSpawn(thread, fn, ...)
 end
 
+local function updateSingleFn(sig: any)
+	local head = sig._head
+	if head ~= nil and head._next == nil and head._mode == 0 and head.Connected then
+		sig._singleFn = head._fn
+	else
+		sig._singleFn = nil
+	end
+end
+
 function Connection:Disconnect()
 	if not self.Connected then
 		return
@@ -69,6 +78,9 @@ function Connection:Disconnect()
 	self._prev = nil
 	self._next = nil
 	self._signal = nil
+	if sig ~= nil then
+		updateSingleFn(sig)
+	end
 end
 
 local function appendNode(self: any, fn: any, mode: number): any
@@ -87,6 +99,7 @@ local function appendNode(self: any, fn: any, mode: number): any
 		self._head = node
 	end
 	self._tail = node
+	updateSingleFn(self)
 	return node
 end
 
@@ -94,6 +107,7 @@ function Signal.new()
 	return setmetatable({
 		_head = nil,
 		_tail = nil,
+		_singleFn = nil,
 	}, Signal)
 end
 
@@ -165,6 +179,10 @@ function Signal:DisconnectAll()
 	end
 	self._head = nil
 	self._tail = nil
+	self._singleFn = nil
 end
+
+Signal._errorHandler = errorHandler
+Signal._warnFn = warnFn
 
 return Signal

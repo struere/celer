@@ -116,11 +116,12 @@ do
 	assert(gotA == part and gotB == nil, "Instance round-trip over FakeNetwork")
 
 	-- Hostile client injects non-Instance entries in side list
-	local raw = buffer.create(7)
+	local raw = buffer.create(8)
 	buffer.writeu16(raw, 0, 1)
 	buffer.writeu8(raw, 2, evS._id)
-	buffer.writeu16(raw, 3, 1)
-	buffer.writeu16(raw, 5, 2)
+	buffer.writeu8(raw, 3, 1)
+	buffer.writeu16(raw, 4, 1)
+	buffer.writeu16(raw, 6, 2)
 	gotA, gotB = part, part
 	net.sendRawToServer(pair.player1, false, raw, { { fake = true }, "evil" })
 	assert(gotA == nil and gotB == nil, "non-Instance entries decode as nil")
@@ -161,11 +162,12 @@ do
 
 	-- Frame call cap drops oversized callCount packets
 	s.Config.MaxCallsPerFrame = 5
-	local buf = buffer.create(14)
+	local buf = buffer.create(10)
 	buffer.writeu16(buf, 0, 6)
+	buffer.writeu8(buf, 2, normalS._id)
+	buffer.writeu8(buf, 3, 6)
 	for i = 0, 5 do
-		buffer.writeu8(buf, 2 + i * 2, normalS._id)
-		buffer.writeu8(buf, 3 + i * 2, i)
+		buffer.writeu8(buf, 4 + i, i)
 	end
 	net.sendRawToServer(pair.player1, false, buf, nil)
 	assert(#normalGot == 1, "packet exceeding MaxCallsPerFrame dropped")
@@ -248,12 +250,14 @@ do
 		got += 1
 	end)
 
-	local pkt = buffer.create(6)
+	local pkt = buffer.create(8)
 	buffer.writeu16(pkt, 0, 2)
 	buffer.writeu8(pkt, 2, 240) -- unknown event id
-	buffer.writeu8(pkt, 3, 99)
-	buffer.writeu8(pkt, 4, knownS._id)
-	buffer.writeu8(pkt, 5, 7)
+	buffer.writeu8(pkt, 3, 1)
+	buffer.writeu8(pkt, 4, 99)
+	buffer.writeu8(pkt, 5, knownS._id)
+	buffer.writeu8(pkt, 6, 1)
+	buffer.writeu8(pkt, 7, 7)
 	net.sendRawToServer(pair.player1, false, pkt, nil)
 	assert(got == 0, "server drops packet immediately on unknown event id")
 end
@@ -560,4 +564,110 @@ do
 	end
 	assert(#net.sentPackets == 3, `12 Instances at 4 per packet make 3 packets, got {#net.sentPackets}`)
 	print("events.spec: Instance side list splitting passed")
+end
+
+-- 14. Run-length event runs (>255 same-event calls, interleaved FIFO, batch error isolation, dynamic listeners, and yield mid-run)
+do
+	local warnings: { string } = {}
+	local pair = FakeNetwork.createPair({
+		warn = function(...: any)
+			local parts = {}
+			for i = 1, select("#", ...) do
+				parts[i] = tostring(select(i, ...))
+			end
+			warnings[#warnings + 1] = table.concat(parts, " ")
+		end,
+	})
+	local s, c, net = pair.server, pair.client, pair.net
+	local aS = s:register("RunA", s.Data.NumberU16)
+	local bS = s:register("RunB", s.Data.NumberU8)
+	local aC = c:register("RunA", c.Data.NumberU16)
+	local bC = c:register("RunB", c.Data.NumberU8)
+	net.flushDeferred()
+
+	-- Over 255 consecutive calls split across runs (255 + 45) while preserving order and interleaved calls.
+	local order: { string } = {}
+	aS.OnServerEvent:Connect(function(_p, v)
+		order[#order + 1] = `A{v}`
+	end)
+	bS.OnServerEvent:Connect(function(_p, v)
+		order[#order + 1] = `B{v}`
+	end)
+
+	for i = 1, 300 do
+		aC:FireServer(i)
+	end
+	bC:FireServer(1)
+	aC:FireServer(301)
+	table.clear(net.sentPackets)
+	c:flush()
+	assert(#net.sentPackets == 1, "all 302 calls fit in one packet")
+	assert(#order == 302 and order[1] == "A1" and order[255] == "A255" and order[300] == "A300" and order[301] == "B1" and order[302] == "A301",
+		"run-length >255 and interleaved order preserved")
+
+	-- Single listener throws on call 2 of a 4-call run: remaining calls still run.
+	local errS = s:register("RunErr", s.Data.NumberU8)
+	local errC = c:register("RunErr", c.Data.NumberU8)
+	net.flushDeferred()
+	local errGot: { number } = {}
+	errS.OnServerEvent:Connect(function(_p, v)
+		if v == 2 then
+			error("mid-run boom")
+		end
+		errGot[#errGot + 1] = v
+	end)
+	for i = 1, 4 do
+		errC:FireServer(i)
+	end
+	c:flush()
+	assert(#errGot == 3 and errGot[1] == 1 and errGot[2] == 3 and errGot[3] == 4,
+		"single-listener batch xpcall delivers calls after mid-run error")
+	assert(#warnings == 1 and string.find(warnings[1], "mid-run boom", 1, true) ~= nil, "mid-run error warned")
+
+	-- Listener disconnects itself and adds a second listener mid-run.
+	local mutS = s:register("RunMut", s.Data.NumberU8)
+	local mutC = c:register("RunMut", c.Data.NumberU8)
+	net.flushDeferred()
+	local mutLog: { string } = {}
+	local c1: any
+	c1 = mutS.OnServerEvent:Connect(function(_p, v)
+		mutLog[#mutLog + 1] = `L1:{v}`
+		if v == 1 then
+			mutS.OnServerEvent:Connect(function(_p2, v2)
+				mutLog[#mutLog + 1] = `L2:{v2}`
+			end)
+		elseif v == 2 then
+			c1:Disconnect()
+		end
+	end)
+	mutC:FireServer(1)
+	mutC:FireServer(2)
+	mutC:FireServer(3)
+	c:flush()
+	assert(
+		#mutLog == 4 and mutLog[1] == "L1:1" and mutLog[2] == "L1:2" and mutLog[3] == "L2:2" and mutLog[4] == "L2:3",
+		`listener mutation mid-run stayed exact: {table.concat(mutLog, ",")}`
+	)
+
+	-- Yielding inside single-listener run suspends and resumes in order.
+	local yS = s:register("RunYield", s.Data.NumberU8)
+	local yC = c:register("RunYield", c.Data.NumberU8)
+	net.flushDeferred()
+	local yLog: { string } = {}
+	yS.OnServerEvent:Connect(function(_p, v)
+		yLog[#yLog + 1] = `s{v}`
+		if v == 1 then
+			net.task.wait(0.05)
+		end
+		yLog[#yLog + 1] = `e{v}`
+	end)
+	yC:FireServer(1)
+	yC:FireServer(2)
+	net.task.spawn(function()
+		c:flush()
+	end)
+	assert(#yLog == 1 and yLog[1] == "s1", "yielding mid-run suspends call 2")
+	net.advance(0.05)
+	assert(#yLog == 4 and yLog[2] == "e1" and yLog[3] == "s2" and yLog[4] == "e2", "yielding mid-run resumes call 2 in order")
+	print("events.spec: run-length & batch dispatch passed")
 end

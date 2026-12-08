@@ -43,13 +43,14 @@ local function exercise(): { any }
 	local player = net.addPlayer("Leaver", false)
 
 	-- Inbound calls create the call counter, a rate bucket and a reply queue.
-	local packet = buffer.create(2 + 2 + 4)
+	local packet = buffer.create(2 + 3 + 4)
 	buffer.writeu16(packet, 0, 2)
 	buffer.writeu8(packet, 2, 1) -- Plain
-	buffer.writeu8(packet, 3, 5)
-	buffer.writeu8(packet, 4, 4) -- Ask request id 1
-	buffer.writeu16(packet, 5, 1)
-	buffer.writeu8(packet, 7, 9)
+	buffer.writeu8(packet, 3, 1) -- runCount
+	buffer.writeu8(packet, 4, 5)
+	buffer.writeu8(packet, 5, 4) -- Ask request id 1
+	buffer.writeu16(packet, 6, 1)
+	buffer.writeu8(packet, 8, 9)
 	net.sendRawToServer(player, false, packet, nil)
 
 	-- Outbound calls still queued when the player leaves.
