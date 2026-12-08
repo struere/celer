@@ -34,10 +34,9 @@ local function isPlayerRemoved(runtime: any, player: any): boolean
 end
 
 local function getTargetReliableQueue(runtime: any, player: any): any
-	if runtime.isServer then
-		return runtime._getPlayerQueues(runtime, player).reliable
-	end
-	return runtime._clientReliable
+	local q = if runtime.isServer then runtime._getPlayerQueues(runtime, player).reliable else runtime._clientReliable
+	q.maxPacketSize = Config.MaxPacketSize
+	return q
 end
 
 local function sendFailureSentinel(runtime: any, player: any, reqId: number)

@@ -1,11 +1,11 @@
 {
-  generator: {
-    name: "dense",
-    column_span: Infinity,
-  },
+  generator: "retain_lines",
 
   rules: [
-    "remove_comments",
+    {
+      rule: "remove_comments",
+      except: ["^--!"],
+    },
     "remove_types",
     "remove_nil_declaration",
     "remove_empty_do",
@@ -21,7 +21,5 @@
       include_functions: false,
       detect_globals: true,
     },
-
-    "remove_spaces",
   ],
 }

@@ -9,5 +9,6 @@
   - Linked-list `Signal` with pooled coroutine `ConnectAsync`, `Once`, `Wait`, and `Disconnect`.
   - Growable transactional `Queue` with grow-and-retry on OOB, ACID rollback (including speculative split undo), 900-byte unreliable splitting, packet buffer reuse, and idle-frame buffer release.
   - `Protocol` and `Invokes` with 15-bit request IDs and `0x8000` reply bit, event ID `0` failure sentinels, per-player server pending maps, `Instance` side-list sanitization, rate limits, frame call caps, client early-call holding with 10-second expiry, and `PlayerRemoving` cleanup.
+  - Production-sized default `Config` limits (`MaxPacketSize = 65536`, `MaxCallsPerFrame = 1024`, etc.) with live packet-limit updates, and Darklua minification configured to preserve `--!native` and `--!optimize 2` directives.
   - Full test suite under `tests/Spec/` (codecs, security, signal, queue, events, functions) and Lune throughput benchmark under `benchmarks/throughput.luau`.
 - Project scaffolding.

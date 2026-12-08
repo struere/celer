@@ -354,6 +354,8 @@ local function runBenchSuite(codegenEnabled: boolean)
 
 	local Server = sLoader:require("src/init.luau")
 	local Client = cLoader:require("src/init.luau")
+	Server.Config.MaxPacketSize = 2_000_000
+	Client.Config.MaxPacketSize = 2_000_000
 
 	local sWorkloads = buildWorkloads(Server.Data)
 	local cWorkloads = buildWorkloads(Client.Data)

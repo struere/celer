@@ -20,14 +20,14 @@ export type Config = {
 }
 
 local Config: Config = {
-	MaxStringLength = 65535,
-	MaxBufferLength = 65535,
-	MaxArrayLength = 65535,
-	MaxMapLength = 65535,
-	MaxInstancesPerPacket = 65535,
-	MaxPacketSize = 2_000_000,
+	MaxStringLength = 16384,
+	MaxBufferLength = 32768,
+	MaxArrayLength = 8192,
+	MaxMapLength = 4096,
+	MaxInstancesPerPacket = 256,
+	MaxPacketSize = 65536,
 	MaxUnreliablePacketSize = 900,
-	MaxCallsPerFrame = 65535,
+	MaxCallsPerFrame = 1024,
 	MaxEarlyQueueSeconds = 10,
 	DefaultResponseTimeout = 10,
 	InitialQueueCapacity = 256,

@@ -56,11 +56,11 @@ local function getPlayerQueues(runtime: any, player: any): { reliable: any, unre
 end
 
 local function getTargetQueue(runtime: any, player: any, isUnreliable: boolean): any
-	if runtime.isServer then
-		local pq = getPlayerQueues(runtime, player)
-		return if isUnreliable then pq.unreliable else pq.reliable
-	end
-	return if isUnreliable then runtime._clientUnreliable else runtime._clientReliable
+	local q = if runtime.isServer
+		then (if isUnreliable then getPlayerQueues(runtime, player).unreliable else getPlayerQueues(runtime, player).reliable)
+		else (if isUnreliable then runtime._clientUnreliable else runtime._clientReliable)
+	q.maxPacketSize = if isUnreliable then Config.MaxUnreliablePacketSize else Config.MaxPacketSize
+	return q
 end
 
 local function checkRateLimit(ev: any, player: any): boolean
@@ -82,7 +82,8 @@ local function checkRateLimit(ev: any, player: any): boolean
 	return true
 end
 
-local function encodeBroadcast(runtime: any, eventId: number, maxSize: number, encodeFn: (...any) -> number, ...: any): (buffer, number)
+local function encodeBroadcast(runtime: any, eventId: number, isUnreliable: boolean, encodeFn: (...any) -> number, ...: any): (buffer, number)
+	local maxSize = if isUnreliable then Config.MaxUnreliablePacketSize else Config.MaxPacketSize
 	local bBuf = runtime._broadcastBuf
 	local bCap = runtime._broadcastCap
 	local bInsts = runtime._broadcastInsts
@@ -117,7 +118,6 @@ local function makeServerFires(runtime: any, ev: any)
 	local hasInstance = tuple.hasInstance
 	local isUnreliable = ev._isUnreliable
 	local eventId = ev._id
-	local maxSize = if isUnreliable then Config.MaxUnreliablePacketSize else Config.MaxPacketSize
 	local Players = runtime._Players
 
 	local function writeOne(player: any, ...: any)
@@ -178,7 +178,7 @@ local function makeServerFires(runtime: any, ev: any)
 			return
 		end
 
-		local bBuf, bLen = encodeBroadcast(runtime, eventId, maxSize, encode, ...)
+		local bBuf, bLen = encodeBroadcast(runtime, eventId, isUnreliable, encode, ...)
 		for i = 1, count do
 			local p = targets[i]
 			if p ~= skipPlayer and p ~= nil and not isPlayerRemoved(runtime, p) then
@@ -269,50 +269,60 @@ local function makeClientFire(runtime: any, ev: any)
 	if argCount == 0 then
 		if fixedSize ~= nil then
 			ev.FireServer = function(_self: any)
+				q.maxPacketSize = if isUnreliable then Config.MaxUnreliablePacketSize else Config.MaxPacketSize
 				q:writeFixed(eventId, nil, fixedSize, hasInstance, encode)
 			end
 		else
 			ev.FireServer = function(_self: any)
+				q.maxPacketSize = if isUnreliable then Config.MaxUnreliablePacketSize else Config.MaxPacketSize
 				q:writeVar(eventId, nil, encode)
 			end
 		end
 	elseif argCount == 1 then
 		if fixedSize ~= nil then
 			ev.FireServer = function(_self: any, a1: any)
+				q.maxPacketSize = if isUnreliable then Config.MaxUnreliablePacketSize else Config.MaxPacketSize
 				q:writeFixed(eventId, nil, fixedSize, hasInstance, encode, a1)
 			end
 		else
 			ev.FireServer = function(_self: any, a1: any)
+				q.maxPacketSize = if isUnreliable then Config.MaxUnreliablePacketSize else Config.MaxPacketSize
 				q:writeVar(eventId, nil, encode, a1)
 			end
 		end
 	elseif argCount == 2 then
 		if fixedSize ~= nil then
 			ev.FireServer = function(_self: any, a1: any, a2: any)
+				q.maxPacketSize = if isUnreliable then Config.MaxUnreliablePacketSize else Config.MaxPacketSize
 				q:writeFixed(eventId, nil, fixedSize, hasInstance, encode, a1, a2)
 			end
 		else
 			ev.FireServer = function(_self: any, a1: any, a2: any)
+				q.maxPacketSize = if isUnreliable then Config.MaxUnreliablePacketSize else Config.MaxPacketSize
 				q:writeVar(eventId, nil, encode, a1, a2)
 			end
 		end
 	elseif argCount == 3 then
 		if fixedSize ~= nil then
 			ev.FireServer = function(_self: any, a1: any, a2: any, a3: any)
+				q.maxPacketSize = if isUnreliable then Config.MaxUnreliablePacketSize else Config.MaxPacketSize
 				q:writeFixed(eventId, nil, fixedSize, hasInstance, encode, a1, a2, a3)
 			end
 		else
 			ev.FireServer = function(_self: any, a1: any, a2: any, a3: any)
+				q.maxPacketSize = if isUnreliable then Config.MaxUnreliablePacketSize else Config.MaxPacketSize
 				q:writeVar(eventId, nil, encode, a1, a2, a3)
 			end
 		end
 	else
 		if fixedSize ~= nil then
 			ev.FireServer = function(_self: any, ...: any)
+				q.maxPacketSize = if isUnreliable then Config.MaxUnreliablePacketSize else Config.MaxPacketSize
 				q:writeFixed(eventId, nil, fixedSize, hasInstance, encode, ...)
 			end
 		else
 			ev.FireServer = function(_self: any, ...: any)
+				q.maxPacketSize = if isUnreliable then Config.MaxUnreliablePacketSize else Config.MaxPacketSize
 				q:writeVar(eventId, nil, encode, ...)
 			end
 		end

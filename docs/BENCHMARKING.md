@@ -32,10 +32,12 @@ the bench lives in a separate checkout.
    `MaxCallsPerFrame = 65535` and `MaxPacketSize = 2000000` in its Config).
 
 4. Add Celer: copy `src/` to `bench/vendor/celer`, write
-   `bench/Libraries/Celer.luau` (register the six events with the schemas in
-   DESIGN.md's milestone 1 and return `Adapter.RemoteEvents(Events)`, as the
-   other adapters there do), and add `Celer = { Vendor = "celer" }` to the
-   `ENTRIES` table in `bench/Libraries/init.luau`.
+   `bench/Libraries/Celer.luau` (set `Celer.Config.MaxPacketSize = 2_000_000`
+   and `Celer.Config.MaxCallsPerFrame = 65535` for the stress bench, register
+   the six events with the schemas in DESIGN.md's milestone 1, and return
+   `Adapter.RemoteEvents(Events)`, as the other adapters there do), and add
+   `Celer = { Vendor = "celer" }` to the `ENTRIES` table in
+   `bench/Libraries/init.luau`.
 
 5. In `bench/Config.luau` set `Run = "Throughput"`, `Libraries = { ... }`
    with the libraries to compare, and `Rounds` (4-10).

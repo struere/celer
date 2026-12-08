@@ -274,4 +274,53 @@ do
 	assert(s._runtime._playerQueues[pair.player1] == nil, "FireClient for departed player does not recreate queue")
 end
 
+-- 9. Updating Config.MaxPacketSize after require/register propagates to existing queues
+do
+	local pair = FakeNetwork.createPair()
+	local s, c, net = pair.server, pair.client, pair.net
+	s.Config.MaxStringLength = 100000
+	c.Config.MaxStringLength = 100000
+
+	local bigS = s:register("BigPkt", s.Data.String)
+	local bigC = c:register("BigPkt", c.Data.String)
+	net.flushDeferred()
+
+	local got = {}
+	bigS.OnServerEvent:Connect(function(_, str)
+		got[#got + 1] = #str
+	end)
+
+	-- Default MaxPacketSize is 65536; an 80 KB payload is rejected until MaxPacketSize is raised.
+	local payload80k = string.rep("a", 80000)
+	local okDefault = pcall(function()
+		bigC:FireServer(payload80k)
+	end)
+	assert(not okDefault, "80KB payload exceeds default 64KB MaxPacketSize")
+
+	s.Config.MaxPacketSize = 200000
+	c.Config.MaxPacketSize = 200000
+	bigC:FireServer(payload80k)
+	c:flush()
+	assert(#got == 1 and got[1] == 80000, "raising Config.MaxPacketSize post-register allows 80KB payload")
+
+	-- Lowering Config.MaxPacketSize post-register splits multi-call packets at the new limit.
+	c.Config.MaxPacketSize = 100
+	s.Config.MaxPacketSize = 100
+	local smallS = s:register("SmallSplit", s.Data.String)
+	local smallC = c:register("SmallSplit", c.Data.String)
+	net.flushDeferred()
+
+	local smallGot = {}
+	smallS.OnServerEvent:Connect(function(_, str)
+		smallGot[#smallGot + 1] = str
+	end)
+
+	local before = #net.sentPackets
+	smallC:FireServer(string.rep("x", 60))
+	smallC:FireServer(string.rep("y", 60))
+	c:flush()
+	assert(#net.sentPackets - before == 2, "lowering Config.MaxPacketSize splits existing client queue at 100B")
+	assert(#smallGot == 2 and #smallGot[1] == 60 and #smallGot[2] == 60, "split packets delivered cleanly")
+end
+
 print("events.spec: all event runtime tests passed")
