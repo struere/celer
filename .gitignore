@@ -12,3 +12,6 @@
 /Packages/
 /wally.lock
 /public/
+
+# Python
+__pycache__/

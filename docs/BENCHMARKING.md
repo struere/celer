@@ -75,3 +75,23 @@ it); on an 8+4 core Intel part, in PowerShell:
 (Get-Process -Id $PID).ProcessorAffinity = 0x5555
 lune run benchmarks/throughput.luau --out build/new.csv
 ```
+
+# Driving the Studio bench from the command line
+
+With the bench place built as above, saved as `bench-courier.rbxl`, open in
+Studio and Studio's MCP server enabled:
+
+```sh
+python tools/studio/bench.py --tests Booleans --runs 10 --rounds 12
+python tools/studio/bench.py --also Before=build/before/src --runs 3
+python tools/studio/micro.py now=src before=build/before/src --tests Strings
+```
+
+`bench.py` backs up the place's scripts, swaps in the current `src/`, plays,
+prints every run and the median, and restores the place without saving it.
+`--also Name=dir` runs another copy of Celer beside it in the same session,
+which is the fair way to compare two builds. `micro.py` times the codecs alone
+inside Studio's VM.
+
+Reading the numbers: FPS moves in steps of 4, unchanged code differs by up to 7%
+between runs, and Studio caps at 240.
