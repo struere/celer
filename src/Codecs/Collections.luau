@@ -387,6 +387,12 @@ local function compileStringArray(maxArrayLen: number, maxStrLen: number, strCod
 			return o
 		end
 		if useString and maxStrLen >= 255 and n <= STR_SLICE then
+			-- string.pack accepts a number and sends its digits, so check first.
+			for i = 1, n do
+				if type(val[i]) ~= "string" then
+					error(`Celer: expected string in string array, got {typeof(val[i])}`)
+				end
+			end
 			local okPack, packed = pcall(stringPack, getFmtS1(n), tableUnpack(val, 1, n))
 			if okPack then
 				writeu8(buf, o, 0)

@@ -90,8 +90,8 @@ Check these when you switch:
 ## Performance
 
 Courier's throughput bench in Roblox Studio, FPS, two runs each, higher is
-better. These are for Celer at `712730e`; later decoding speed-ups (Dict -26%,
-Strings -24% frame time in the Lune bench) have not been measured in Studio yet.
+better. These are for Celer at `712730e`; a later decoding speed-up (Dict frame
+time -26% in the Lune bench) has not been measured in Studio yet.
 
 |Test|Courier|QuickNet|QuickNet² 0.6.2|Celer 712730e|
 |---|---|---|---|---|

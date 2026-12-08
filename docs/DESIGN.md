@@ -206,7 +206,7 @@ pinned to the performance cores. The data is in
 |---|---:|---:|---:|---:|---:|---:|---:|
 |Booleans|128|11.49 (11.00-12.19)|87|4,000|2.28 (1.98-2.69)|439|4,000|
 |Entities|603|16.83 (16.13-18.68)|59|8,000|5.41 (5.02-6.17)|185|8,000|
-|Strings|3268|7.52 (7.07-8.13)|133|3,700|6.60 (6.27-7.13)|152|1,200|
+|Strings|3268|9.35 (8.89-10.01)|107|3,700|6.74 (6.32-7.46)|148|1,200|
 |Numbers|1003|3.56 (3.24-4.14)|281|4,250|3.26 (2.79-3.81)|307|4,250|
 |Dict|1956|16.00 (15.36-16.68)|62|2,000|6.79 (6.36-7.56)|147|2,000|
 |Vectors|1203|4.23 (3.94-4.70)|236|410|1.04 (0.91-1.35)|957|400|
@@ -255,7 +255,7 @@ Before and after on the same machine, 250 messages a frame, ms per frame
 |---|---|---:|---:|---:|
 |Dict|interpreted|23.0|17.0 (-26%)|2,000, unchanged|
 |Dict|`@native`|8.1|7.0 (-14%)|2,000, unchanged|
-|Strings|interpreted|9.7|7.3 (-24%)|3,700, unchanged|
+|Strings|interpreted|9.7|9.4 (-3%)|3,700, unchanged|
 
 - Dict decode (interpreted): `string.unpack` of eight `s1B` pairs per call,
   assigned straight into the result, with no temporary table per slice
@@ -268,6 +268,11 @@ Before and after on the same machine, 250 messages a frame, ms per frame
   more garbage.
 - Strings: the per-string length check after decoding is skipped when the limit
   is 255 or more, which `s1` cannot exceed (decode 5.8 -> 3.7 ms).
+- Strings encode: the interpreted `string.pack` path first checks every item is
+  a string, because `s1` would send a number as its digits. That costs about
+  6 µs per 300 strings (encode 3.8 -> 5.5 ms), most of the decode gain; native
+  code is unaffected. No cheaper check was found (`#`, `type`, iteration all
+  measured the same).
 - Entities: the loop encoder the probe already picks beats one `string.char`
   per message end to end (11% interpreted, 29% `@native`). Use
   `Data.columns`, `Data.view` or `Data.refilled` to go past the table-per-struct
