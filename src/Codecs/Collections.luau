@@ -74,6 +74,11 @@ local function getFmtS1(n: number): string
 	return fmt
 end
 
+-- string.pack builds results over 512 bytes by doubling a heap buffer, leaving
+-- each smaller one as garbage (about 10 KB per 300-word array). Packing 32
+-- strings a time keeps typical results under that.
+local PACK_CHUNK = 32
+
 local function getFmtS1B(n: number): string
 	local fmt = FMT_S1B[n]
 	if fmt == nil then
@@ -369,6 +374,23 @@ local function compileBoolArray(maxArrayLen: number, useRows: boolean)
 	}
 end
 
+-- Writes val[i..j] as "s1" strings at `o` and returns the end.
+local function writePackedStrings(buf: buffer, o: number, val: { any }, i: number, j: number): number
+	local format = getFmtS1(PACK_CHUNK)
+	while i + PACK_CHUNK - 1 <= j do
+		local packed = stringPack(format, tableUnpack(val, i, i + PACK_CHUNK - 1))
+		writestring(buf, o, packed)
+		o += #packed
+		i += PACK_CHUNK
+	end
+	if i <= j then
+		local packed = stringPack(getFmtS1(j - i + 1), tableUnpack(val, i, j))
+		writestring(buf, o, packed)
+		o += #packed
+	end
+	return o
+end
+
 local function compileStringArray(maxArrayLen: number, maxStrLen: number, strCodec: any, useString: boolean)
 	local strEnc = strCodec.encode
 	local strDec = strCodec.decode
@@ -390,13 +412,15 @@ local function compileStringArray(maxArrayLen: number, maxStrLen: number, strCod
 			-- No type pass, on purpose: string.pack sends a number as its digits,
 			-- which is the value meant, and checking costs ~6 us per 300 strings.
 			-- Anything it cannot convert fails and is reported by the paths below.
-			local okPack, packed = pcall(stringPack, getFmtS1(n), tableUnpack(val, 1, n))
+			local okPack, result = pcall(writePackedStrings, buf, o + 5, val, 1, n)
 			if okPack then
 				writeu8(buf, o, 0)
-				local plen = #packed
-				writeu32(buf, o + 1, plen)
-				writestring(buf, o + 5, packed, plen)
-				return o + 5 + plen
+				writeu32(buf, o + 1, result - o - 5)
+				return result
+			end
+			-- The queue grows its buffer on this error, so it has to get out.
+			if string.find(result, "buffer access out of bounds", 1, true) then
+				error(result, 0)
 			end
 		end
 		local shortCap = if maxStrLen < 255 then maxStrLen else 255
@@ -467,12 +491,10 @@ local function compileStringArray(maxArrayLen: number, maxStrLen: number, strCod
 				if j > n then
 					j = n
 				end
-				local sliceLen = j - i + 1
-				local packed = stringPack(getFmtS1(sliceLen), tableUnpack(val, i, j))
-				local plen = #packed
-				writeu32(buf, o, plen)
-				writestring(buf, o + 4, packed, plen)
-				o += 4 + plen
+				local start = o + 4
+				local last = writePackedStrings(buf, start, val, i, j)
+				writeu32(buf, o, last - start)
+				o = last
 				i = j + 1
 			end
 			return o
@@ -699,11 +721,60 @@ local function compileStringU8Map(
 	local u8Dec = u8Codec.decode
 	local scratch = tableCreate(DICT_PAIR_SLICE * 2)
 
+	local shortCap = if maxStrLen < 255 then maxStrLen else 255
+
+	-- The usual case without per-pair type checks: `#` refuses a key that is not a
+	-- string or table (and writestring a table), the comparisons a value that is
+	-- not a number. Anything unusual raises and `encode` redoes the map checked.
+	local function writeUsualMap(buf: buffer, off: number, val: { [any]: any }): number
+		local o = off + 3
+		local lenOff = o
+		local count, inSlice = 0, 0
+		for k, v in val do
+			if inSlice == 0 then
+				lenOff = o
+				o += 4
+			end
+			local klen = #k
+			if klen > shortCap or not (v >= 0 and v <= 255) then
+				error("unusual")
+			end
+			writeu8(buf, o, klen)
+			writestring(buf, o + 1, k, klen)
+			writeu8(buf, o + 1 + klen, v)
+			o += 2 + klen
+			inSlice += 1
+			if inSlice == DICT_PAIR_SLICE then
+				writeu32(buf, lenOff, o - lenOff - 4)
+				count += inSlice
+				inSlice = 0
+			end
+		end
+		if inSlice > 0 then
+			writeu32(buf, lenOff, o - lenOff - 4)
+			count += inSlice
+		end
+		if count > maxMapLen then
+			error("unusual")
+		end
+		writeu16(buf, off, count)
+		if count == 0 then
+			return off + 2
+		end
+		writeu8(buf, off + 2, 0)
+		return o
+	end
+
 	local function encode(buf: buffer, off: number, val: any, instances: { any }): number
 		if type(val) ~= "table" then
 			error(`Celer: expected table for map, got {typeof(val)}`)
 		end
-		local shortCap = if maxStrLen < 255 then maxStrLen else 255
+		if not useStringEncode then
+			local ok, last = pcall(writeUsualMap, buf, off, val)
+			if ok then
+				return last
+			end
+		end
 		local count = 0
 		local o = off + 3
 		local longKey = false
