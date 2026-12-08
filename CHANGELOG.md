@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Phase 0 correctness fixes:
+  - Isolate `Signal` sync/async listener errors via `xpcall` with traceback `warn` without skipping remaining listeners or packet calls (`Signal.luau`).
+  - Document blocking/ordering `Connect` yield semantics and non-blocking `ConnectAsync` in `README.md`.
+  - Eliminate per-call `fireTail`/`replyTail`/`reqTail` closures and per-packet `runLoop` closure via registration-time dispatch closures and 4/5-arg tuple unrolling (`Protocol.luau`, `Invokes.luau`, `Compiler.luau`).
+  - Connect `RunService.Heartbeat` lazily on queue writes or inbound server traffic and disconnect on the first empty frame (`Protocol.luau`, `Invokes.luau`).
+  - Detect duplicate Celer runtimes in the same `DataModel` and raise a clear error (`Protocol.luau`).
 - Milestone 2 datatypes, schema combinators, and low-allocation receive modes:
   - Roblox datatype codecs (`Color3`, `Color3F32`, `BrickColor`, `UDim`, `UDim2`, `NumberRange` with inverted/NaN guard, `Rect`, `Vector3int16`, `Vector2int16`, `Region3int16`, `Faces` LUT, `Axes` LUT) in `Codecs/Roblox.luau`.
   - IEEE-754 float16 (`NumberF16`, `Vector3F16`, `Vector2F16`, `CFrameF16`) and fixed-point quantization (`Data.fixed(min, max, bits)`) in `Codecs/Quantized.luau`.

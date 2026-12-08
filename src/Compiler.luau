@@ -117,6 +117,70 @@ function Compiler.compileTuple(schemas: { any }, configOverride: any?): Compiled
 				return o3, v1, v2, v3
 			end,
 		}
+	elseif argCount == 4 then
+		local e1, e2, e3, e4 = codecs[1].encode, codecs[2].encode, codecs[3].encode, codecs[4].encode
+		local d1, d2, d3, d4 = codecs[1].decode, codecs[2].decode, codecs[3].decode, codecs[4].decode
+		return {
+			argCount = 4,
+			fixedSize = fixedSize,
+			minSize = minSize,
+			hasInstance = hasInstance,
+			codecs = codecs,
+			encode = function(buf: buffer, off: number, instances: { any }, a1: any, a2: any, a3: any, a4: any): number
+				local o1 = e1(buf, off, a1, instances)
+				local o2 = e2(buf, o1, a2, instances)
+				local o3 = e3(buf, o2, a3, instances)
+				return e4(buf, o3, a4, instances)
+			end,
+			decode = function(buf: buffer, off: number, limit: number, instances: { any }?): (number, any, any, any, any)
+				local v1, o1 = d1(buf, off, limit, instances)
+				local v2, o2 = d2(buf, o1, limit, instances)
+				local v3, o3 = d3(buf, o2, limit, instances)
+				local v4, o4 = d4(buf, o3, limit, instances)
+				return o4, v1, v2, v3, v4
+			end,
+		}
+	elseif argCount == 5 then
+		local e1, e2, e3, e4, e5 =
+			codecs[1].encode, codecs[2].encode, codecs[3].encode, codecs[4].encode, codecs[5].encode
+		local d1, d2, d3, d4, d5 =
+			codecs[1].decode, codecs[2].decode, codecs[3].decode, codecs[4].decode, codecs[5].decode
+		return {
+			argCount = 5,
+			fixedSize = fixedSize,
+			minSize = minSize,
+			hasInstance = hasInstance,
+			codecs = codecs,
+			encode = function(
+				buf: buffer,
+				off: number,
+				instances: { any },
+				a1: any,
+				a2: any,
+				a3: any,
+				a4: any,
+				a5: any
+			): number
+				local o1 = e1(buf, off, a1, instances)
+				local o2 = e2(buf, o1, a2, instances)
+				local o3 = e3(buf, o2, a3, instances)
+				local o4 = e4(buf, o3, a4, instances)
+				return e5(buf, o4, a5, instances)
+			end,
+			decode = function(
+				buf: buffer,
+				off: number,
+				limit: number,
+				instances: { any }?
+			): (number, any, any, any, any, any)
+				local v1, o1 = d1(buf, off, limit, instances)
+				local v2, o2 = d2(buf, o1, limit, instances)
+				local v3, o3 = d3(buf, o2, limit, instances)
+				local v4, o4 = d4(buf, o3, limit, instances)
+				local v5, o5 = d5(buf, o4, limit, instances)
+				return o5, v1, v2, v3, v4, v5
+			end,
+		}
 	end
 
 	local encoders = table.create(argCount)

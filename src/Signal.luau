@@ -10,12 +10,24 @@ Connection.__index = Connection
 
 local hasTask = type(task) == "table" and type(task.spawn) == "function"
 local taskSpawn: (any, ...any) -> thread = if hasTask then task.spawn else coroutine.resume :: any
+local hasDebugTraceback = type(debug) == "table" and type(debug.traceback) == "function"
+local warnFn: (...any) -> () = if type(warn) == "function" then warn else print
+
+local function errorHandler(err: any): string
+	if hasDebugTraceback then
+		return debug.traceback(tostring(err), 2)
+	end
+	return tostring(err)
+end
 
 local freeThread: thread? = nil
 
 local function runPooled(fn: (...any) -> (), ...: any)
 	local selfThread = coroutine.running()
-	fn(...)
+	local ok, err = xpcall(fn, errorHandler, ...)
+	if not ok then
+		warnFn("Celer listener error:\n" .. tostring(err))
+	end
 	freeThread = selfThread
 end
 
@@ -120,12 +132,18 @@ function Signal:Fire(...: any)
 			local mode = node._mode
 			local fn = node._fn
 			if mode == 0 then
-				fn(...)
+				local ok, err = xpcall(fn, errorHandler, ...)
+				if not ok then
+					warnFn("Celer listener error:\n" .. tostring(err))
+				end
 			elseif mode == 1 then
 				spawnAsync(fn, ...)
 			elseif mode == 2 then
 				node:Disconnect()
-				fn(...)
+				local ok, err = xpcall(fn, errorHandler, ...)
+				if not ok then
+					warnFn("Celer listener error:\n" .. tostring(err))
+				end
 			else
 				node:Disconnect()
 				taskSpawn(fn, ...)

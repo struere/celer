@@ -323,4 +323,182 @@ do
 	assert(#smallGot == 2 and #smallGot[1] == 60 and #smallGot[2] == 60, "split packets delivered cleanly")
 end
 
+-- 10. Listener error isolation on both sides: second listener + rest of packet still run
+do
+	local warnings: { string } = {}
+	local pair = FakeNetwork.createPair({
+		warn = function(...: any)
+			local parts = {}
+			for i = 1, select("#", ...) do
+				parts[i] = tostring(select(i, ...))
+			end
+			warnings[#warnings + 1] = table.concat(parts, " ")
+		end,
+	})
+	local s, c, net = pair.server, pair.client, pair.net
+	local evS = s:register("ErrIso", s.Data.NumberU8, s.Data.String)
+	local otherS = s:register("OtherIso", s.Data.NumberU8)
+	local evC = c:register("ErrIso", c.Data.NumberU8, c.Data.String)
+	local otherC = c:register("OtherIso", c.Data.NumberU8)
+	net.flushDeferred()
+
+	local sLog, cLog = {}, {}
+	evS.OnServerEvent:Connect(function(_p, n, tag)
+		error(`server boom {n}:{tag}`)
+	end)
+	evS.OnServerEvent:Connect(function(_p, n, tag)
+		sLog[#sLog + 1] = `ev2:{n}:{tag}`
+	end)
+	otherS.OnServerEvent:Connect(function(_p, n)
+		sLog[#sLog + 1] = `other:{n}`
+	end)
+
+	evC.OnClientEvent:Connect(function(n, tag)
+		error(`client boom {n}:{tag}`)
+	end)
+	evC.OnClientEvent:Connect(function(n, tag)
+		cLog[#cLog + 1] = `cev2:{n}:{tag}`
+	end)
+	otherC.OnClientEvent:Connect(function(n)
+		cLog[#cLog + 1] = `cother:{n}`
+	end)
+
+	-- Client -> Server packet with multiple calls
+	evC:FireServer(1, "a")
+	otherC:FireServer(2)
+	evC:FireServer(3, "b")
+	c:flush()
+	assert(#sLog == 3 and sLog[1] == "ev2:1:a" and sLog[2] == "other:2" and sLog[3] == "ev2:3:b",
+		"server delivered second listener and remaining packet calls after listener error")
+	assert(#warnings == 2 and string.find(warnings[1], "server boom 1:a", 1, true) ~= nil,
+		"server listener error warned with message/traceback")
+
+	-- Server -> Client packet with multiple calls
+	evS:FireClient(pair.player1, 10, "x")
+	otherS:FireClient(pair.player1, 20)
+	cLog = {}
+	s:flush()
+	assert(#cLog == 2 and cLog[1] == "cev2:10:x" and cLog[2] == "cother:20",
+		"client delivered second listener and remaining packet calls after listener error")
+	assert(#warnings == 3 and string.find(warnings[3], "client boom 10:x", 1, true) ~= nil,
+		"client listener error warned with message/traceback")
+end
+
+-- 11. Yielding sync Connect listener suspends packet in order; ConnectAsync never blocks
+do
+	local pair = FakeNetwork.createPair()
+	local s, c, net = pair.server, pair.client, pair.net
+	local syncS = s:register("SyncYield", s.Data.NumberU8)
+	local syncC = c:register("SyncYield", c.Data.NumberU8)
+	local asyncS = s:register("AsyncYield", s.Data.NumberU8)
+	local asyncC = c:register("AsyncYield", c.Data.NumberU8)
+	net.flushDeferred()
+
+	local log = {}
+	syncS.OnServerEvent:Connect(function(_p, n)
+		log[#log + 1] = `L1_start:{n}`
+		net.task.wait(0.05)
+		log[#log + 1] = `L1_end:{n}`
+	end)
+	syncS.OnServerEvent:Connect(function(_p, n)
+		log[#log + 1] = `L2:{n}`
+	end)
+
+	syncC:FireServer(1)
+	syncC:FireServer(2)
+	net.task.spawn(function()
+		c:flush()
+	end)
+	assert(#log == 1 and log[1] == "L1_start:1", "yielding Connect suspends packet mid-call")
+	net.advance(0.05)
+	assert(#log == 4 and log[2] == "L1_end:1" and log[3] == "L2:1" and log[4] == "L1_start:2",
+		"first call resumes L2 then advances to call 2")
+	net.advance(0.05)
+	assert(#log == 6 and log[5] == "L1_end:2" and log[6] == "L2:2",
+		"call 2 arrives in strict order after call 1 resumes")
+
+	local asyncLog = {}
+	asyncS.OnServerEvent:ConnectAsync(function(_p, n)
+		asyncLog[#asyncLog + 1] = `A1_start:{n}`
+		net.task.wait(0.05)
+		asyncLog[#asyncLog + 1] = `A1_end:{n}`
+	end)
+	asyncS.OnServerEvent:Connect(function(_p, n)
+		asyncLog[#asyncLog + 1] = `A2:{n}`
+	end)
+	asyncC:FireServer(10)
+	asyncC:FireServer(20)
+	c:flush()
+	assert(#asyncLog == 4 and asyncLog[1] == "A1_start:10" and asyncLog[2] == "A2:10"
+		and asyncLog[3] == "A1_start:20" and asyncLog[4] == "A2:20",
+		"ConnectAsync does not block L2 or subsequent packet calls")
+	net.advance(0.05)
+	assert(#asyncLog == 6, "ConnectAsync listeners finished after wait")
+end
+
+-- 12. Idle Heartbeat disconnects on first empty frame and reconnects on next fire/inbound packet
+do
+	local pair = FakeNetwork.createPair()
+	local s, c, net = pair.server, pair.client, pair.net
+	local evS = s:register("IdleHB", s.Data.NumberU8)
+	local evC = c:register("IdleHB", c.Data.NumberU8)
+	net.flushDeferred()
+
+	assert(net.serverHeartbeatCount() == 0 and net.clientHeartbeatCount() == 0,
+		"no Heartbeat connections while idle")
+
+	-- Outbound client -> server flow
+	evC:FireServer(7)
+	assert(net.clientHeartbeatCount() == 1, "client connects Heartbeat after FireServer")
+	assert(net.serverHeartbeatCount() == 0, "server still idle before packet arrives")
+
+	net.stepHeartbeat() -- frame 1: client flushes (stays connected), server receives inbound (connects!)
+	assert(net.clientHeartbeatCount() == 1, "client Heartbeat stays connected on flushing frame")
+	assert(net.serverHeartbeatCount() == 1, "server Heartbeat connects on inbound packet")
+
+	net.stepHeartbeat() -- frame 2: client empty -> disconnects; server clears inbound counts
+	assert(net.clientHeartbeatCount() == 0, "client Heartbeat disconnects on first empty frame")
+	assert(net.serverHeartbeatCount() == 1, "server stayed connected to finalize inbound frame")
+
+	net.stepHeartbeat() -- frame 3: server empty -> disconnects
+	assert(net.serverHeartbeatCount() == 0, "server Heartbeat disconnects after empty frame")
+
+	-- Manual flush followed by empty frame also disconnects
+	evS:FireClient(pair.player1, 9)
+	assert(net.serverHeartbeatCount() == 1, "server connects Heartbeat after FireClient")
+	s:flush()
+	net.stepHeartbeat()
+	assert(net.serverHeartbeatCount() == 0, "server Heartbeat disconnects after empty frame post manual flush")
+
+	-- Inbound-only server frame resets _frameCallCounts before disconnecting
+	evC:FireServer(11)
+	c:flush()
+	assert(net.serverHeartbeatCount() == 1 and s._runtime._frameCallCounts[pair.player1] == 1,
+		"inbound call recorded and server Heartbeat armed")
+	net.stepHeartbeat()
+	assert(s._runtime._frameCallCounts[pair.player1] == nil, "Heartbeat reset _frameCallCounts")
+	net.stepHeartbeat()
+	assert(net.serverHeartbeatCount() == 0, "server Heartbeat idle again")
+end
+
+-- 13. One runtime per DataModel enforcement
+do
+	local pair = FakeNetwork.createPair()
+	local net = pair.net
+
+	local secondServerLoader = net.createServerLoader()
+	local okS, errS = pcall(function()
+		secondServerLoader:require("src/init.luau")
+	end)
+	assert(not okS and string.find(tostring(errS), "already active", 1, true) ~= nil,
+		`expected clear error for second server runtime, got: {tostring(errS)}`)
+
+	local secondClientLoader = net.createClientLoader()
+	local okC, errC = pcall(function()
+		secondClientLoader:require("src/init.luau")
+	end)
+	assert(not okC and string.find(tostring(errC), "already active", 1, true) ~= nil,
+		`expected clear error for second client runtime, got: {tostring(errC)}`)
+end
+
 print("events.spec: all event runtime tests passed")

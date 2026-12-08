@@ -64,6 +64,15 @@ local function makeSignal()
 			end
 		end
 	end
+	function sig:count(): number
+		local active = 0
+		for i = 1, #listeners do
+			if listeners[i].connected then
+				active += 1
+			end
+		end
+		return active
+	end
 	return sig
 end
 
@@ -165,9 +174,10 @@ local function makeNode(name: string, className: string)
 	return setmetatable(node, mt)
 end
 
-function FakeNetwork.new(options: { deferPackets: boolean? }?)
+function FakeNetwork.new(options: { deferPackets: boolean?, warn: ((...any) -> ())? }?)
 	local opts = options or {}
 	local deferPackets = opts.deferPackets == true
+	local warnHook = opts.warn
 
 	local now = 0
 	local deferredQueue: { { target: any, args: { [number]: any, n: number } } } = {}
@@ -232,6 +242,8 @@ function FakeNetwork.new(options: { deferPackets: boolean? }?)
 	function fakeTask.cancel(handle: any)
 		if type(handle) == "table" and handle.cancelled ~= nil then
 			handle.cancelled = true
+			handle.target = nil
+			handle.args = nil
 		end
 	end
 
@@ -446,6 +458,14 @@ function FakeNetwork.new(options: { deferPackets: boolean? }?)
 		return folder:FindFirstChild("Reliable"), folder:FindFirstChild("Unreliable")
 	end
 
+	function env.serverHeartbeatCount(): number
+		return serverHeartbeat:count()
+	end
+
+	function env.clientHeartbeatCount(): number
+		return clientHeartbeat:count()
+	end
+
 	env.task = fakeTask
 	env.os = fakeOs
 	env.Instance = fakeInstance
@@ -461,6 +481,7 @@ function FakeNetwork.new(options: { deferPackets: boolean? }?)
 			task = fakeTask,
 			os = fakeOs,
 			Instance = fakeInstance,
+			warn = warnHook,
 		})
 	end
 
@@ -470,13 +491,14 @@ function FakeNetwork.new(options: { deferPackets: boolean? }?)
 			task = fakeTask,
 			os = fakeOs,
 			Instance = fakeInstance,
+			warn = warnHook,
 		})
 	end
 
 	return env
 end
 
-function FakeNetwork.createPair(options: { deferPackets: boolean? }?)
+function FakeNetwork.createPair(options: { deferPackets: boolean?, warn: ((...any) -> ())? }?)
 	local net = FakeNetwork.new(options)
 	local p1 = net.addPlayer("Player1", true)
 	local serverLoader = net.createServerLoader()

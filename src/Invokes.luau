@@ -45,6 +45,9 @@ local function sendFailureSentinel(runtime: any, player: any, reqId: number)
 	end
 	local q = getTargetReliableQueue(runtime, player)
 	q:writeFixed(0, bor(reqId, REPLY_BIT), 0, false, noopEncode)
+	if runtime._hbConn == nil then
+		runtime._ensureHeartbeat(runtime)
+	end
 end
 
 local function allocReqId(pendingMap: { [number]: any }, cursor: number): (number, number)
@@ -140,6 +143,8 @@ local function finishReply(
 	end
 	if not encOk then
 		sendFailureSentinel(runtime, player, reqId)
+	elseif runtime._hbConn == nil then
+		runtime._ensureHeartbeat(runtime)
 	end
 end
 
@@ -170,6 +175,16 @@ local function completePendingReply(
 		cancelEntryTimer(entry)
 		taskSpawn(entry.thread, ...)
 	end
+end
+
+local function replyTail(runtime: any, ev: any, player: any, reqId: number, o: number, ...: any): number
+	completePendingReply(runtime, ev, player, reqId, ...)
+	return o
+end
+
+local function reqTail(runtime: any, ev: any, player: any, reqId: number, handler: (...any) -> ...any, o: number, ...: any): number
+	taskSpawn(runRequestHandler, runtime, ev, player, reqId, handler, ...)
+	return o
 end
 
 function Invokes.dispatchCall(
@@ -209,11 +224,7 @@ function Invokes.dispatchCall(
 			offset, r1, r2, r3 = dec(buf, offset, limit, instances)
 			completePendingReply(runtime, ev, player, reqId, r1, r2, r3)
 		else
-			local function replyTail(o: number, ...: any)
-				offset = o
-				completePendingReply(runtime, ev, player, reqId, ...)
-			end
-			replyTail(dec(buf, offset, limit, instances))
+			return replyTail(runtime, ev, player, reqId, dec(buf, offset, limit, instances))
 		end
 		return offset
 	end
@@ -258,17 +269,18 @@ function Invokes.dispatchCall(
 		end
 	else
 		if canRun then
-			local function reqTail(o: number, ...: any)
-				offset = o
-				taskSpawn(runRequestHandler, runtime, ev, player, reqId, handler, ...)
-			end
-			reqTail(dec(buf, offset, limit, instances))
-		else
-			offset = dec(buf, offset, limit, instances)
-			sendFailureSentinel(runtime, player, reqId)
+			return reqTail(runtime, ev, player, reqId, handler, dec(buf, offset, limit, instances))
 		end
+		offset = dec(buf, offset, limit, instances)
+		sendFailureSentinel(runtime, player, reqId)
 	end
 	return offset
+end
+
+function Invokes.makeDispatch(runtime: any, ev: any)
+	return function(player: any, buf: buffer, offset: number, limit: number, instances: { any }?, allowed: boolean): number
+		return Invokes.dispatchCall(runtime, ev, player, buf, offset, limit, instances, allowed)
+	end
 end
 
 local function performInvoke(runtime: any, ev: any, player: any, ...: any)
@@ -306,6 +318,9 @@ local function performInvoke(runtime: any, ev: any, player: any, ...: any)
 		q:writeFixed(ev._id, reqId, argsCodec.fixedSize, argsCodec.hasInstance, argsCodec.encode, ...)
 	else
 		q:writeVar(ev._id, reqId, argsCodec.encode, ...)
+	end
+	if runtime._hbConn == nil then
+		runtime._ensureHeartbeat(runtime)
 	end
 
 	local entry = {

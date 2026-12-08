@@ -22,6 +22,8 @@ local taskDefer = if type(task) == "table" and type(task.defer) == "function" th
 local taskDelay = if type(task) == "table" and type(task.delay) == "function" then task.delay else nil
 local taskCancel = if type(task) == "table" and type(task.cancel) == "function" then task.cancel else nil
 
+local ensureHeartbeat: (runtime: any) -> ()
+
 local function escapeAttrName(name: string): string
 	return (string.gsub(name, "[^%w]", function(ch: string): string
 		return string.format("_%02X", string.byte(ch))
@@ -133,6 +135,9 @@ local function makeServerFires(runtime: any, ev: any)
 		else
 			q:writeVar(eventId, nil, encode, ...)
 		end
+		if runtime._hbConn == nil then
+			ensureHeartbeat(runtime)
+		end
 	end
 
 	local function fireTargets(targets: { any }, skipPlayer: any, ...: any)
@@ -141,6 +146,7 @@ local function makeServerFires(runtime: any, ev: any)
 			return
 		end
 		if hasInstance then
+			local wrote = false
 			for i = 1, count do
 				local p = targets[i]
 				if p ~= skipPlayer and p ~= nil and not isPlayerRemoved(runtime, p) then
@@ -150,7 +156,11 @@ local function makeServerFires(runtime: any, ev: any)
 					else
 						q:writeVar(eventId, nil, encode, ...)
 					end
+					wrote = true
 				end
+			end
+			if wrote and runtime._hbConn == nil then
+				ensureHeartbeat(runtime)
 			end
 			return
 		end
@@ -175,6 +185,9 @@ local function makeServerFires(runtime: any, ev: any)
 			else
 				q:writeVar(eventId, nil, encode, ...)
 			end
+			if runtime._hbConn == nil then
+				ensureHeartbeat(runtime)
+			end
 			return
 		end
 
@@ -185,6 +198,9 @@ local function makeServerFires(runtime: any, ev: any)
 				local q = getTargetQueue(runtime, p, isUnreliable)
 				q:appendRaw(bBuf, 0, bLen)
 			end
+		end
+		if runtime._hbConn == nil then
+			ensureHeartbeat(runtime)
 		end
 	end
 
@@ -271,11 +287,13 @@ local function makeClientFire(runtime: any, ev: any)
 			ev.FireServer = function(_self: any)
 				q.maxPacketSize = if isUnreliable then Config.MaxUnreliablePacketSize else Config.MaxPacketSize
 				q:writeFixed(eventId, nil, fixedSize, hasInstance, encode)
+				if runtime._hbConn == nil then ensureHeartbeat(runtime) end
 			end
 		else
 			ev.FireServer = function(_self: any)
 				q.maxPacketSize = if isUnreliable then Config.MaxUnreliablePacketSize else Config.MaxPacketSize
 				q:writeVar(eventId, nil, encode)
+				if runtime._hbConn == nil then ensureHeartbeat(runtime) end
 			end
 		end
 	elseif argCount == 1 then
@@ -283,11 +301,13 @@ local function makeClientFire(runtime: any, ev: any)
 			ev.FireServer = function(_self: any, a1: any)
 				q.maxPacketSize = if isUnreliable then Config.MaxUnreliablePacketSize else Config.MaxPacketSize
 				q:writeFixed(eventId, nil, fixedSize, hasInstance, encode, a1)
+				if runtime._hbConn == nil then ensureHeartbeat(runtime) end
 			end
 		else
 			ev.FireServer = function(_self: any, a1: any)
 				q.maxPacketSize = if isUnreliable then Config.MaxUnreliablePacketSize else Config.MaxPacketSize
 				q:writeVar(eventId, nil, encode, a1)
+				if runtime._hbConn == nil then ensureHeartbeat(runtime) end
 			end
 		end
 	elseif argCount == 2 then
@@ -295,11 +315,13 @@ local function makeClientFire(runtime: any, ev: any)
 			ev.FireServer = function(_self: any, a1: any, a2: any)
 				q.maxPacketSize = if isUnreliable then Config.MaxUnreliablePacketSize else Config.MaxPacketSize
 				q:writeFixed(eventId, nil, fixedSize, hasInstance, encode, a1, a2)
+				if runtime._hbConn == nil then ensureHeartbeat(runtime) end
 			end
 		else
 			ev.FireServer = function(_self: any, a1: any, a2: any)
 				q.maxPacketSize = if isUnreliable then Config.MaxUnreliablePacketSize else Config.MaxPacketSize
 				q:writeVar(eventId, nil, encode, a1, a2)
+				if runtime._hbConn == nil then ensureHeartbeat(runtime) end
 			end
 		end
 	elseif argCount == 3 then
@@ -307,11 +329,13 @@ local function makeClientFire(runtime: any, ev: any)
 			ev.FireServer = function(_self: any, a1: any, a2: any, a3: any)
 				q.maxPacketSize = if isUnreliable then Config.MaxUnreliablePacketSize else Config.MaxPacketSize
 				q:writeFixed(eventId, nil, fixedSize, hasInstance, encode, a1, a2, a3)
+				if runtime._hbConn == nil then ensureHeartbeat(runtime) end
 			end
 		else
 			ev.FireServer = function(_self: any, a1: any, a2: any, a3: any)
 				q.maxPacketSize = if isUnreliable then Config.MaxUnreliablePacketSize else Config.MaxPacketSize
 				q:writeVar(eventId, nil, encode, a1, a2, a3)
+				if runtime._hbConn == nil then ensureHeartbeat(runtime) end
 			end
 		end
 	else
@@ -319,11 +343,13 @@ local function makeClientFire(runtime: any, ev: any)
 			ev.FireServer = function(_self: any, ...: any)
 				q.maxPacketSize = if isUnreliable then Config.MaxUnreliablePacketSize else Config.MaxPacketSize
 				q:writeFixed(eventId, nil, fixedSize, hasInstance, encode, ...)
+				if runtime._hbConn == nil then ensureHeartbeat(runtime) end
 			end
 		else
 			ev.FireServer = function(_self: any, ...: any)
 				q.maxPacketSize = if isUnreliable then Config.MaxUnreliablePacketSize else Config.MaxPacketSize
 				q:writeVar(eventId, nil, encode, ...)
+				if runtime._hbConn == nil then ensureHeartbeat(runtime) end
 			end
 		end
 	end
@@ -351,6 +377,185 @@ local function holdEarlyPacket(
 	scheduleEarlyExpiry(runtime)
 end
 
+local function makeEventDispatch(runtime: any, ev: any)
+	local codec = ev._argsCodec
+	local argCount = codec.argCount
+	local dec = codec.decode
+	local isServer = runtime.isServer
+	local sig = if isServer then ev.OnServerEvent else ev.OnClientEvent
+
+	if isServer then
+		if argCount == 0 then
+			ev._dispatch = function(player: any, buf: buffer, offset: number, limit: number, instances: { any }?, allowed: boolean): number
+				offset = dec(buf, offset, limit, instances)
+				if allowed then
+					sig:Fire(player)
+				end
+				return offset
+			end
+		elseif argCount == 1 then
+			ev._dispatch = function(player: any, buf: buffer, offset: number, limit: number, instances: { any }?, allowed: boolean): number
+				local a1
+				offset, a1 = dec(buf, offset, limit, instances)
+				if allowed then
+					sig:Fire(player, a1)
+				end
+				return offset
+			end
+		elseif argCount == 2 then
+			ev._dispatch = function(player: any, buf: buffer, offset: number, limit: number, instances: { any }?, allowed: boolean): number
+				local a1, a2
+				offset, a1, a2 = dec(buf, offset, limit, instances)
+				if allowed then
+					sig:Fire(player, a1, a2)
+				end
+				return offset
+			end
+		elseif argCount == 3 then
+			ev._dispatch = function(player: any, buf: buffer, offset: number, limit: number, instances: { any }?, allowed: boolean): number
+				local a1, a2, a3
+				offset, a1, a2, a3 = dec(buf, offset, limit, instances)
+				if allowed then
+					sig:Fire(player, a1, a2, a3)
+				end
+				return offset
+			end
+		elseif argCount == 4 then
+			ev._dispatch = function(player: any, buf: buffer, offset: number, limit: number, instances: { any }?, allowed: boolean): number
+				local a1, a2, a3, a4
+				offset, a1, a2, a3, a4 = dec(buf, offset, limit, instances)
+				if allowed then
+					sig:Fire(player, a1, a2, a3, a4)
+				end
+				return offset
+			end
+		elseif argCount == 5 then
+			ev._dispatch = function(player: any, buf: buffer, offset: number, limit: number, instances: { any }?, allowed: boolean): number
+				local a1, a2, a3, a4, a5
+				offset, a1, a2, a3, a4, a5 = dec(buf, offset, limit, instances)
+				if allowed then
+					sig:Fire(player, a1, a2, a3, a4, a5)
+				end
+				return offset
+			end
+		else
+			local function fireTail(player: any, o: number, ...: any): number
+				sig:Fire(player, ...)
+				return o
+			end
+			ev._dispatch = function(player: any, buf: buffer, offset: number, limit: number, instances: { any }?, allowed: boolean): number
+				if allowed then
+					return fireTail(player, dec(buf, offset, limit, instances))
+				end
+				local o = dec(buf, offset, limit, instances)
+				return o
+			end
+		end
+		return
+	end
+
+	if argCount == 0 then
+		ev._dispatch = function(_player: any, buf: buffer, offset: number, limit: number, instances: { any }?): number
+			offset = dec(buf, offset, limit, instances)
+			sig:Fire()
+			return offset
+		end
+	elseif argCount == 1 then
+		ev._dispatch = function(_player: any, buf: buffer, offset: number, limit: number, instances: { any }?): number
+			local a1
+			offset, a1 = dec(buf, offset, limit, instances)
+			sig:Fire(a1)
+			return offset
+		end
+	elseif argCount == 2 then
+		ev._dispatch = function(_player: any, buf: buffer, offset: number, limit: number, instances: { any }?): number
+			local a1, a2
+			offset, a1, a2 = dec(buf, offset, limit, instances)
+			sig:Fire(a1, a2)
+			return offset
+		end
+	elseif argCount == 3 then
+		ev._dispatch = function(_player: any, buf: buffer, offset: number, limit: number, instances: { any }?): number
+			local a1, a2, a3
+			offset, a1, a2, a3 = dec(buf, offset, limit, instances)
+			sig:Fire(a1, a2, a3)
+			return offset
+		end
+	elseif argCount == 4 then
+		ev._dispatch = function(_player: any, buf: buffer, offset: number, limit: number, instances: { any }?): number
+			local a1, a2, a3, a4
+			offset, a1, a2, a3, a4 = dec(buf, offset, limit, instances)
+			sig:Fire(a1, a2, a3, a4)
+			return offset
+		end
+	elseif argCount == 5 then
+		ev._dispatch = function(_player: any, buf: buffer, offset: number, limit: number, instances: { any }?): number
+			local a1, a2, a3, a4, a5
+			offset, a1, a2, a3, a4, a5 = dec(buf, offset, limit, instances)
+			sig:Fire(a1, a2, a3, a4, a5)
+			return offset
+		end
+	else
+		local function fireTail(o: number, ...: any): number
+			sig:Fire(...)
+			return o
+		end
+		ev._dispatch = function(_player: any, buf: buffer, offset: number, limit: number, instances: { any }?): number
+			return fireTail(dec(buf, offset, limit, instances))
+		end
+	end
+end
+
+local function dispatchLoop(
+	runtime: any,
+	isUnreliable: boolean,
+	player: any,
+	buf: buffer,
+	startOffset: number,
+	callCount: number,
+	limit: number,
+	instances: { any }?
+): (number?, number?)
+	local eventsById = runtime._eventsById
+	local isServer = runtime.isServer
+	local offset = startOffset
+
+	for idx = 1, callCount do
+		local callStart = offset
+		if offset + 1 > limit then
+			error("Celer: packet call header underrun")
+		end
+		local eventId = readu8(buf, offset)
+		offset += 1
+
+		if eventId == 0 then
+			if isUnreliable then
+				error("Celer: failure sentinel on unreliable channel")
+			end
+			offset = Invokes.handleFailureSentinel(runtime, player, buf, offset, limit)
+			continue
+		end
+
+		local ev = eventsById[eventId]
+		if ev == nil then
+			if isServer then
+				-- Server drops unknown event ids immediately.
+				return nil, nil
+			end
+			return callStart, callCount - idx + 1
+		end
+
+		if ev._isUnreliable ~= isUnreliable then
+			error("Celer: channel mismatch for event id")
+		end
+
+		local allowed = if isServer then checkRateLimit(ev, player) else true
+		offset = ev._dispatch(player, buf, offset, limit, instances, allowed)
+	end
+
+	return nil, nil
+end
+
 local function dispatchCalls(
 	runtime: any,
 	isUnreliable: boolean,
@@ -362,132 +567,18 @@ local function dispatchCalls(
 	instances: { any }?,
 	isEarlyDrain: boolean
 ): (number?, number?)
-	local eventsById = runtime._eventsById
-	local isServer = runtime.isServer
-	local inDecode = true
-	local offset = startOffset
-	local heldOffset: number? = nil
-	local heldRemaining: number? = nil
-
-	local function runLoop()
-		for idx = 1, callCount do
-			local callStart = offset
-			if offset + 1 > limit then
-				error("Celer: packet call header underrun")
-			end
-			local eventId = readu8(buf, offset)
-			offset += 1
-
-			if eventId == 0 then
-				if isUnreliable then
-					error("Celer: failure sentinel on unreliable channel")
-				end
-				offset = Invokes.handleFailureSentinel(runtime, player, buf, offset, limit)
-				continue
-			end
-
-			local ev = eventsById[eventId]
-			if ev == nil then
-				if isServer then
-					-- Server drops unknown event ids immediately.
-					return
-				end
-				heldOffset = callStart
-				heldRemaining = callCount - idx + 1
-				return
-			end
-
-			if ev._isUnreliable ~= isUnreliable then
-				error("Celer: channel mismatch for event id")
-			end
-
-			local allowed = if isServer then checkRateLimit(ev, player) else true
-			if ev._isFunction then
-				offset = Invokes.dispatchCall(runtime, ev, player, buf, offset, limit, instances, allowed)
-				continue
-			end
-
-			local codec = ev._argsCodec
-			local argCount = codec.argCount
-			local dec = codec.decode
-
-			if argCount == 0 then
-				offset = dec(buf, offset, limit, instances)
-				if allowed then
-					local sig = if isServer then ev.OnServerEvent else ev.OnClientEvent
-					inDecode = false
-					if isServer then
-						sig:Fire(player)
-					else
-						sig:Fire()
-					end
-					inDecode = true
-				end
-			elseif argCount == 1 then
-				local a1
-				offset, a1 = dec(buf, offset, limit, instances)
-				if allowed then
-					local sig = if isServer then ev.OnServerEvent else ev.OnClientEvent
-					inDecode = false
-					if isServer then
-						sig:Fire(player, a1)
-					else
-						sig:Fire(a1)
-					end
-					inDecode = true
-				end
-			elseif argCount == 2 then
-				local a1, a2
-				offset, a1, a2 = dec(buf, offset, limit, instances)
-				if allowed then
-					local sig = if isServer then ev.OnServerEvent else ev.OnClientEvent
-					inDecode = false
-					if isServer then
-						sig:Fire(player, a1, a2)
-					else
-						sig:Fire(a1, a2)
-					end
-					inDecode = true
-				end
-			elseif argCount == 3 then
-				local a1, a2, a3
-				offset, a1, a2, a3 = dec(buf, offset, limit, instances)
-				if allowed then
-					local sig = if isServer then ev.OnServerEvent else ev.OnClientEvent
-					inDecode = false
-					if isServer then
-						sig:Fire(player, a1, a2, a3)
-					else
-						sig:Fire(a1, a2, a3)
-					end
-					inDecode = true
-				end
-			else
-				if allowed then
-					local sig = if isServer then ev.OnServerEvent else ev.OnClientEvent
-					local function fireTail(o: number, ...: any)
-						inDecode = false
-						offset = o
-						if isServer then
-							sig:Fire(player, ...)
-						else
-							sig:Fire(...)
-						end
-						inDecode = true
-					end
-					fireTail(dec(buf, offset, limit, instances))
-				else
-					offset = dec(buf, offset, limit, instances)
-				end
-			end
-		end
-	end
-
-	local ok, err = pcall(runLoop)
+	local ok, heldOffset, heldRemaining = pcall(
+		dispatchLoop,
+		runtime,
+		isUnreliable,
+		player,
+		buf,
+		startOffset,
+		callCount,
+		limit,
+		instances
+	)
 	if not ok then
-		if not inDecode then
-			error(err, 0)
-		end
 		-- Wire/decode error: drop remainder of packet silently.
 		return nil, nil
 	end
@@ -626,6 +717,10 @@ local function receivePacket(runtime: any, isUnreliable: boolean, player: any, b
 			return
 		end
 		runtime._frameCallCounts[player] = used + callCount
+		runtime._hadInbound = true
+		if runtime._hbConn == nil then
+			ensureHeartbeat(runtime)
+		end
 		dispatchCalls(runtime, isUnreliable, player, buf, 2, callCount, len, instList, false)
 		return
 	end
@@ -649,11 +744,15 @@ function Protocol.createRuntime(gameObj: any)
 	local unreliable
 	if isServer then
 		folder = ReplicatedStorage:FindFirstChild("CelerRemotes")
+		if folder ~= nil and folder:GetAttribute("CelerServerActive") == true then
+			error("Celer: a server runtime is already active in this DataModel; require a single shared Celer module instead of multiple copies")
+		end
 		if folder == nil then
 			folder = Instance.new("Folder")
 			folder.Name = "CelerRemotes"
 			folder.Parent = ReplicatedStorage
 		end
+		folder:SetAttribute("CelerServerActive", true)
 		reliable = folder:FindFirstChild("Reliable")
 		if reliable == nil then
 			reliable = Instance.new("RemoteEvent")
@@ -668,12 +767,17 @@ function Protocol.createRuntime(gameObj: any)
 		end
 	else
 		folder = ReplicatedStorage:WaitForChild("CelerRemotes")
+		if folder:GetAttribute("CelerClientActive") == true then
+			error("Celer: a client runtime is already active in this DataModel; require a single shared Celer module instead of multiple copies")
+		end
+		folder:SetAttribute("CelerClientActive", true)
 		reliable = folder:WaitForChild("Reliable")
 		unreliable = folder:WaitForChild("Unreliable")
 	end
 
 	local runtime: any = {
 		isServer = isServer,
+		_RunService = RunService,
 		_Players = Players,
 		_reliable = reliable,
 		_unreliable = unreliable,
@@ -691,6 +795,9 @@ function Protocol.createRuntime(gameObj: any)
 		_earlyUnreliable = {},
 		_drainScheduled = false,
 		_expiryThread = nil,
+		_hbConn = nil,
+		_hadInbound = false,
+		_ensureHeartbeat = ensureHeartbeat,
 		_clientReliable = if not isServer
 			then Queue.new(Config.MaxPacketSize, Config.InitialQueueCapacity, Config.LargeBufferThreshold)
 			else nil,
@@ -736,13 +843,6 @@ function Protocol.createRuntime(gameObj: any)
 		end)
 	end
 
-	RunService.Heartbeat:Connect(function()
-		if isServer then
-			table.clear(runtime._frameCallCounts)
-		end
-		Protocol.flush(runtime)
-	end)
-
 	return runtime
 end
 
@@ -750,24 +850,62 @@ function Protocol.onPlayerRemoving(runtime: any, player: any)
 	runtime._removedPlayers[player] = true
 	runtime._playerQueues[player] = nil
 	runtime._frameCallCounts[player] = nil
+	for _, ev in runtime._eventsByName do
+		if ev._rateBuckets ~= nil then
+			ev._rateBuckets[player] = nil
+		end
+	end
 	Invokes.onPlayerRemoving(runtime, player)
 end
 
-function Protocol.flush(runtime: any)
+function Protocol.flush(runtime: any): boolean
 	local sendRel = runtime._sendRel
 	local sendUnrel = runtime._sendUnrel
+	local didFlush = false
 	if runtime.isServer then
 		for player, pq in runtime._playerQueues do
 			if not isPlayerRemoved(runtime, player) then
-				pq.reliable:flush(sendRel, player)
-				pq.unreliable:flush(sendUnrel, player)
+				if pq.reliable:flush(sendRel, player) then
+					didFlush = true
+				end
+				if pq.unreliable:flush(sendUnrel, player) then
+					didFlush = true
+				end
 			end
 		end
-		return
+		return didFlush
 	end
 
-	runtime._clientReliable:flush(sendRel, nil)
-	runtime._clientUnreliable:flush(sendUnrel, nil)
+	if runtime._clientReliable:flush(sendRel, nil) then
+		didFlush = true
+	end
+	if runtime._clientUnreliable:flush(sendUnrel, nil) then
+		didFlush = true
+	end
+	return didFlush
+end
+
+ensureHeartbeat = function(runtime: any)
+	if runtime._hbConn ~= nil then
+		return
+	end
+	local isServer = runtime.isServer
+	runtime._hbConn = runtime._RunService.Heartbeat:Connect(function()
+		local hadInbound = false
+		if isServer then
+			hadInbound = runtime._hadInbound
+			runtime._hadInbound = false
+			table.clear(runtime._frameCallCounts)
+		end
+		local didFlush = Protocol.flush(runtime)
+		if not didFlush and not hadInbound then
+			local conn = runtime._hbConn
+			if conn ~= nil then
+				runtime._hbConn = nil
+				conn:Disconnect()
+			end
+		end
+	end)
 end
 
 function Protocol.register(runtime: any, name: string, ...: any)
@@ -866,6 +1004,7 @@ function Protocol.register(runtime: any, name: string, ...: any)
 			end
 		end
 		Invokes.attachMethods(runtime, self)
+		self._dispatch = Invokes.makeDispatch(runtime, self)
 		return self
 	end
 
@@ -885,6 +1024,7 @@ function Protocol.register(runtime: any, name: string, ...: any)
 		runtime._nextEventId = id + 1
 		ev._id = id
 		ev.OnServerEvent = Signal.new()
+		makeEventDispatch(runtime, ev)
 		runtime._eventsByName[name] = ev
 		runtime._eventsById[id] = ev
 		makeServerFires(runtime, ev)
@@ -895,6 +1035,7 @@ function Protocol.register(runtime: any, name: string, ...: any)
 	end
 
 	ev.OnClientEvent = Signal.new()
+	makeEventDispatch(runtime, ev)
 	runtime._eventsByName[name] = ev
 
 	local rel = runtime._reliable

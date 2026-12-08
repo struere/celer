@@ -92,4 +92,84 @@ do
 	assert(finished == 4, "all async listeners completed")
 end
 
+-- 6. Error isolation in Connect, Once, and ConnectAsync + traceback warn + yield ordering
+do
+	local warnings: { string } = {}
+	local WarnCeler = Loader.new({
+		task = task,
+		warn = function(...: any)
+			local parts = {}
+			for i = 1, select("#", ...) do
+				parts[i] = tostring(select(i, ...))
+			end
+			warnings[#warnings + 1] = table.concat(parts, " ")
+		end,
+	}):require("src/init.luau")
+	local WarnSignal = WarnCeler._Signal
+
+	local sig = WarnSignal.new()
+	local ranAfterConnect = false
+	local ranAfterOnce = false
+	local asyncThreads: { thread } = {}
+	local asyncSecondRan = false
+
+	sig:Connect(function()
+		error("connect boom")
+	end)
+	sig:Connect(function(v: number)
+		ranAfterConnect = (v == 42)
+	end)
+	sig:Once(function()
+		error("once boom")
+	end)
+	sig:Connect(function()
+		ranAfterOnce = true
+	end)
+	sig:Fire(42)
+
+	assert(ranAfterConnect and ranAfterOnce, "second Connect listeners run after Connect/Once errors")
+	assert(#warnings == 2, `expected 2 warnings, got {#warnings}`)
+	assert(string.find(warnings[1], "connect boom", 1, true) ~= nil, "Connect error in warn")
+	assert(string.find(warnings[2], "once boom", 1, true) ~= nil, "Once error in warn")
+
+	-- ConnectAsync isolates errors without leaking its pooled coroutine
+	local asyncSig = WarnSignal.new()
+	asyncSig:ConnectAsync(function(shouldErr: boolean)
+		asyncThreads[#asyncThreads + 1] = coroutine.running()
+		if shouldErr then
+			error("async boom")
+		end
+	end)
+	asyncSig:ConnectAsync(function()
+		asyncSecondRan = true
+	end)
+	asyncSig:Fire(true)
+	asyncSig:Fire(false)
+	assert(asyncSecondRan, "second async listener runs when first errors")
+	assert(#warnings == 3 and string.find(warnings[3], "async boom", 1, true) ~= nil, "ConnectAsync error warns")
+	-- Pooling check: if pooled thread recovered, 3rd fire reuses an existing thread
+	local tBefore = #asyncThreads
+	asyncSig:Fire(false)
+	assert(#asyncThreads == tBefore + 1 and asyncThreads[#asyncThreads] == asyncThreads[1],
+		"ConnectAsync keeps pooled thread healthy after listener error")
+
+	-- Blocking Connect preserves listener execution order across yields
+	local ordSig = WarnSignal.new()
+	local ordLog = {}
+	ordSig:Connect(function(tag: string)
+		ordLog[#ordLog + 1] = "1a:" .. tag
+		task.wait(0.02)
+		ordLog[#ordLog + 1] = "1b:" .. tag
+	end)
+	ordSig:Connect(function(tag: string)
+		ordLog[#ordLog + 1] = "2:" .. tag
+	end)
+	task.spawn(function()
+		ordSig:Fire("x")
+	end)
+	assert(#ordLog == 1 and ordLog[1] == "1a:x", "yielding Connect suspends remaining listeners until resume")
+	task.wait(0.04)
+	assert(#ordLog == 3 and ordLog[2] == "1b:x" and ordLog[3] == "2:x", "Connect resumes remaining listeners in order")
+end
+
 print("signal.spec: all signal tests passed")
