@@ -192,7 +192,7 @@ do
 	end
 end
 
--- String arrays around the 40-string pack chunk and 512-string slice
+-- String arrays around the 36-string pack chunk and 512-string slice
 -- boundaries, same bytes on both paths, and a long string part way through.
 do
 	local packed = compile(sides[1], function(D)
@@ -201,7 +201,7 @@ do
 	local looped = compile(sides[2], function(D)
 		return { D.String }
 	end)
-	for _, count in { 0, 1, 31, 32, 33, 39, 40, 41, 63, 64, 65, 79, 80, 81, 300, 511, 512, 513, 600, 1100 } do
+	for _, count in { 0, 1, 31, 32, 33, 35, 36, 37, 39, 40, 41, 63, 64, 65, 71, 72, 73, 79, 80, 81, 300, 511, 512, 513, 600, 1100 } do
 		local list = table.create(count)
 		for i = 1, count do
 			list[i] = string.rep("x", i % 19)

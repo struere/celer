@@ -93,9 +93,9 @@ local function getFmtS1(n: number): string
 end
 
 -- string.pack builds results over 512 bytes by doubling a heap buffer, leaving
--- each smaller one as garbage (about 10 KB per 300-word array). Packing 40
--- short strings a time stays under 512 bytes; 48+ spill.
-local PACK_CHUNK = 40
+-- each smaller one as garbage (about 10 KB per 300-word array). Packing 36
+-- strings a time stays under 512 bytes even for 13-byte strings (36 * 14 = 504).
+local PACK_CHUNK = 36
 
 local function getFmtS1B(n: number): string
 	local fmt = FMT_S1B[n]
@@ -583,7 +583,13 @@ local function writePackedStrings(buf: buffer, o: number, val: { any }, i: numbe
 	return o
 end
 
-local function compileStringArray(maxArrayLen: number, maxStrLen: number, strCodec: any, useString: boolean)
+local function compileStringArray(
+	maxArrayLen: number,
+	maxStrLen: number,
+	strCodec: any,
+	useStringEncode: boolean,
+	useStringDecode: boolean
+)
 	local strEnc = strCodec.encode
 	local strDec = strCodec.decode
 	local prevCount = 0
@@ -602,7 +608,7 @@ local function compileStringArray(maxArrayLen: number, maxStrLen: number, strCod
 		if n == 0 then
 			return o
 		end
-		if useString and maxStrLen >= 255 and n <= STR_SLICE then
+		if useStringEncode and maxStrLen >= 255 and n <= STR_SLICE then
 			-- No type pass, on purpose: string.pack sends a number as its digits,
 			-- which is the value meant, and checking costs ~6 us per 300 strings.
 			-- Anything it cannot convert fails and is reported by the paths below.
@@ -618,7 +624,7 @@ local function compileStringArray(maxArrayLen: number, maxStrLen: number, strCod
 			end
 		end
 		local shortCap = if maxStrLen < 255 then maxStrLen else 255
-		if not useString then
+		if not useStringEncode then
 			-- Single-pass mode=0 slice writer; falls back to mode=1 if any string > shortCap.
 			local modeOff = o
 			writeu8(buf, modeOff, 0)
@@ -723,7 +729,7 @@ local function compileStringArray(maxArrayLen: number, maxStrLen: number, strCod
 			if o + count > limit then
 				error("Celer: buffer underrun")
 			end
-			if useString and count <= STR_SLICE then
+			if useStringDecode and count <= STR_SLICE then
 				if o + 4 > limit then
 					error("Celer: buffer underrun")
 				end
@@ -772,7 +778,7 @@ local function compileStringArray(maxArrayLen: number, maxStrLen: number, strCod
 				if sliceByteLen > limit - o or sliceByteLen < sliceLen or sliceByteLen > sliceLen * 256 then
 					error("Celer: invalid string slice length")
 				end
-				if useString then
+				if useStringDecode then
 					local raw = readstring(buf, o, sliceByteLen)
 					o += sliceByteLen
 					local tmp = { stringUnpack(getFmtS1(sliceLen), raw) }
@@ -1303,8 +1309,14 @@ function Collections.compileArray(
 		return wrapMinArrayLen(compileBoolArray(maxArrayLen, hints.useRowsForBoolDecode == true, hints.useTreeForBoolEncode == true), minArrayLen)
 	elseif primKind == "str" then
 		local strMax = elemCodec.maxStrLen or config.MaxStringLength
+		local useStrArrEnc = if hints.useStringForStringArrayEncode ~= nil
+			then hints.useStringForStringArrayEncode == true
+			else hints.useStringForStringArray == true
+		local useStrArrDec = if hints.useStringForStringArrayDecode ~= nil
+			then hints.useStringForStringArrayDecode == true
+			else hints.useStringForStringArray == true
 		return wrapMinArrayLen(
-			compileStringArray(maxArrayLen, strMax, elemCodec, hints.useStringForStringArray == true),
+			compileStringArray(maxArrayLen, strMax, elemCodec, useStrArrEnc, useStrArrDec),
 			minArrayLen
 		)
 	elseif primKind == "v3" then

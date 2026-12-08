@@ -35,7 +35,7 @@ local function timePair(_iters: number, fnA: () -> (), fnB: () -> ()): (number, 
 	fnB()
 	local bestA = math.huge
 	local bestB = math.huge
-	for _ = 1, 3 do
+	for _ = 1, 7 do
 		local t0 = clock()
 		for _ = 1, 10 do
 			fnA()
@@ -72,6 +72,8 @@ local function runLoadProbe()
 		useStringForU8Decode = true,
 		useStringForU8Array = true,
 		useStringForStringArray = true,
+		useStringForStringArrayEncode = true,
+		useStringForStringArrayDecode = true,
 		useLutForU8StructEncode = true,
 		useStrByteForU8StructDecode = true,
 		useStringForDictEncode = true,
@@ -85,6 +87,8 @@ local function runLoadProbe()
 		useStringForU8Decode = false,
 		useStringForU8Array = false,
 		useStringForStringArray = false,
+		useStringForStringArrayEncode = false,
+		useStringForStringArrayDecode = false,
 		useLutForU8StructEncode = false,
 		useStrByteForU8StructDecode = false,
 		useStringForDictEncode = false,
@@ -158,7 +162,7 @@ local function runLoadProbe()
 		u8ArrLoop.decode(probeBuf, 0, u8Limit)
 	end)
 
-	-- 2. string array probe
+	-- 2. string array probe (encode and decode separately so encode GC never disables unpack decode)
 	local strArrStr = Collections.compileArray(strPrim, cfg, strHints, Structs)
 	local strArrLoop = Collections.compileArray(strPrim, cfg, loopHints, Structs)
 	local strSample = table.create(200)
@@ -166,11 +170,14 @@ local function runLoadProbe()
 		strSample[i] = `item_{i}_data`
 	end
 	local strLimit = strArrStr.encode(probeBuf, 0, strSample, {})
-	local dtStrPack, dtStrLoop = timePair(20, function()
+	local dtStrEncPack, dtStrEncLoop = timePair(20, function()
 		strArrStr.encode(probeBuf, 0, strSample, {})
-		strArrStr.decode(probeBuf, 0, strLimit)
 	end, function()
 		strArrLoop.encode(probeBuf, 0, strSample, {})
+	end)
+	local dtStrDecPack, dtStrDecLoop = timePair(20, function()
+		strArrStr.decode(probeBuf, 0, strLimit)
+	end, function()
 		strArrLoop.decode(probeBuf, 0, strLimit)
 	end)
 
@@ -256,6 +263,7 @@ local function runLoadProbe()
 		boolSamples[s] = sample
 	end
 	local boolLimit = boolRows.encode(probeBuf, 0, boolSamples[1], {})
+	boolRows.decode(probeBuf, 0, boolLimit)
 	local dtBoolRows, dtBoolBtest = timePair(20, function()
 		boolRows.decode(probeBuf, 0, boolLimit)
 	end, function()
@@ -292,15 +300,19 @@ local function runLoadProbe()
 	local useStrU8Dec = dtU8DecStr < dtU8DecLoop * 0.95
 	local useLutEnt = dtEntEncStr < dtEntEncLoop * 0.90
 	local useStrDecEnt = dtEntDecStr < dtEntDecLoop * 0.70
-	local useRowsBool = dtBoolRows < dtBoolBtest * 0.85
+	local useRowsBool = dtBoolRows < dtBoolBtest * 0.90
 	local useTreeBool = dtBoolTree < dtBoolBranch * 0.9
+	local useStrArrEnc = dtStrEncPack < dtStrEncLoop * 0.90
+	local useStrArrDec = dtStrDecPack < dtStrDecLoop * 0.95
 	Collections.releaseProbeTables()
 	return {
 		hasVector3Builtin = hasV3,
 		u8EncodeMode = u8EncMode,
 		useStringForU8Decode = useStrU8Dec,
 		useStringForU8Array = u8EncMode ~= "loop" or useStrU8Dec,
-		useStringForStringArray = dtStrPack < dtStrLoop * 0.75,
+		useStringForStringArray = useStrArrEnc or useStrArrDec,
+		useStringForStringArrayEncode = useStrArrEnc,
+		useStringForStringArrayDecode = useStrArrDec,
 		useStringForU8StructArray = useLutEnt,
 		useLutForU8StructEncode = useLutEnt,
 		useStrByteForU8StructDecode = useStrDecEnt,
@@ -315,7 +327,9 @@ local function runLoadProbe()
 			u8Array = { string = dtU8EncBest + dtU8DecStr, loop = dtU8EncLoop + dtU8DecLoop },
 			u8Encode = { char = dtU8EncChar, lut = dtU8EncLut, loop = dtU8EncLoop },
 			u8Decode = { string = dtU8DecStr, loop = dtU8DecLoop },
-			stringArray = { string = dtStrPack, loop = dtStrLoop },
+			stringArray = { string = dtStrEncPack + dtStrDecPack, loop = dtStrEncLoop + dtStrDecLoop },
+			stringArrayEncode = { string = dtStrEncPack, loop = dtStrEncLoop },
+			stringArrayDecode = { string = dtStrDecPack, loop = dtStrDecLoop },
 			u8StructArray = { string = dtEntEncStr, loop = dtEntEncLoop },
 			u8StructEncode = { lut = dtEntEncStr, native = dtEntEncLoop },
 			u8StructDecode = { strbyte = dtEntDecStr, loop = dtEntDecLoop },
@@ -365,6 +379,8 @@ function Codecs.getHints(config: any)
 		useStringForU8Decode = if useStrOverride ~= nil then useStrOverride else probeResults.useStringForU8Decode,
 		useStringForU8Array = if useStrOverride ~= nil then useStrOverride else probeResults.useStringForU8Array,
 		useStringForStringArray = if useStrOverride ~= nil then useStrOverride else probeResults.useStringForStringArray,
+		useStringForStringArrayEncode = if useStrOverride ~= nil then useStrOverride else probeResults.useStringForStringArrayEncode,
+		useStringForStringArrayDecode = if useStrOverride ~= nil then useStrOverride else probeResults.useStringForStringArrayDecode,
 		useLutForU8StructEncode = if useStrOverride ~= nil then useStrOverride else probeResults.useLutForU8StructEncode,
 		useStrByteForU8StructDecode = if useStrOverride ~= nil then useStrOverride else probeResults.useStrByteForU8StructDecode,
 		useStringForDictEncode = if useStrOverride ~= nil then useStrOverride else probeResults.useStringForDictEncode,
