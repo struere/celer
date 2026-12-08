@@ -7,6 +7,7 @@ local Schema = require(script.Parent.Schema)
 local Compiler = require(script.Parent.Compiler)
 local Signal = require(script.Parent.Signal)
 local Queue = require(script.Parent.Queue)
+local Invokes = require(script.Parent.Invokes)
 
 local Protocol = {}
 
@@ -353,7 +354,7 @@ local function dispatchCalls(
 ): (number?, number?)
 	local eventsById = runtime._eventsById
 	local isServer = runtime.isServer
-	local inDecode = false
+	local inDecode = true
 	local offset = startOffset
 	local heldOffset: number? = nil
 	local heldRemaining: number? = nil
@@ -368,10 +369,10 @@ local function dispatchCalls(
 			offset += 1
 
 			if eventId == 0 then
-				if offset + 2 > limit then
-					error("Celer: sentinel underrun")
+				if isUnreliable then
+					error("Celer: failure sentinel on unreliable channel")
 				end
-				offset += 2
+				offset = Invokes.handleFailureSentinel(runtime, player, buf, offset, limit)
 				continue
 			end
 
@@ -390,61 +391,66 @@ local function dispatchCalls(
 				error("Celer: channel mismatch for event id")
 			end
 
+			local allowed = if isServer then checkRateLimit(ev, player) else true
+			if ev._isFunction then
+				offset = Invokes.dispatchCall(runtime, ev, player, buf, offset, limit, instances, allowed)
+				continue
+			end
+
 			local codec = ev._argsCodec
 			local argCount = codec.argCount
 			local dec = codec.decode
-			local allowed = if isServer then checkRateLimit(ev, player) else true
 
 			if argCount == 0 then
-				inDecode = true
 				offset = dec(buf, offset, limit, instances)
-				inDecode = false
 				if allowed then
 					local sig = if isServer then ev.OnServerEvent else ev.OnClientEvent
+					inDecode = false
 					if isServer then
 						sig:Fire(player)
 					else
 						sig:Fire()
 					end
+					inDecode = true
 				end
 			elseif argCount == 1 then
-				inDecode = true
 				local a1
 				offset, a1 = dec(buf, offset, limit, instances)
-				inDecode = false
 				if allowed then
 					local sig = if isServer then ev.OnServerEvent else ev.OnClientEvent
+					inDecode = false
 					if isServer then
 						sig:Fire(player, a1)
 					else
 						sig:Fire(a1)
 					end
+					inDecode = true
 				end
 			elseif argCount == 2 then
-				inDecode = true
 				local a1, a2
 				offset, a1, a2 = dec(buf, offset, limit, instances)
-				inDecode = false
 				if allowed then
 					local sig = if isServer then ev.OnServerEvent else ev.OnClientEvent
+					inDecode = false
 					if isServer then
 						sig:Fire(player, a1, a2)
 					else
 						sig:Fire(a1, a2)
 					end
+					inDecode = true
 				end
 			elseif argCount == 3 then
-				inDecode = true
 				local a1, a2, a3
 				offset, a1, a2, a3 = dec(buf, offset, limit, instances)
-				inDecode = false
 				if allowed then
 					local sig = if isServer then ev.OnServerEvent else ev.OnClientEvent
+					inDecode = false
 					if isServer then
 						sig:Fire(player, a1, a2, a3)
 					else
 						sig:Fire(a1, a2, a3)
 					end
+					inDecode = true
 				end
 			else
 				if allowed then
@@ -457,13 +463,11 @@ local function dispatchCalls(
 						else
 							sig:Fire(...)
 						end
+						inDecode = true
 					end
-					inDecode = true
 					fireTail(dec(buf, offset, limit, instances))
 				else
-					inDecode = true
 					offset = dec(buf, offset, limit, instances)
-					inDecode = false
 				end
 			end
 		end
@@ -572,6 +576,14 @@ local function scheduleClientDrain(runtime: any)
 				if uAttr == true and not ev._isUnreliable then
 					error(`Celer: event '{ev._name}' is marked Unreliable on the server`)
 				end
+				local rAttr = runtime._reliable:GetAttribute("R_" .. ev._escaped)
+				if rAttr ~= nil and not ev._isFunction then
+					error(`Celer: event '{ev._name}' has Response on the server`)
+				elseif rAttr == nil and ev._isFunction then
+					error(`Celer: event '{ev._name}' is not a function on the server`)
+				elseif rAttr ~= nil and ev._isFunction and rAttr ~= ev._respHash then
+					error(`Celer: response schema mismatch for '{ev._name}' (server {tostring(rAttr)}, client {ev._respHash})`)
+				end
 			end
 		end
 		drainChannelEarly(runtime, false)
@@ -664,6 +676,7 @@ function Protocol.createRuntime(gameObj: any)
 		_broadcastBuf = bufCreate(Config.InitialQueueCapacity),
 		_broadcastCap = Config.InitialQueueCapacity,
 		_broadcastInsts = {},
+		_getPlayerQueues = getPlayerQueues,
 		_earlyReliable = {},
 		_earlyUnreliable = {},
 		_drainScheduled = false,
@@ -679,6 +692,8 @@ function Protocol.createRuntime(gameObj: any)
 			)
 			else nil,
 	}
+
+	Invokes.initRuntime(runtime)
 
 	if isServer then
 		runtime._sendRel = function(target: any, pkt: buffer, insts: { any }?)
@@ -725,6 +740,7 @@ function Protocol.onPlayerRemoving(runtime: any, player: any)
 	runtime._removedPlayers[player] = true
 	runtime._playerQueues[player] = nil
 	runtime._frameCallCounts[player] = nil
+	Invokes.onPlayerRemoving(runtime, player)
 end
 
 function Protocol.flush(runtime: any)
@@ -814,6 +830,40 @@ function Protocol.register(runtime: any, name: string, ...: any)
 		self._rateMax = maxCalls
 		self._rateWindow = win
 		self._rateBuckets = setmetatable({}, { __mode = "k" })
+		return self
+	end
+
+	function ev:Response(...: any)
+		if self._isUnreliable then
+			error(`Celer: function '{self._name}' cannot be Unreliable`)
+		end
+		if self._isFunction then
+			error(`Celer: Response has already been configured on '{self._name}'`)
+		end
+		local respSchemas = { ... }
+		local respCodec = Compiler.compileTuple(respSchemas, Config)
+		local respHash = Schema.hashSchemas(respSchemas, Config.MaxSchemaDepth)
+		self._isFunction = true
+		self._respCodec = respCodec
+		self._respHash = respHash
+		self._responseTimeout = Config.DefaultResponseTimeout
+		if isServer then
+			runtime._reliable:SetAttribute("R_" .. self._escaped, respHash)
+		else
+			local rAttr = runtime._reliable:GetAttribute("R_" .. self._escaped)
+			if rAttr ~= nil and rAttr ~= respHash then
+				error(`Celer: response schema mismatch for '{self._name}' (server {tostring(rAttr)}, client {respHash})`)
+			end
+		end
+		Invokes.attachMethods(runtime, self)
+		return self
+	end
+
+	function ev:SetResponseTimeout(seconds: number)
+		if type(seconds) ~= "number" or seconds <= 0 then
+			error("Celer: SetResponseTimeout seconds must be a positive number")
+		end
+		self._responseTimeout = seconds
 		return self
 	end
 

@@ -1,0 +1,390 @@
+--!native
+--!optimize 2
+-- Remote function invokes (15-bit request ids, 0x8000 reply bit, eventId 0 sentinel,
+-- per-player server pending maps, timeouts, and PlayerRemoving cleanup).
+
+local Config = require(script.Parent.Config)
+
+local Invokes = {}
+
+local readu16 = buffer.readu16
+local band = bit32.band
+local bor = bit32.bor
+local btest = bit32.btest
+
+local MAX_REQ_ID = 32767
+local REPLY_BIT = 0x8000
+
+local taskSpawn = if type(task) == "table" and type(task.spawn) == "function" then task.spawn else coroutine.resume :: any
+local taskDelay = if type(task) == "table" and type(task.delay) == "function" then task.delay else nil
+local taskCancel = if type(task) == "table" and type(task.cancel) == "function" then task.cancel else nil
+
+local function noopEncode(_buf: buffer, off: number): number
+	return off
+end
+
+local function isPlayerRemoved(runtime: any, player: any): boolean
+	if runtime._removedPlayers[player] then
+		return true
+	end
+	if typeof(player) == "Instance" and player.Parent == nil then
+		return true
+	end
+	return false
+end
+
+local function getTargetReliableQueue(runtime: any, player: any): any
+	if runtime.isServer then
+		return runtime._getPlayerQueues(runtime, player).reliable
+	end
+	return runtime._clientReliable
+end
+
+local function sendFailureSentinel(runtime: any, player: any, reqId: number)
+	if runtime.isServer and isPlayerRemoved(runtime, player) then
+		return
+	end
+	local q = getTargetReliableQueue(runtime, player)
+	q:writeFixed(0, bor(reqId, REPLY_BIT), 0, false, noopEncode)
+end
+
+local function allocReqId(pendingMap: { [number]: any }, cursor: number): (number, number)
+	local id = cursor
+	for _ = 1, MAX_REQ_ID do
+		if pendingMap[id] == nil then
+			local nextCursor = if id >= MAX_REQ_ID then 1 else id + 1
+			return id, nextCursor
+		end
+		id = if id >= MAX_REQ_ID then 1 else id + 1
+	end
+	error("Celer: maximum concurrent pending invokes (32767) exceeded")
+end
+
+local function cancelEntryTimer(entry: any)
+	if entry.timer ~= nil and taskCancel ~= nil then
+		pcall(taskCancel, entry.timer)
+		entry.timer = nil
+	end
+end
+
+function Invokes.initRuntime(runtime: any)
+	runtime._pendingServerInvokes = {}
+	runtime._serverReqCursors = {}
+	runtime._pendingClientInvokes = {}
+	runtime._clientReqCursor = 1
+end
+
+function Invokes.onPlayerRemoving(runtime: any, player: any)
+	local pendingMap = runtime._pendingServerInvokes[player]
+	runtime._pendingServerInvokes[player] = nil
+	runtime._serverReqCursors[player] = nil
+	if pendingMap ~= nil then
+		for _, entry in pendingMap do
+			cancelEntryTimer(entry)
+			taskSpawn(entry.thread)
+		end
+	end
+end
+
+function Invokes.handleFailureSentinel(runtime: any, player: any, buf: buffer, offset: number, limit: number): number
+	if offset + 2 > limit then
+		error("Celer: failure sentinel underrun")
+	end
+	local reqHeader = readu16(buf, offset)
+	local nextOff = offset + 2
+	if btest(reqHeader, REPLY_BIT) then
+		local reqId = band(reqHeader, 0x7FFF)
+		local pendingMap = if runtime.isServer
+			then runtime._pendingServerInvokes[player]
+			else runtime._pendingClientInvokes
+		if pendingMap ~= nil then
+			local entry = pendingMap[reqId]
+			if entry ~= nil then
+				pendingMap[reqId] = nil
+				cancelEntryTimer(entry)
+				taskSpawn(entry.thread)
+			end
+		end
+	end
+	return nextOff
+end
+
+local function finishReply(
+	runtime: any,
+	ev: any,
+	player: any,
+	reqId: number,
+	ok: boolean,
+	...: any
+)
+	if runtime.isServer and isPlayerRemoved(runtime, player) then
+		return
+	end
+	if not ok then
+		sendFailureSentinel(runtime, player, reqId)
+		return
+	end
+
+	local respCodec = ev._respCodec
+	local q = getTargetReliableQueue(runtime, player)
+	local replyHeader = bor(reqId, REPLY_BIT)
+	local fixedSize = respCodec.fixedSize
+	local hasInstance = respCodec.hasInstance
+	local enc = respCodec.encode
+	local eventId = ev._id
+
+	local encOk: boolean
+	if fixedSize ~= nil then
+		encOk = pcall(q.writeFixed, q, eventId, replyHeader, fixedSize, hasInstance, enc, ...)
+	else
+		encOk = pcall(q.writeVar, q, eventId, replyHeader, enc, ...)
+	end
+	if not encOk then
+		sendFailureSentinel(runtime, player, reqId)
+	end
+end
+
+local function runRequestHandler(runtime: any, ev: any, player: any, reqId: number, handler: (...any) -> ...any, ...: any)
+	if runtime.isServer then
+		finishReply(runtime, ev, player, reqId, pcall(handler, player, ...))
+	else
+		finishReply(runtime, ev, player, reqId, pcall(handler, ...))
+	end
+end
+
+local function completePendingReply(
+	runtime: any,
+	ev: any,
+	player: any,
+	reqId: number,
+	...: any
+)
+	local pendingMap = if runtime.isServer
+		then runtime._pendingServerInvokes[player]
+		else runtime._pendingClientInvokes
+	if pendingMap == nil then
+		return
+	end
+	local entry = pendingMap[reqId]
+	if entry ~= nil and entry.eventId == ev._id then
+		pendingMap[reqId] = nil
+		cancelEntryTimer(entry)
+		taskSpawn(entry.thread, ...)
+	end
+end
+
+function Invokes.dispatchCall(
+	runtime: any,
+	ev: any,
+	player: any,
+	buf: buffer,
+	offset: number,
+	limit: number,
+	instances: { any }?,
+	allowed: boolean
+): number
+	if offset + 2 > limit then
+		error("Celer: function header underrun")
+	end
+	local reqHeader = readu16(buf, offset)
+	offset += 2
+	local reqId = band(reqHeader, 0x7FFF)
+
+	if btest(reqHeader, REPLY_BIT) then
+		local respCodec = ev._respCodec
+		local argCount = respCodec.argCount
+		local dec = respCodec.decode
+		if argCount == 0 then
+			offset = dec(buf, offset, limit, instances)
+			completePendingReply(runtime, ev, player, reqId)
+		elseif argCount == 1 then
+			local r1
+			offset, r1 = dec(buf, offset, limit, instances)
+			completePendingReply(runtime, ev, player, reqId, r1)
+		elseif argCount == 2 then
+			local r1, r2
+			offset, r1, r2 = dec(buf, offset, limit, instances)
+			completePendingReply(runtime, ev, player, reqId, r1, r2)
+		elseif argCount == 3 then
+			local r1, r2, r3
+			offset, r1, r2, r3 = dec(buf, offset, limit, instances)
+			completePendingReply(runtime, ev, player, reqId, r1, r2, r3)
+		else
+			local function replyTail(o: number, ...: any)
+				offset = o
+				completePendingReply(runtime, ev, player, reqId, ...)
+			end
+			replyTail(dec(buf, offset, limit, instances))
+		end
+		return offset
+	end
+
+	-- Incoming request
+	local argsCodec = ev._argsCodec
+	local argCount = argsCodec.argCount
+	local dec = argsCodec.decode
+	local handler = if runtime.isServer then ev.OnServerInvoke else ev.OnClientInvoke
+	local canRun = allowed and type(handler) == "function"
+
+	if argCount == 0 then
+		offset = dec(buf, offset, limit, instances)
+		if canRun then
+			taskSpawn(runRequestHandler, runtime, ev, player, reqId, handler)
+		else
+			sendFailureSentinel(runtime, player, reqId)
+		end
+	elseif argCount == 1 then
+		local a1
+		offset, a1 = dec(buf, offset, limit, instances)
+		if canRun then
+			taskSpawn(runRequestHandler, runtime, ev, player, reqId, handler, a1)
+		else
+			sendFailureSentinel(runtime, player, reqId)
+		end
+	elseif argCount == 2 then
+		local a1, a2
+		offset, a1, a2 = dec(buf, offset, limit, instances)
+		if canRun then
+			taskSpawn(runRequestHandler, runtime, ev, player, reqId, handler, a1, a2)
+		else
+			sendFailureSentinel(runtime, player, reqId)
+		end
+	elseif argCount == 3 then
+		local a1, a2, a3
+		offset, a1, a2, a3 = dec(buf, offset, limit, instances)
+		if canRun then
+			taskSpawn(runRequestHandler, runtime, ev, player, reqId, handler, a1, a2, a3)
+		else
+			sendFailureSentinel(runtime, player, reqId)
+		end
+	else
+		if canRun then
+			local function reqTail(o: number, ...: any)
+				offset = o
+				taskSpawn(runRequestHandler, runtime, ev, player, reqId, handler, ...)
+			end
+			reqTail(dec(buf, offset, limit, instances))
+		else
+			offset = dec(buf, offset, limit, instances)
+			sendFailureSentinel(runtime, player, reqId)
+		end
+	end
+	return offset
+end
+
+local function performInvoke(runtime: any, ev: any, player: any, ...: any)
+	local isServer = runtime.isServer
+	if isServer then
+		if player == nil then
+			error("Celer: InvokeClient expected a Player, got nil")
+		end
+		if isPlayerRemoved(runtime, player) then
+			return
+		end
+	end
+
+	local pendingMap: { [number]: any }
+	local reqId: number
+	if isServer then
+		pendingMap = runtime._pendingServerInvokes[player]
+		if pendingMap == nil then
+			pendingMap = {}
+			runtime._pendingServerInvokes[player] = pendingMap
+		end
+		local nextCur
+		reqId, nextCur = allocReqId(pendingMap, runtime._serverReqCursors[player] or 1)
+		runtime._serverReqCursors[player] = nextCur
+	else
+		pendingMap = runtime._pendingClientInvokes
+		local nextCur
+		reqId, nextCur = allocReqId(pendingMap, runtime._clientReqCursor)
+		runtime._clientReqCursor = nextCur
+	end
+
+	local argsCodec = ev._argsCodec
+	local q = getTargetReliableQueue(runtime, player)
+	if argsCodec.fixedSize ~= nil then
+		q:writeFixed(ev._id, reqId, argsCodec.fixedSize, argsCodec.hasInstance, argsCodec.encode, ...)
+	else
+		q:writeVar(ev._id, reqId, argsCodec.encode, ...)
+	end
+
+	local entry = {
+		thread = coroutine.running(),
+		eventId = ev._id,
+		timer = nil :: any,
+	}
+	pendingMap[reqId] = entry
+
+	local timeout = ev._responseTimeout or Config.DefaultResponseTimeout
+	if taskDelay ~= nil then
+		entry.timer = taskDelay(timeout, function()
+			if pendingMap[reqId] == entry then
+				pendingMap[reqId] = nil
+				entry.timer = nil
+				taskSpawn(entry.thread)
+			end
+		end)
+	end
+
+	return coroutine.yield()
+end
+
+function Invokes.attachMethods(runtime: any, ev: any)
+	local argCount = ev._argsCodec.argCount
+	if runtime.isServer then
+		ev.OnServerInvoke = nil
+		ev.FireClient = nil
+		ev.FireClients = nil
+		ev.FireAllClients = nil
+		ev.FireAllExcept = nil
+		if argCount == 0 then
+			ev.InvokeClient = function(self: any, player: any)
+				return performInvoke(runtime, self, player)
+			end
+		elseif argCount == 1 then
+			ev.InvokeClient = function(self: any, player: any, a1: any)
+				return performInvoke(runtime, self, player, a1)
+			end
+		elseif argCount == 2 then
+			ev.InvokeClient = function(self: any, player: any, a1: any, a2: any)
+				return performInvoke(runtime, self, player, a1, a2)
+			end
+		elseif argCount == 3 then
+			ev.InvokeClient = function(self: any, player: any, a1: any, a2: any, a3: any)
+				return performInvoke(runtime, self, player, a1, a2, a3)
+			end
+		else
+			ev.InvokeClient = function(self: any, player: any, ...: any)
+				return performInvoke(runtime, self, player, ...)
+			end
+		end
+		return
+	end
+
+	ev.OnClientInvoke = nil
+	ev.FireServer = nil
+	if argCount == 0 then
+		ev.InvokeServer = function(self: any)
+			return performInvoke(runtime, self, nil)
+		end
+	elseif argCount == 1 then
+		ev.InvokeServer = function(self: any, a1: any)
+			return performInvoke(runtime, self, nil, a1)
+		end
+	elseif argCount == 2 then
+		ev.InvokeServer = function(self: any, a1: any, a2: any)
+			return performInvoke(runtime, self, nil, a1, a2)
+		end
+	elseif argCount == 3 then
+		ev.InvokeServer = function(self: any, a1: any, a2: any, a3: any)
+			return performInvoke(runtime, self, nil, a1, a2, a3)
+		end
+	else
+		ev.InvokeServer = function(self: any, ...: any)
+			return performInvoke(runtime, self, nil, ...)
+		end
+	end
+end
+
+return Invokes
