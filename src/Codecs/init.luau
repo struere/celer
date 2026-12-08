@@ -27,20 +27,30 @@ local function detectVector3Builtin(): boolean
 	return ok
 end
 
-local function timePair(iters: number, fnA: () -> (), fnB: () -> ()): (number, number)
+local function timePair(_iters: number, fnA: () -> (), fnB: () -> ()): (number, number)
 	fnA()
 	fnB()
-	local t0 = clock()
-	for _ = 1, iters do
-		fnA()
+	local bestA = math.huge
+	local bestB = math.huge
+	for _ = 1, 3 do
+		local t0 = clock()
+		for _ = 1, 10 do
+			fnA()
+		end
+		local dA = clock() - t0
+		if dA < bestA then
+			bestA = dA
+		end
+		local t1 = clock()
+		for _ = 1, 10 do
+			fnB()
+		end
+		local dB = clock() - t1
+		if dB < bestB then
+			bestB = dB
+		end
 	end
-	local dA = clock() - t0
-	local t1 = clock()
-	for _ = 1, iters do
-		fnB()
-	end
-	local dB = clock() - t1
-	return dA, dB
+	return bestA, bestB
 end
 
 local function runLoadProbe()
@@ -95,7 +105,7 @@ local function runLoadProbe()
 	local strArrLoop = Collections.compileArray(strPrim, cfg, loopHints, Structs)
 	local strSample = table.create(200)
 	for i = 1, 200 do
-		strSample[i] = "player_item"
+		strSample[i] = `item_{i}_data`
 	end
 	local strLimit = strArrStr.encode(probeBuf, 0, strSample, {})
 	local dtStrPack, dtStrLoop = timePair(20, function()
@@ -156,13 +166,13 @@ local function runLoadProbe()
 		boolBtest.decode(probeBuf, 0, boolLimit)
 	end)
 
-	-- Apply 0.85x margin to allocating string paths so loops win when close (especially under @native).
+	-- Apply 0.95x margin to single-string u8Array and 0.75x to multi-allocating pack paths.
 	return {
 		hasVector3Builtin = hasV3,
-		useStringForU8Array = dtU8Str < dtU8Loop * 0.85,
-		useStringForStringArray = dtStrPack < dtStrLoop * 0.85,
-		useStringForU8StructArray = dtEntStr < dtEntLoop * 0.85,
-		useStringForDict = dtDictStr < dtDictLoop * 0.85,
+		useStringForU8Array = dtU8Str < dtU8Loop * 0.95,
+		useStringForStringArray = dtStrPack < dtStrLoop * 0.75,
+		useStringForU8StructArray = dtEntStr < dtEntLoop * 0.75,
+		useStringForDict = dtDictStr < dtDictLoop * 0.75,
 		useRowsForBoolDecode = dtBoolRows <= dtBoolBtest,
 		timings = {
 			u8Array = { string = dtU8Str, loop = dtU8Loop },

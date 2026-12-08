@@ -31,6 +31,20 @@ local U8_SLICE = 4096
 local STR_SLICE = 512
 local DICT_PAIR_SLICE = 256
 
+local function failBool(v: any)
+	error(`Celer: expected boolean in boolean array, got {typeof(v)}`)
+end
+
+local function slowClampU8(v: any): number
+	if type(v) ~= "number" then
+		error(`Celer: expected number value in map, got {typeof(v)}`)
+	end
+	if v ~= v then
+		return 0
+	end
+	return clamp(v, 0, 255)
+end
+
 -- Precompute 256 8-boolean lookup rows for byte-at-a-time boolean array decoding.
 local BOOL_ROWS: { { boolean } } = {}
 for b = 0, 255 do
@@ -217,26 +231,15 @@ local function compileBoolArray(maxArrayLen: number, useRows: boolean)
 			local b5 = val[idx + 5]
 			local b6 = val[idx + 6]
 			local b7 = val[idx + 7]
-			if
-				type(b0) ~= "boolean"
-				or type(b1) ~= "boolean"
-				or type(b2) ~= "boolean"
-				or type(b3) ~= "boolean"
-				or type(b4) ~= "boolean"
-				or type(b5) ~= "boolean"
-				or type(b6) ~= "boolean"
-				or type(b7) ~= "boolean"
-			then
-				error("Celer: expected boolean in boolean array")
-			end
-			local byte = (if b0 then 1 else 0)
-				+ (if b1 then 2 else 0)
-				+ (if b2 then 4 else 0)
-				+ (if b3 then 8 else 0)
-				+ (if b4 then 16 else 0)
-				+ (if b5 then 32 else 0)
-				+ (if b6 then 64 else 0)
-				+ (if b7 then 128 else 0)
+			local byte = 0
+			if b0 == true then byte += 1 elseif b0 ~= false then failBool(b0) end
+			if b1 == true then byte += 2 elseif b1 ~= false then failBool(b1) end
+			if b2 == true then byte += 4 elseif b2 ~= false then failBool(b2) end
+			if b3 == true then byte += 8 elseif b3 ~= false then failBool(b3) end
+			if b4 == true then byte += 16 elseif b4 ~= false then failBool(b4) end
+			if b5 == true then byte += 32 elseif b5 ~= false then failBool(b5) end
+			if b6 == true then byte += 64 elseif b6 ~= false then failBool(b6) end
+			if b7 == true then byte += 128 elseif b7 ~= false then failBool(b7) end
 			writeu8(buf, o, byte)
 			o += 1
 			idx += 8
@@ -360,7 +363,60 @@ local function compileStringArray(maxArrayLen: number, maxStrLen: number, strCod
 		if n == 0 then
 			return o
 		end
+		if useString and maxStrLen >= 255 and n <= STR_SLICE then
+			local okPack, packed = pcall(stringPack, getFmtS1(n), tableUnpack(val, 1, n))
+			if okPack then
+				writeu8(buf, o, 0)
+				local plen = #packed
+				writeu32(buf, o + 1, plen)
+				writestring(buf, o + 5, packed, plen)
+				return o + 5 + plen
+			end
+		end
 		local shortCap = if maxStrLen < 255 then maxStrLen else 255
+		if not useString then
+			-- Single-pass mode=0 slice writer; falls back to mode=1 if any string > shortCap.
+			local modeOff = o
+			writeu8(buf, modeOff, 0)
+			o += 1
+			local i = 1
+			while i <= n do
+				local j = i + STR_SLICE - 1
+				if j > n then
+					j = n
+				end
+				local lenOff = o
+				o += 4
+				local sliceStart = o
+				for k = i, j do
+					local s = val[k]
+					if type(s) ~= "string" then
+						error(`Celer: expected string in string array, got {typeof(s)}`)
+					end
+					local slen = #s
+					if slen > maxStrLen then
+						error(`Celer: string length {slen} exceeds limit {maxStrLen}`)
+					end
+					if slen > shortCap then
+						-- Fallback to mode=1 for long strings.
+						writeu8(buf, modeOff, 1)
+						local mo = modeOff + 1
+						for m = 1, n do
+							mo = strEnc(buf, mo, val[m], instances)
+						end
+						return mo
+					end
+					writeu8(buf, o, slen)
+					if slen > 0 then
+						writestring(buf, o + 1, s, slen)
+					end
+					o += 1 + slen
+				end
+				writeu32(buf, lenOff, o - sliceStart)
+				i = j + 1
+			end
+			return o
+		end
 		local allShort = true
 		for i = 1, n do
 			local s = val[i]
@@ -380,43 +436,18 @@ local function compileStringArray(maxArrayLen: number, maxStrLen: number, strCod
 			writeu8(buf, o, 0)
 			o += 1
 			local i = 1
-			if useString then
-				while i <= n do
-					local j = i + STR_SLICE - 1
-					if j > n then
-						j = n
-					end
-					local sliceLen = j - i + 1
-					local packed = stringPack(getFmtS1(sliceLen), tableUnpack(val, i, j))
-					local plen = #packed
-					writeu32(buf, o, plen)
-					writestring(buf, o + 4, packed, plen)
-					o += 4 + plen
-					i = j + 1
+			while i <= n do
+				local j = i + STR_SLICE - 1
+				if j > n then
+					j = n
 				end
-			else
-				while i <= n do
-					local j = i + STR_SLICE - 1
-					if j > n then
-						j = n
-					end
-					local sliceByteLen = 0
-					for k = i, j do
-						sliceByteLen += 1 + #val[k]
-					end
-					writeu32(buf, o, sliceByteLen)
-					o += 4
-					for k = i, j do
-						local s = val[k]
-						local slen = #s
-						writeu8(buf, o, slen)
-						if slen > 0 then
-							writestring(buf, o + 1, s, slen)
-						end
-						o += 1 + slen
-					end
-					i = j + 1
-				end
+				local sliceLen = j - i + 1
+				local packed = stringPack(getFmtS1(sliceLen), tableUnpack(val, i, j))
+				local plen = #packed
+				writeu32(buf, o, plen)
+				writestring(buf, o + 4, packed, plen)
+				o += 4 + plen
+				i = j + 1
 			end
 			return o
 		end
@@ -634,92 +665,116 @@ local function compileStringU8Map(maxMapLen: number, maxStrLen: number, strCodec
 		end
 		local shortCap = if maxStrLen < 255 then maxStrLen else 255
 		local count = 0
-		local allShort = true
-		for k, v in val do
-			count += 1
-			if count > maxMapLen then
-				error(`Celer: map length {count} exceeds limit {maxMapLen}`)
-			end
-			if type(k) ~= "string" then
-				error(`Celer: expected string key in map, got {typeof(k)}`)
-			end
-			local klen = #k
-			if klen > maxStrLen then
-				error(`Celer: string key length {klen} exceeds limit {maxStrLen}`)
-			end
-			if klen > shortCap then
-				allShort = false
-			end
-			if type(v) ~= "number" then
-				error(`Celer: expected number value in map, got {typeof(v)}`)
-			end
-		end
+		local o = off + 3
+		local longKey = false
 
-		writeu16(buf, off, count)
-		local o = off + 2
-		if count == 0 then
-			return o
-		end
-
-		if allShort then
-			writeu8(buf, o, 0)
-			o += 1
-			if useString then
-				local p = 0
-				for k, v in val do
-					local cv = if v ~= v then 0 else clamp(v, 0, 255)
-					p += 1
-					scratch[p * 2 - 1] = k
-					scratch[p * 2] = cv
-					if p == DICT_PAIR_SLICE then
-						local packed = stringPack(getFmtS1B(p), tableUnpack(scratch, 1, p * 2))
-						local plen = #packed
-						writeu32(buf, o, plen)
-						writestring(buf, o + 4, packed, plen)
-						o += 4 + plen
-						p = 0
-					end
+		if useString then
+			local p = 0
+			for k, v in val do
+				count += 1
+				if count > maxMapLen then
+					error(`Celer: map length {count} exceeds limit {maxMapLen}`)
 				end
-				if p > 0 then
+				if type(k) ~= "string" then
+					error(`Celer: expected string key in map, got {typeof(k)}`)
+				end
+				local klen = #k
+				if klen > maxStrLen then
+					error(`Celer: string key length {klen} exceeds limit {maxStrLen}`)
+				end
+				if klen > shortCap then
+					longKey = true
+					break
+				end
+				if not (type(v) == "number" and v >= 0 and v <= 255) then
+					v = slowClampU8(v)
+				end
+				p += 1
+				scratch[p * 2 - 1] = k
+				scratch[p * 2] = v
+				if p == DICT_PAIR_SLICE then
 					local packed = stringPack(getFmtS1B(p), tableUnpack(scratch, 1, p * 2))
 					local plen = #packed
 					writeu32(buf, o, plen)
 					writestring(buf, o + 4, packed, plen)
 					o += 4 + plen
-				end
-			else
-				local kIter: any = nil
-				local remaining = count
-				while remaining > 0 do
-					local slicePairs = if remaining > DICT_PAIR_SLICE then DICT_PAIR_SLICE else remaining
-					local lenOff = o
-					o += 4
-					local startO = o
-					for _ = 1, slicePairs do
-						local k, v = next(val, kIter)
-						kIter = k
-						local klen = #k
-						writeu8(buf, o, klen)
-						if klen > 0 then
-							writestring(buf, o + 1, k, klen)
-						end
-						local cv = if v ~= v then 0 else clamp(v, 0, 255)
-						writeu8(buf, o + 1 + klen, cv)
-						o += 2 + klen
-					end
-					writeu32(buf, lenOff, o - startO)
-					remaining -= slicePairs
+					p = 0
 				end
 			end
-			return o
+			if not longKey and p > 0 then
+				local packed = stringPack(getFmtS1B(p), tableUnpack(scratch, 1, p * 2))
+				local plen = #packed
+				writeu32(buf, o, plen)
+				writestring(buf, o + 4, packed, plen)
+				o += 4 + plen
+			end
+		else
+			local p = 0
+			local sliceLenOff = o
+			local sliceStart = o + 4
+			for k, v in val do
+				count += 1
+				if count > maxMapLen then
+					error(`Celer: map length {count} exceeds limit {maxMapLen}`)
+				end
+				if type(k) ~= "string" then
+					error(`Celer: expected string key in map, got {typeof(k)}`)
+				end
+				local klen = #k
+				if klen > maxStrLen then
+					error(`Celer: string key length {klen} exceeds limit {maxStrLen}`)
+				end
+				if klen > shortCap then
+					longKey = true
+					break
+				end
+				if not (type(v) == "number" and v >= 0 and v <= 255) then
+					v = slowClampU8(v)
+				end
+				if p == 0 then
+					sliceLenOff = o
+					o += 4
+					sliceStart = o
+				end
+				writeu8(buf, o, klen)
+				if klen > 0 then
+					writestring(buf, o + 1, k, klen)
+				end
+				writeu8(buf, o + 1 + klen, v)
+				o += 2 + klen
+				p += 1
+				if p == DICT_PAIR_SLICE then
+					writeu32(buf, sliceLenOff, o - sliceStart)
+					p = 0
+				end
+			end
+			if not longKey and p > 0 then
+				writeu32(buf, sliceLenOff, o - sliceStart)
+			end
 		end
 
-		writeu8(buf, o, 1)
-		o += 1
-		for k, v in val do
-			o = strEnc(buf, o, k, instances)
-			o = u8Enc(buf, o, v, instances)
+		if longKey then
+			local total = 0
+			local mo = off + 3
+			for k, v in val do
+				total += 1
+				if total > maxMapLen then
+					error(`Celer: map length {total} exceeds limit {maxMapLen}`)
+				end
+				mo = strEnc(buf, mo, k, instances)
+				mo = u8Enc(buf, mo, v, instances)
+			end
+			writeu16(buf, off, total)
+			writeu8(buf, off + 2, 1)
+			return mo
 		end
+
+		if count == 0 then
+			writeu16(buf, off, 0)
+			return off + 2
+		end
+		writeu16(buf, off, count)
+		writeu8(buf, off + 2, 0)
 		return o
 	end
 

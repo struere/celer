@@ -17,7 +17,7 @@ local clamp = math.clamp
 
 local SLICE_MAX_BYTES = 4096
 
-local function validateAndClampU8(v: any, key: string): number
+local function slowClampU8(v: any, key: string): number
 	if type(v) ~= "number" then
 		error(`Celer: expected number for u8 field '{key}', got {typeof(v)}`)
 	end
@@ -263,12 +263,24 @@ local function compileAllU8Struct(keys: { string }, template: { [string]: any })
 				if type(val) ~= "table" then
 					error(`Celer: expected table for struct, got {typeof(val)}`)
 				end
-				writeu8(buf, off, validateAndClampU8(val[k1], k1))
-				writeu8(buf, off + 1, validateAndClampU8(val[k2], k2))
-				writeu8(buf, off + 2, validateAndClampU8(val[k3], k3))
-				writeu8(buf, off + 3, validateAndClampU8(val[k4], k4))
-				writeu8(buf, off + 4, validateAndClampU8(val[k5], k5))
-				writeu8(buf, off + 5, validateAndClampU8(val[k6], k6))
+				local v1 = val[k1]
+				if not (type(v1) == "number" and v1 >= 0 and v1 <= 255) then v1 = slowClampU8(v1, k1) end
+				local v2 = val[k2]
+				if not (type(v2) == "number" and v2 >= 0 and v2 <= 255) then v2 = slowClampU8(v2, k2) end
+				local v3 = val[k3]
+				if not (type(v3) == "number" and v3 >= 0 and v3 <= 255) then v3 = slowClampU8(v3, k3) end
+				local v4 = val[k4]
+				if not (type(v4) == "number" and v4 >= 0 and v4 <= 255) then v4 = slowClampU8(v4, k4) end
+				local v5 = val[k5]
+				if not (type(v5) == "number" and v5 >= 0 and v5 <= 255) then v5 = slowClampU8(v5, k5) end
+				local v6 = val[k6]
+				if not (type(v6) == "number" and v6 >= 0 and v6 <= 255) then v6 = slowClampU8(v6, k6) end
+				writeu8(buf, off, v1)
+				writeu8(buf, off + 1, v2)
+				writeu8(buf, off + 2, v3)
+				writeu8(buf, off + 3, v4)
+				writeu8(buf, off + 4, v5)
+				writeu8(buf, off + 5, v6)
 				return off + 6
 			end,
 			decode = function(buf: buffer, off: number, limit: number): (any, number)
@@ -300,7 +312,11 @@ local function compileAllU8Struct(keys: { string }, template: { [string]: any })
 			end
 			for i = 1, n do
 				local k = keys[i]
-				writeu8(buf, off + i - 1, validateAndClampU8(val[k], k))
+				local v = val[k]
+				if not (type(v) == "number" and v >= 0 and v <= 255) then
+					v = slowClampU8(v, k)
+				end
+				writeu8(buf, off + i - 1, v)
 			end
 			return off + n
 		end,
@@ -379,12 +395,24 @@ function Structs.compileU8StructArray(structCodec: any, config: any, hints: any)
 				if type(item) ~= "table" then
 					error(`Celer: expected table for struct, got {typeof(item)}`)
 				end
-				writeu8(buf, o, validateAndClampU8(item[k1], k1))
-				writeu8(buf, o + 1, validateAndClampU8(item[k2], k2))
-				writeu8(buf, o + 2, validateAndClampU8(item[k3], k3))
-				writeu8(buf, o + 3, validateAndClampU8(item[k4], k4))
-				writeu8(buf, o + 4, validateAndClampU8(item[k5], k5))
-				writeu8(buf, o + 5, validateAndClampU8(item[k6], k6))
+				local v1 = item[k1]
+				if not (type(v1) == "number" and v1 >= 0 and v1 <= 255) then v1 = slowClampU8(v1, k1) end
+				local v2 = item[k2]
+				if not (type(v2) == "number" and v2 >= 0 and v2 <= 255) then v2 = slowClampU8(v2, k2) end
+				local v3 = item[k3]
+				if not (type(v3) == "number" and v3 >= 0 and v3 <= 255) then v3 = slowClampU8(v3, k3) end
+				local v4 = item[k4]
+				if not (type(v4) == "number" and v4 >= 0 and v4 <= 255) then v4 = slowClampU8(v4, k4) end
+				local v5 = item[k5]
+				if not (type(v5) == "number" and v5 >= 0 and v5 <= 255) then v5 = slowClampU8(v5, k5) end
+				local v6 = item[k6]
+				if not (type(v6) == "number" and v6 >= 0 and v6 <= 255) then v6 = slowClampU8(v6, k6) end
+				writeu8(buf, o, v1)
+				writeu8(buf, o + 1, v2)
+				writeu8(buf, o + 2, v3)
+				writeu8(buf, o + 3, v4)
+				writeu8(buf, o + 4, v5)
+				writeu8(buf, o + 5, v6)
 				o += 6
 			end
 			return o
@@ -396,7 +424,11 @@ function Structs.compileU8StructArray(structCodec: any, config: any, hints: any)
 			end
 			for f = 1, fieldCount do
 				local k = keys[f]
-				writeu8(buf, o + f - 1, validateAndClampU8(item[k], k))
+				local v = item[k]
+				if not (type(v) == "number" and v >= 0 and v <= 255) then
+					v = slowClampU8(v, k)
+				end
+				writeu8(buf, o + f - 1, v)
 			end
 			o += fieldCount
 		end
@@ -429,14 +461,18 @@ function Structs.compileU8StructArray(structCodec: any, config: any, hints: any)
 					if type(item) ~= "table" then
 						error(`Celer: expected table for struct, got {typeof(item)}`)
 					end
-					local v1 = validateAndClampU8(item[k1], k1)
-					local v2 = validateAndClampU8(item[k2], k2)
-					local v3 = validateAndClampU8(item[k3], k3)
-					local v4 = validateAndClampU8(item[k4], k4)
-					local v5 = validateAndClampU8(item[k5], k5)
-					local v6 = validateAndClampU8(item[k6], k6)
-					-- string.char rejects fractional floats? Wait: string.char truncates floats!
-					-- Safe to pass clamped 0..255 numbers to string.char.
+					local v1 = item[k1]
+					if not (type(v1) == "number" and v1 >= 0 and v1 <= 255) then v1 = slowClampU8(v1, k1) end
+					local v2 = item[k2]
+					if not (type(v2) == "number" and v2 >= 0 and v2 <= 255) then v2 = slowClampU8(v2, k2) end
+					local v3 = item[k3]
+					if not (type(v3) == "number" and v3 >= 0 and v3 <= 255) then v3 = slowClampU8(v3, k3) end
+					local v4 = item[k4]
+					if not (type(v4) == "number" and v4 >= 0 and v4 <= 255) then v4 = slowClampU8(v4, k4) end
+					local v5 = item[k5]
+					if not (type(v5) == "number" and v5 >= 0 and v5 <= 255) then v5 = slowClampU8(v5, k5) end
+					local v6 = item[k6]
+					if not (type(v6) == "number" and v6 >= 0 and v6 <= 255) then v6 = slowClampU8(v6, k6) end
 					scratch[sCount + 1] = v1
 					scratch[sCount + 2] = v2
 					scratch[sCount + 3] = v3
@@ -454,7 +490,11 @@ function Structs.compileU8StructArray(structCodec: any, config: any, hints: any)
 					for f = 1, fieldCount do
 						sCount += 1
 						local k = keys[f]
-						scratch[sCount] = validateAndClampU8(item[k], k)
+						local v = item[k]
+						if not (type(v) == "number" and v >= 0 and v <= 255) then
+							v = slowClampU8(v, k)
+						end
+						scratch[sCount] = v
 					end
 				end
 			end
