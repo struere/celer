@@ -258,4 +258,5 @@ to the client.
 | `InitialQueueCapacity` | 256 bytes | Starting size of each send buffer. |
 | `LargeBufferThreshold` | 4,096 bytes | Buffers that grew past this are released after an idle frame. |
 | `FastPathMode` | `"auto"` | `"string"` or `"loop"` forces a codec path; `"auto"` times both at load. |
-| `BoolDecodeMode` | `"auto"` | `"rows"` or `"btest"`, likewise for boolean arrays. |
+| `BoolDecodeMode` | `"auto"` | `"rows"` or `"btest"`, likewise for decoding boolean arrays. |
+| `BoolEncodeMode` | `"auto"` | `"tree"` or `"branch"`, for encoding them. |

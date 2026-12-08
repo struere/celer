@@ -101,6 +101,9 @@ better.
 |Strings|51, 46, 50|51, 46, 54|64, 57, 67|66, 60, 64|
 |Vectors|228, 216, 216|224, 220, 208|212, 232, 236|232, 220, 232|
 
+Booleans encoding was made faster after this table: in ten later Booleans-only
+runs Celer's median was 210 FPS, QuickNet²'s 212 and Courier's 206.5.
+
 ## Large struct arrays
 
 A `{ Struct }` argument builds one table per element on receive. When that is the

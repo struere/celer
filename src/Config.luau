@@ -16,6 +16,7 @@ export type Config = {
 	LargeBufferThreshold: number,
 	FastPathMode: "auto" | "string" | "loop",
 	BoolDecodeMode: "auto" | "rows" | "btest",
+	BoolEncodeMode: "auto" | "tree" | "branch",
 	MaxSchemaDepth: number,
 }
 
@@ -34,6 +35,7 @@ local Config: Config = {
 	LargeBufferThreshold = 4096,
 	FastPathMode = "auto",
 	BoolDecodeMode = "auto",
+	BoolEncodeMode = "auto",
 	MaxSchemaDepth = 32,
 }
 

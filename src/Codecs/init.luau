@@ -74,6 +74,7 @@ local function runLoadProbe()
 		useStringForDictEncode = true,
 		useStringForDictDecode = true,
 		useRowsForBoolDecode = true,
+		useTreeForBoolEncode = true,
 	}
 	local loopHints = {
 		hasVector3Builtin = hasV3,
@@ -83,6 +84,7 @@ local function runLoadProbe()
 		useStringForDictEncode = false,
 		useStringForDictDecode = false,
 		useRowsForBoolDecode = false,
+		useTreeForBoolEncode = false,
 	}
 
 	local u8Prim = Primitives.get("u8", cfg, strHints) :: any
@@ -174,6 +176,38 @@ local function runLoadProbe()
 		boolBtest.decode(probeBuf, 0, boolLimit)
 	end)
 
+	-- 6. bool encode probe, over many different random arrays: encoding the same
+	-- one again and again lets the processor learn the branches, which real
+	-- traffic does not allow.
+	local boolSamples = table.create(32)
+	local seed = 12345
+	for s = 1, 32 do
+		local sample = table.create(1000)
+		for i = 1, 1000 do
+			seed = (seed * 1103515245 + 12345) % 2147483648
+			sample[i] = seed >= 1073741824
+		end
+		boolSamples[s] = sample
+	end
+	-- Its own timing: a whole pass over the samples per measurement, best of
+	-- seven, after one warm-up pass. Short measurements picked wrong now and then.
+	local dtBoolTree, dtBoolBranch = math.huge, math.huge
+	for round = 0, 7 do
+		local t0 = clock()
+		for s = 1, 32 do
+			boolRows.encode(probeBuf, 0, boolSamples[s], {})
+		end
+		local t1 = clock()
+		for s = 1, 32 do
+			boolBtest.encode(probeBuf, 0, boolSamples[s], {})
+		end
+		local t2 = clock()
+		if round > 0 then
+			dtBoolTree = math.min(dtBoolTree, t1 - t0)
+			dtBoolBranch = math.min(dtBoolBranch, t2 - t1)
+		end
+	end
+
 	-- Apply 0.95x margin to single-string u8Array and 0.75x to multi-allocating pack paths (see dict decode below).
 	return {
 		hasVector3Builtin = hasV3,
@@ -186,6 +220,7 @@ local function runLoadProbe()
 		useStringForDictEncode = dtDictEncStr < dtDictEncLoop * 0.75,
 		useStringForDictDecode = dtDictDecStr < dtDictDecLoop * 0.95,
 		useRowsForBoolDecode = dtBoolRows <= dtBoolBtest,
+		useTreeForBoolEncode = dtBoolTree < dtBoolBranch * 0.9,
 		timings = {
 			u8Array = { string = dtU8Str, loop = dtU8Loop },
 			stringArray = { string = dtStrPack, loop = dtStrLoop },
@@ -193,6 +228,7 @@ local function runLoadProbe()
 			dictEncode = { string = dtDictEncStr, loop = dtDictEncLoop },
 			dictDecode = { string = dtDictDecStr, loop = dtDictDecLoop },
 			boolDecode = { rows = dtBoolRows, btest = dtBoolBtest },
+			boolEncode = { tree = dtBoolTree, branch = dtBoolBranch },
 		},
 	}
 end
@@ -217,7 +253,15 @@ function Codecs.getHints(config: any)
 		useRows = false
 	end
 
+	local useTree = probeResults.useTreeForBoolEncode
+	if config.BoolEncodeMode == "tree" then
+		useTree = true
+	elseif config.BoolEncodeMode == "branch" then
+		useTree = false
+	end
+
 	return {
+		useTreeForBoolEncode = useTree,
 		hasVector3Builtin = probeResults.hasVector3Builtin,
 		useStringForU8Array = if useStrOverride ~= nil then useStrOverride else probeResults.useStringForU8Array,
 		useStringForStringArray = if useStrOverride ~= nil then useStrOverride else probeResults.useStringForStringArray,

@@ -150,6 +150,23 @@ local function beginVarRetry(self: any, headerBytes: number, specSealed: boolean
 end
 
 function Queue:writeVar(eventId: number, reqHeader: number?, encodeFn: (...any) -> number, ...: any)
+	-- The usual call: no request header, room for the event id, and the encode
+	-- fits. Anything else (growth, a split, a bad value) is rolled back and goes
+	-- round the general loop below.
+	local offset = self.offset
+	if reqHeader == nil and offset < self.capacity and self.callCount < MAX_CALLS_PER_PACKET then
+		local instances = self.instances
+		local savedCount = #instances
+		writeu8(self.buf, offset, eventId)
+		local ok, result = pcall(encodeFn, self.buf, offset + 1, instances, ...)
+		if ok and result <= self.maxPacketSize then
+			self.offset = result
+			self.callCount += 1
+			return
+		end
+		rollbackInstances(instances, savedCount)
+	end
+
 	local headerBytes = if reqHeader ~= nil then 3 else 1
 	local specSealed = false
 	while true do

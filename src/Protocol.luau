@@ -394,9 +394,11 @@ local function makeEventDispatch(runtime: any, ev: any)
 				return offset
 			end
 		elseif argCount == 1 then
+			-- The argument's own decoder, without the tuple around it.
+			local one = codec.codecs[1].decode
 			ev._dispatch = function(player: any, buf: buffer, offset: number, limit: number, instances: { any }?, allowed: boolean): number
 				local a1
-				offset, a1 = dec(buf, offset, limit, instances)
+				a1, offset = one(buf, offset, limit, instances)
 				if allowed then
 					sig:Fire(player, a1)
 				end
@@ -461,9 +463,10 @@ local function makeEventDispatch(runtime: any, ev: any)
 			return offset
 		end
 	elseif argCount == 1 then
+		local one = codec.codecs[1].decode
 		ev._dispatch = function(_player: any, buf: buffer, offset: number, limit: number, instances: { any }?): number
 			local a1
-			offset, a1 = dec(buf, offset, limit, instances)
+			a1, offset = one(buf, offset, limit, instances)
 			sig:Fire(a1)
 			return offset
 		end
@@ -549,7 +552,7 @@ local function dispatchLoop(
 			error("Celer: channel mismatch for event id")
 		end
 
-		local allowed = if isServer then checkRateLimit(ev, player) else true
+		local allowed = not isServer or ev._rateMax == nil or checkRateLimit(ev, player)
 		offset = ev._dispatch(player, buf, offset, limit, instances, allowed)
 	end
 

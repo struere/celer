@@ -237,7 +237,70 @@ local function compileU8Array(maxArrayLen: number, useString: boolean)
 	}
 end
 
-local function compileBoolArray(maxArrayLen: number, useRows: boolean)
+-- BYTES[a][b][c][d][e][f][g][h] is the byte those eight booleans make. Anything
+-- but a boolean finds nil, so the lookup raises. 511 small tables.
+local function boolTree(depth: number, value: number, bit: number): any
+	if depth == 0 then
+		return value
+	end
+	return {
+		[false] = boolTree(depth - 1, value, bit * 2),
+		[true] = boolTree(depth - 1, value + bit, bit * 2),
+	}
+end
+local BYTES = boolTree(8, 0, 1)
+
+-- `count` whole bytes, two at a time. About 30% faster than branching in
+-- Roblox's interpreter, and several times slower natively, so it is probed.
+local function writeBoolBytesByTree(buf: buffer, o: number, val: { any }, count: number)
+	local i = 1
+	for _ = 1, count // 2 do
+		writeu16(
+			buf,
+			o,
+			BYTES[val[i]][val[i + 1]][val[i + 2]][val[i + 3]][val[i + 4]][val[i + 5]][val[i + 6]][val[i + 7]]
+				+ 256
+					* BYTES[val[i + 8]][val[i + 9]][val[i + 10]][val[i + 11]][val[i + 12]][val[i + 13]][val[i + 14]][val[i + 15]]
+		)
+		o += 2
+		i += 16
+	end
+	if count % 2 == 1 then
+		writeu8(
+			buf,
+			o,
+			BYTES[val[i]][val[i + 1]][val[i + 2]][val[i + 3]][val[i + 4]][val[i + 5]][val[i + 6]][val[i + 7]]
+		)
+	end
+end
+
+local function writeBoolBytesBranching(buf: buffer, o: number, val: { any }, count: number)
+	local idx = 1
+	for _ = 1, count do
+		local b0 = val[idx]
+		local b1 = val[idx + 1]
+		local b2 = val[idx + 2]
+		local b3 = val[idx + 3]
+		local b4 = val[idx + 4]
+		local b5 = val[idx + 5]
+		local b6 = val[idx + 6]
+		local b7 = val[idx + 7]
+		local byte = 0
+		if b0 == true then byte += 1 elseif b0 ~= false then failBool(b0) end
+		if b1 == true then byte += 2 elseif b1 ~= false then failBool(b1) end
+		if b2 == true then byte += 4 elseif b2 ~= false then failBool(b2) end
+		if b3 == true then byte += 8 elseif b3 ~= false then failBool(b3) end
+		if b4 == true then byte += 16 elseif b4 ~= false then failBool(b4) end
+		if b5 == true then byte += 32 elseif b5 ~= false then failBool(b5) end
+		if b6 == true then byte += 64 elseif b6 ~= false then failBool(b6) end
+		if b7 == true then byte += 128 elseif b7 ~= false then failBool(b7) end
+		writeu8(buf, o, byte)
+		o += 1
+		idx += 8
+	end
+end
+
+local function compileBoolArray(maxArrayLen: number, useRows: boolean, useTree: boolean)
 	local function encode(buf: buffer, off: number, val: any): number
 		if type(val) ~= "table" then
 			error(`Celer: expected table for array, got {typeof(val)}`)
@@ -249,29 +312,13 @@ local function compileBoolArray(maxArrayLen: number, useRows: boolean)
 		writeu16(buf, off, n)
 		local o = off + 2
 		local fullBytes = rshift(n, 3)
-		local idx = 1
-		for _ = 1, fullBytes do
-			local b0 = val[idx]
-			local b1 = val[idx + 1]
-			local b2 = val[idx + 2]
-			local b3 = val[idx + 3]
-			local b4 = val[idx + 4]
-			local b5 = val[idx + 5]
-			local b6 = val[idx + 6]
-			local b7 = val[idx + 7]
-			local byte = 0
-			if b0 == true then byte += 1 elseif b0 ~= false then failBool(b0) end
-			if b1 == true then byte += 2 elseif b1 ~= false then failBool(b1) end
-			if b2 == true then byte += 4 elseif b2 ~= false then failBool(b2) end
-			if b3 == true then byte += 8 elseif b3 ~= false then failBool(b3) end
-			if b4 == true then byte += 16 elseif b4 ~= false then failBool(b4) end
-			if b5 == true then byte += 32 elseif b5 ~= false then failBool(b5) end
-			if b6 == true then byte += 64 elseif b6 ~= false then failBool(b6) end
-			if b7 == true then byte += 128 elseif b7 ~= false then failBool(b7) end
-			writeu8(buf, o, byte)
-			o += 1
-			idx += 8
+		-- A failed tree lookup (not a boolean, or a buffer that has to grow) is
+		-- redone by the branching loop, which raises the right error.
+		if not (useTree and pcall(writeBoolBytesByTree, buf, o, val, fullBytes)) then
+			writeBoolBytesBranching(buf, o, val, fullBytes)
 		end
+		o += fullBytes
+		local idx = fullBytes * 8 + 1
 		local rem = n - idx + 1
 		if rem > 0 then
 			local byte = 0
@@ -1047,7 +1094,7 @@ function Collections.compileArray(
 	if primKind == "u8" then
 		return wrapMinArrayLen(compileU8Array(maxArrayLen, hints.useStringForU8Array == true), minArrayLen)
 	elseif primKind == "bool" then
-		return wrapMinArrayLen(compileBoolArray(maxArrayLen, hints.useRowsForBoolDecode == true), minArrayLen)
+		return wrapMinArrayLen(compileBoolArray(maxArrayLen, hints.useRowsForBoolDecode == true, hints.useTreeForBoolEncode == true), minArrayLen)
 	elseif primKind == "str" then
 		local strMax = elemCodec.maxStrLen or config.MaxStringLength
 		return wrapMinArrayLen(

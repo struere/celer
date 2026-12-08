@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Faster boolean array encoding on interpreted clients (a lookup tree, chosen at load; new `BoolEncodeMode` setting), and slightly less work per message when sending and receiving.
 - Faster encoding of string arrays (a quarter of the client garbage; Studio Strings bench +4% FPS), string-keyed `u8` maps and six-`u8` struct arrays.
 - A documentation site on GitLab Pages with the API reference, design notes and benchmark charts.
 - A copy of Celer with the `CelerLocalRemotes` attribute keeps its remotes inside the module, so packages cloned several times can each run their own.

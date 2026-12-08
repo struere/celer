@@ -6,13 +6,14 @@
 
 local Loader = require("../Harness/Loader")
 
-local function load(mode: string): any
+local function load(mode: string, boolEncode: string): any
 	local Celer = Loader.new():require("src/init.luau")
 	Celer.Config.FastPathMode = mode
+	Celer.Config.BoolEncodeMode = boolEncode
 	return Celer
 end
 
-local sides = { load("string"), load("loop") }
+local sides = { load("string", "tree"), load("loop", "branch") }
 
 local function compile(side: any, build: (D: any) -> any): any
 	return side._Compiler.compileType(build(side.Data), side.Config)
@@ -68,7 +69,7 @@ for _, side in sides do
 	local bools = compile(side, function(D)
 		return { D.Boolean }
 	end)
-	for _, count in { 0, 1, 7, 8, 9, 64, 67 } do
+	for _, count in { 0, 1, 7, 8, 9, 16, 23, 24, 27, 64, 67, 1000 } do
 		local list = table.create(count)
 		for i = 1, count do
 			list[i] = (i * 7) % 3 == 0
@@ -79,9 +80,9 @@ for _, side in sides do
 			assert(back[i] == list[i], `bools {count} at {i}`)
 		end
 	end
-	for _, at in { 1, 8, 12, 17 } do
+	for _, at in { 1, 8, 12, 17, 20, 25 } do
 		for _, wrong in { 1, "true", {} } do
-			local list: { any } = table.create(17, true)
+			local list: { any } = table.create(25, true)
 			list[at] = wrong
 			expectError(bools, list, "expected boolean", `bools, {type(wrong)} at {at}`)
 		end
@@ -103,6 +104,25 @@ for _, side in sides do
 		many[`key{i}`] = i % 256
 	end
 	expectGrowSignal(dict, many, 64, "dict")
+end
+
+-- Both boolean encoders write the same bytes.
+do
+	local tree = compile(sides[1], function(D)
+		return { D.Boolean }
+	end)
+	local branch = compile(sides[2], function(D)
+		return { D.Boolean }
+	end)
+	local seed = 7
+	for _, count in { 8, 16, 24, 40, 999, 1000, 1008 } do
+		local list = table.create(count)
+		for i = 1, count do
+			seed = (seed * 1103515245 + 12345) % 2147483648
+			list[i] = seed >= 1073741824
+		end
+		assert(bytes(tree, list) == bytes(branch, list), `{count} booleans: encoders differ`)
+	end
 end
 
 -- String arrays around the 32-string and 512-string boundaries, same bytes on

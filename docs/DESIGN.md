@@ -321,10 +321,33 @@ The real codecs, run in Studio's VM, ms per 250 messages:
 - In frame rate (12-round runs, three times): Strings 65 -> 68 FPS and client
   allocation 13.5 -> 3.3 KB a message. Dict (98) and Entities (138 -> 139) did
   not move, so codec time saved is not frame time saved there.
-- Dropped: a lookup-table boolean encoder, 18% faster in Studio on changing
-  data but 4.5 times slower under `@native`.
+- Boolean arrays: a lookup tree (`BYTES[a][b]..[h]` is the byte) is about 30%
+  faster than branching in Studio and 2-5 times slower under `@native`, so the
+  load probe chooses. It has to time many different arrays: encoding one again
+  and again lets the processor learn the branches. A first attempt with weight
+  tables was dropped for being measured that way.
 - Studio's interpreter and Lune's differ enough to reverse a choice, so check a
   speed change in both.
+
+### Booleans against QuickNet²
+
+Booleans-only runs (12 rounds each), same session for each row, FPS:
+
+|Build|Runs|Celer median|QuickNet² median|Celer minus QuickNet², mean|
+|---|---:|---:|---:|---:|
+|Branching encoder (`567c364`)|3 full runs|216|224|-9|
+|Nibble tree|10|216|222|-4.0|
+|Byte tree, shorter queue and dispatch paths|10|216|216|-1.3 (one run picked branching)|
+|The same, probe timing its own passes|10|210|212|-1.6|
+
+The bench counts frames in quarter-second windows, so it moves in steps of 4
+FPS: the last two rows are a draw, not a lead.
+
+- Both directions matter to this FPS: forcing the slower decoder cost as much as
+  the old encoder did.
+- Per frame of 250 messages in the live game, the client spends about 2.1 ms
+  encoding and the server 1.6 ms decoding plus the garbage collection of 4 MB of
+  decoded tables. Other encoder and decoder designs measured no better.
 
 ## Milestone 1
 

@@ -286,8 +286,9 @@ bench, 250 messages a frame:
 
 Courier's bench with every library in one place, all running interpreted.
 **Frames per second, higher is better; Studio caps at 240.** Celer leads or ties
-on Dict, Numbers, Strings and Vectors, ties Courier on Booleans (QuickNet² is 4%
-ahead), and trails Courier on Entities.
+on Dict, Numbers, Strings and Vectors, and trails Courier on Entities. Booleans
+was improved after these runs and now draws with QuickNet²: over ten Booleans-only
+runs the medians were Celer 210, QuickNet² 212 and Courier 206.5.
 
 Bars are the median of three runs, each test on its own scale. Runs of unchanged
 code differed by up to 7%, so treat gaps smaller than that as ties.
