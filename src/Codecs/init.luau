@@ -1,0 +1,238 @@
+--!native
+--!optimize 2
+-- Load-time runtime probes and schema-to-codec factory dispatch.
+
+local Schema = require(script.Parent.Schema)
+local Primitives = require(script.Primitives)
+local Structs = require(script.Structs)
+local Collections = require(script.Collections)
+
+local clock = os.clock
+
+local Codecs = {}
+
+local function detectVector3Builtin(): boolean
+	local w = (buffer :: any).writevectorf32x3
+	local r = (buffer :: any).readvectorf32x3
+	if type(w) ~= "function" or type(r) ~= "function" then
+		return false
+	end
+	local b = buffer.create(12)
+	local sample = Vector3.new(1.5, -2.25, 3.75)
+	local ok = pcall(function()
+		w(b, 0, sample)
+		local out = r(b, 0)
+		assert(typeof(out) == "Vector3" and out == sample)
+	end)
+	return ok
+end
+
+local function timePair(iters: number, fnA: () -> (), fnB: () -> ()): (number, number)
+	fnA()
+	fnB()
+	local t0 = clock()
+	for _ = 1, iters do
+		fnA()
+	end
+	local dA = clock() - t0
+	local t1 = clock()
+	for _ = 1, iters do
+		fnB()
+	end
+	local dB = clock() - t1
+	return dA, dB
+end
+
+local function runLoadProbe()
+	local hasV3 = detectVector3Builtin()
+	local probeBuf = buffer.create(16384)
+	local cfg = {
+		MaxStringLength = 65535,
+		MaxBufferLength = 65535,
+		MaxArrayLength = 65535,
+		MaxMapLength = 65535,
+		MaxInstancesPerPacket = 65535,
+	}
+	local strHints = {
+		hasVector3Builtin = hasV3,
+		useStringForU8Array = true,
+		useStringForStringArray = true,
+		useStringForU8StructArray = true,
+		useStringForDict = true,
+		useRowsForBoolDecode = true,
+	}
+	local loopHints = {
+		hasVector3Builtin = hasV3,
+		useStringForU8Array = false,
+		useStringForStringArray = false,
+		useStringForU8StructArray = false,
+		useStringForDict = false,
+		useRowsForBoolDecode = false,
+	}
+
+	local u8Prim = Primitives.get("u8", cfg, strHints) :: any
+	local strPrim = Primitives.get("str", cfg, strHints) :: any
+	local boolPrim = Primitives.get("bool", cfg, strHints) :: any
+
+	-- 1. u8 array probe
+	local u8ArrStr = Collections.compileArray(u8Prim, cfg, strHints, Structs)
+	local u8ArrLoop = Collections.compileArray(u8Prim, cfg, loopHints, Structs)
+	local u8Sample = table.create(1000)
+	for i = 1, 1000 do
+		u8Sample[i] = i % 256
+	end
+	local u8Limit = u8ArrStr.encode(probeBuf, 0, u8Sample)
+	local dtU8Str, dtU8Loop = timePair(20, function()
+		u8ArrStr.encode(probeBuf, 0, u8Sample)
+		u8ArrStr.decode(probeBuf, 0, u8Limit)
+	end, function()
+		u8ArrLoop.encode(probeBuf, 0, u8Sample)
+		u8ArrLoop.decode(probeBuf, 0, u8Limit)
+	end)
+
+	-- 2. string array probe
+	local strArrStr = Collections.compileArray(strPrim, cfg, strHints, Structs)
+	local strArrLoop = Collections.compileArray(strPrim, cfg, loopHints, Structs)
+	local strSample = table.create(200)
+	for i = 1, 200 do
+		strSample[i] = "player_item"
+	end
+	local strLimit = strArrStr.encode(probeBuf, 0, strSample, {})
+	local dtStrPack, dtStrLoop = timePair(20, function()
+		strArrStr.encode(probeBuf, 0, strSample, {})
+		strArrStr.decode(probeBuf, 0, strLimit)
+	end, function()
+		strArrLoop.encode(probeBuf, 0, strSample, {})
+		strArrLoop.decode(probeBuf, 0, strLimit)
+	end)
+
+	-- 3. u8 struct array probe (6 fields x 100)
+	local entityStruct = Structs.compile(
+		{ "a", "b", "c", "d", "e", "f" },
+		{ u8Prim, u8Prim, u8Prim, u8Prim, u8Prim, u8Prim }
+	)
+	local entArrStr = Collections.compileArray(entityStruct, cfg, strHints, Structs)
+	local entArrLoop = Collections.compileArray(entityStruct, cfg, loopHints, Structs)
+	local entSample = table.create(100)
+	for i = 1, 100 do
+		entSample[i] = { a = 1, b = 2, c = 3, d = 4, e = 5, f = 6 }
+	end
+	local entLimit = entArrStr.encode(probeBuf, 0, entSample, {})
+	local dtEntStr, dtEntLoop = timePair(20, function()
+		entArrStr.encode(probeBuf, 0, entSample, {})
+		entArrStr.decode(probeBuf, 0, entLimit)
+	end, function()
+		entArrLoop.encode(probeBuf, 0, entSample, {})
+		entArrLoop.decode(probeBuf, 0, entLimit)
+	end)
+
+	-- 4. string -> u8 dict probe
+	local dictStr = Collections.compileMap(strPrim, u8Prim, cfg, strHints)
+	local dictLoop = Collections.compileMap(strPrim, u8Prim, cfg, loopHints)
+	local dictSample: { [string]: number } = {}
+	for i = 1, 200 do
+		dictSample[`key_{i}`] = i % 256
+	end
+	local dictLimit = dictStr.encode(probeBuf, 0, dictSample, {})
+	local dtDictStr, dtDictLoop = timePair(20, function()
+		dictStr.encode(probeBuf, 0, dictSample, {})
+		dictStr.decode(probeBuf, 0, dictLimit)
+	end, function()
+		dictLoop.encode(probeBuf, 0, dictSample, {})
+		dictLoop.decode(probeBuf, 0, dictLimit)
+	end)
+
+	-- 5. bool decode probe
+	local boolRows = Collections.compileArray(boolPrim, cfg, strHints, Structs)
+	local boolBtest = Collections.compileArray(boolPrim, cfg, loopHints, Structs)
+	local boolSample = table.create(1000)
+	for i = 1, 1000 do
+		boolSample[i] = (i % 2) == 0
+	end
+	local boolLimit = boolRows.encode(probeBuf, 0, boolSample, {})
+	local dtBoolRows, dtBoolBtest = timePair(20, function()
+		boolRows.decode(probeBuf, 0, boolLimit)
+	end, function()
+		boolBtest.decode(probeBuf, 0, boolLimit)
+	end)
+
+	-- Apply 0.85x margin to allocating string paths so loops win when close (especially under @native).
+	return {
+		hasVector3Builtin = hasV3,
+		useStringForU8Array = dtU8Str < dtU8Loop * 0.85,
+		useStringForStringArray = dtStrPack < dtStrLoop * 0.85,
+		useStringForU8StructArray = dtEntStr < dtEntLoop * 0.85,
+		useStringForDict = dtDictStr < dtDictLoop * 0.85,
+		useRowsForBoolDecode = dtBoolRows <= dtBoolBtest,
+		timings = {
+			u8Array = { string = dtU8Str, loop = dtU8Loop },
+			stringArray = { string = dtStrPack, loop = dtStrLoop },
+			u8StructArray = { string = dtEntStr, loop = dtEntLoop },
+			dict = { string = dtDictStr, loop = dtDictLoop },
+			boolDecode = { rows = dtBoolRows, btest = dtBoolBtest },
+		},
+	}
+end
+
+local probeResults = runLoadProbe()
+Codecs.probeResults = probeResults
+
+function Codecs.getHints(config: any)
+	local fastMode = config.FastPathMode
+	local boolMode = config.BoolDecodeMode
+	local useStrOverride: boolean? = nil
+	if fastMode == "string" then
+		useStrOverride = true
+	elseif fastMode == "loop" then
+		useStrOverride = false
+	end
+
+	local useRows = probeResults.useRowsForBoolDecode
+	if boolMode == "rows" then
+		useRows = true
+	elseif boolMode == "btest" then
+		useRows = false
+	end
+
+	return {
+		hasVector3Builtin = probeResults.hasVector3Builtin,
+		useStringForU8Array = if useStrOverride ~= nil then useStrOverride else probeResults.useStringForU8Array,
+		useStringForStringArray = if useStrOverride ~= nil then useStrOverride else probeResults.useStringForStringArray,
+		useStringForU8StructArray = if useStrOverride ~= nil then useStrOverride else probeResults.useStringForU8StructArray,
+		useStringForDict = if useStrOverride ~= nil then useStrOverride else probeResults.useStringForDict,
+		useRowsForBoolDecode = useRows,
+	}
+end
+
+function Codecs.compile(schema: any, config: any, hints: any): any
+	local kind, a, b = Schema.classify(schema, config.MaxSchemaDepth)
+	if kind == "descriptor" then
+		if a == "optional" then
+			return Primitives.compileOptional(Codecs.compile(schema.inner, config, hints))
+		elseif a == "literal" then
+			return Primitives.compileLiteral(schema.values)
+		end
+		local prim = Primitives.get(a, config, hints)
+		if prim == nil then
+			error(`Celer: unknown schema primitive '{tostring(a)}'`)
+		end
+		return prim
+	elseif kind == "array" then
+		local elemCodec = Codecs.compile(a, config, hints)
+		return Collections.compileArray(elemCodec, config, hints, Structs)
+	elseif kind == "map" then
+		local keyCodec = Codecs.compile(a, config, hints)
+		local valCodec = Codecs.compile(b, config, hints)
+		return Collections.compileMap(keyCodec, valCodec, config, hints)
+	elseif kind == "struct" then
+		local keys = a :: { string }
+		local fieldCodecs = table.create(#keys)
+		for i = 1, #keys do
+			fieldCodecs[i] = Codecs.compile(schema[keys[i]], config, hints)
+		end
+		return Structs.compile(keys, fieldCodecs)
+	end
+	error(`Celer: unhandled schema kind '{kind}'`)
+end
+
+return Codecs

@@ -1,0 +1,951 @@
+--!native
+--!optimize 2
+-- Array and map codecs with specialized fast paths sharing identical wire formats.
+
+local Collections = {}
+
+local readu8 = buffer.readu8
+local writeu8 = buffer.writeu8
+local readu16 = buffer.readu16
+local writeu16 = buffer.writeu16
+local readu32 = buffer.readu32
+local writeu32 = buffer.writeu32
+local readf32 = buffer.readf32
+local writef32 = buffer.writef32
+local readstring = buffer.readstring
+local writestring = buffer.writestring
+
+local tableCreate = table.create
+local tableMove = table.move
+local tableUnpack = table.unpack
+local stringChar = string.char
+local stringByte = string.byte
+local stringPack = string.pack
+local stringUnpack = string.unpack
+local stringRep = string.rep
+local clamp = math.clamp
+local btest = bit32.btest
+local rshift = bit32.rshift
+
+local U8_SLICE = 4096
+local STR_SLICE = 512
+local DICT_PAIR_SLICE = 256
+
+-- Precompute 256 8-boolean lookup rows for byte-at-a-time boolean array decoding.
+local BOOL_ROWS: { { boolean } } = {}
+for b = 0, 255 do
+	BOOL_ROWS[b] = {
+		btest(b, 1),
+		btest(b, 2),
+		btest(b, 4),
+		btest(b, 8),
+		btest(b, 16),
+		btest(b, 32),
+		btest(b, 64),
+		btest(b, 128),
+	}
+end
+
+local FMT_S1: { [number]: string } = {}
+local FMT_S1B: { [number]: string } = {}
+
+local function getFmtS1(n: number): string
+	local fmt = FMT_S1[n]
+	if fmt == nil then
+		fmt = stringRep("s1", n)
+		FMT_S1[n] = fmt
+	end
+	return fmt
+end
+
+local function getFmtS1B(n: number): string
+	local fmt = FMT_S1B[n]
+	if fmt == nil then
+		fmt = stringRep("s1B", n)
+		FMT_S1B[n] = fmt
+	end
+	return fmt
+end
+
+local function compileU8Array(maxArrayLen: number, useString: boolean)
+	local function writeClampSlice(buf: buffer, o: number, val: { any }, s: number, e: number): number
+		for i = s, e do
+			local x = val[i]
+			if type(x) ~= "number" then
+				error(`Celer: expected number in u8 array, got {typeof(x)}`)
+			end
+			if x ~= x then
+				x = 0
+			else
+				x = clamp(x, 0, 255)
+			end
+			writeu8(buf, o, x)
+			o += 1
+		end
+		return o
+	end
+
+	local function encodeLoop(buf: buffer, off: number, val: any): number
+		if type(val) ~= "table" then
+			error(`Celer: expected table for array, got {typeof(val)}`)
+		end
+		local n = #val
+		if n > maxArrayLen then
+			error(`Celer: array length {n} exceeds limit {maxArrayLen}`)
+		end
+		writeu16(buf, off, n)
+		return writeClampSlice(buf, off + 2, val, 1, n)
+	end
+
+	local function encodeString(buf: buffer, off: number, val: any): number
+		if type(val) ~= "table" then
+			error(`Celer: expected table for array, got {typeof(val)}`)
+		end
+		local n = #val
+		if n > maxArrayLen then
+			error(`Celer: array length {n} exceeds limit {maxArrayLen}`)
+		end
+		writeu16(buf, off, n)
+		local o = off + 2
+		if n == 0 then
+			return o
+		end
+		local i = 1
+		while i <= n do
+			local j = i + U8_SLICE - 1
+			if j > n then
+				j = n
+			end
+			local sliceLen = j - i + 1
+			local ok, s = pcall(stringChar, tableUnpack(val, i, j))
+			if ok then
+				-- Note: string.char coerces numeric strings like "65"; verify if slice failed or trust numeric fast path?
+				-- Even better: string.char throws on non-numbers or out-of-range ints. Only fallback loop is needed on error.
+				writestring(buf, o, s, sliceLen)
+				o += sliceLen
+			else
+				o = writeClampSlice(buf, o, val, i, j)
+			end
+			i = j + 1
+		end
+		return o
+	end
+
+	local function decodeLoop(buf: buffer, off: number, limit: number): ({ number }, number)
+		if off + 2 > limit then
+			error("Celer: buffer underrun")
+		end
+		local count = readu16(buf, off)
+		if count > maxArrayLen then
+			error(`Celer: decoded array length {count} exceeds limit {maxArrayLen}`)
+		end
+		local o = off + 2
+		local nextOff = o + count
+		if nextOff > limit then
+			error("Celer: buffer underrun")
+		end
+		local out = tableCreate(count)
+		for i = 1, count do
+			out[i] = readu8(buf, o + i - 1)
+		end
+		return out, nextOff
+	end
+
+	local function decodeString(buf: buffer, off: number, limit: number): ({ number }, number)
+		if off + 2 > limit then
+			error("Celer: buffer underrun")
+		end
+		local count = readu16(buf, off)
+		if count > maxArrayLen then
+			error(`Celer: decoded array length {count} exceeds limit {maxArrayLen}`)
+		end
+		local o = off + 2
+		local nextOff = o + count
+		if nextOff > limit then
+			error("Celer: buffer underrun")
+		end
+		if count == 0 then
+			return {}, o
+		end
+		if count <= U8_SLICE then
+			local raw = readstring(buf, o, count)
+			return { stringByte(raw, 1, count) }, nextOff
+		end
+		local out = tableCreate(count)
+		local remaining = count
+		local dst = 1
+		while remaining > 0 do
+			local chunk = if remaining > U8_SLICE then U8_SLICE else remaining
+			local raw = readstring(buf, o, chunk)
+			local t = { stringByte(raw, 1, chunk) }
+			tableMove(t, 1, chunk, dst, out)
+			o += chunk
+			dst += chunk
+			remaining -= chunk
+		end
+		return out, nextOff
+	end
+
+	return {
+		fixedSize = nil,
+		minSize = 2,
+		hasInstance = false,
+		encode = if useString then encodeString else encodeLoop,
+		decode = if useString then decodeString else decodeLoop,
+	}
+end
+
+local function compileBoolArray(maxArrayLen: number, useRows: boolean)
+	local function encode(buf: buffer, off: number, val: any): number
+		if type(val) ~= "table" then
+			error(`Celer: expected table for array, got {typeof(val)}`)
+		end
+		local n = #val
+		if n > maxArrayLen then
+			error(`Celer: array length {n} exceeds limit {maxArrayLen}`)
+		end
+		writeu16(buf, off, n)
+		local o = off + 2
+		local fullBytes = rshift(n, 3)
+		local idx = 1
+		for _ = 1, fullBytes do
+			local b0 = val[idx]
+			local b1 = val[idx + 1]
+			local b2 = val[idx + 2]
+			local b3 = val[idx + 3]
+			local b4 = val[idx + 4]
+			local b5 = val[idx + 5]
+			local b6 = val[idx + 6]
+			local b7 = val[idx + 7]
+			if
+				type(b0) ~= "boolean"
+				or type(b1) ~= "boolean"
+				or type(b2) ~= "boolean"
+				or type(b3) ~= "boolean"
+				or type(b4) ~= "boolean"
+				or type(b5) ~= "boolean"
+				or type(b6) ~= "boolean"
+				or type(b7) ~= "boolean"
+			then
+				error("Celer: expected boolean in boolean array")
+			end
+			local byte = (if b0 then 1 else 0)
+				+ (if b1 then 2 else 0)
+				+ (if b2 then 4 else 0)
+				+ (if b3 then 8 else 0)
+				+ (if b4 then 16 else 0)
+				+ (if b5 then 32 else 0)
+				+ (if b6 then 64 else 0)
+				+ (if b7 then 128 else 0)
+			writeu8(buf, o, byte)
+			o += 1
+			idx += 8
+		end
+		local rem = n - idx + 1
+		if rem > 0 then
+			local byte = 0
+			local bit = 1
+			for i = idx, n do
+				local v = val[i]
+				if v == true then
+					byte += bit
+				elseif v ~= false then
+					error(`Celer: expected boolean in boolean array, got {typeof(v)}`)
+				end
+				bit *= 2
+			end
+			writeu8(buf, o, byte)
+			o += 1
+		end
+		return o
+	end
+
+	local function decodeRows(buf: buffer, off: number, limit: number): ({ boolean }, number)
+		if off + 2 > limit then
+			error("Celer: buffer underrun")
+		end
+		local count = readu16(buf, off)
+		if count > maxArrayLen then
+			error(`Celer: decoded array length {count} exceeds limit {maxArrayLen}`)
+		end
+		local o = off + 2
+		local byteCount = rshift(count + 7, 3)
+		local nextOff = o + byteCount
+		if nextOff > limit then
+			error("Celer: buffer underrun")
+		end
+		local out = tableCreate(count)
+		local fullBytes = rshift(count, 3)
+		local dst = 1
+		for _ = 1, fullBytes do
+			local row = BOOL_ROWS[readu8(buf, o)]
+			tableMove(row, 1, 8, dst, out)
+			o += 1
+			dst += 8
+		end
+		local rem = count - dst + 1
+		if rem > 0 then
+			local row = BOOL_ROWS[readu8(buf, o)]
+			tableMove(row, 1, rem, dst, out)
+		end
+		return out, nextOff
+	end
+
+	local function decodeBtest(buf: buffer, off: number, limit: number): ({ boolean }, number)
+		if off + 2 > limit then
+			error("Celer: buffer underrun")
+		end
+		local count = readu16(buf, off)
+		if count > maxArrayLen then
+			error(`Celer: decoded array length {count} exceeds limit {maxArrayLen}`)
+		end
+		local o = off + 2
+		local byteCount = rshift(count + 7, 3)
+		local nextOff = o + byteCount
+		if nextOff > limit then
+			error("Celer: buffer underrun")
+		end
+		local out = tableCreate(count)
+		local fullBytes = rshift(count, 3)
+		local dst = 1
+		for _ = 1, fullBytes do
+			local b = readu8(buf, o)
+			out[dst] = btest(b, 1)
+			out[dst + 1] = btest(b, 2)
+			out[dst + 2] = btest(b, 4)
+			out[dst + 3] = btest(b, 8)
+			out[dst + 4] = btest(b, 16)
+			out[dst + 5] = btest(b, 32)
+			out[dst + 6] = btest(b, 64)
+			out[dst + 7] = btest(b, 128)
+			o += 1
+			dst += 8
+		end
+		local rem = count - dst + 1
+		if rem > 0 then
+			local b = readu8(buf, o)
+			local mask = 1
+			for _ = 1, rem do
+				out[dst] = btest(b, mask)
+				dst += 1
+				mask *= 2
+			end
+		end
+		return out, nextOff
+	end
+
+	return {
+		fixedSize = nil,
+		minSize = 2,
+		hasInstance = false,
+		encode = encode,
+		decode = if useRows then decodeRows else decodeBtest,
+	}
+end
+
+local function compileStringArray(maxArrayLen: number, maxStrLen: number, strCodec: any, useString: boolean)
+	local strEnc = strCodec.encode
+	local strDec = strCodec.decode
+
+	local function encode(buf: buffer, off: number, val: any, instances: { any }): number
+		if type(val) ~= "table" then
+			error(`Celer: expected table for array, got {typeof(val)}`)
+		end
+		local n = #val
+		if n > maxArrayLen then
+			error(`Celer: array length {n} exceeds limit {maxArrayLen}`)
+		end
+		writeu16(buf, off, n)
+		local o = off + 2
+		if n == 0 then
+			return o
+		end
+		local shortCap = if maxStrLen < 255 then maxStrLen else 255
+		local allShort = true
+		for i = 1, n do
+			local s = val[i]
+			if type(s) ~= "string" then
+				error(`Celer: expected string in string array, got {typeof(s)}`)
+			end
+			local slen = #s
+			if slen > maxStrLen then
+				error(`Celer: string length {slen} exceeds limit {maxStrLen}`)
+			end
+			if slen > shortCap then
+				allShort = false
+			end
+		end
+
+		if allShort then
+			writeu8(buf, o, 0)
+			o += 1
+			local i = 1
+			if useString then
+				while i <= n do
+					local j = i + STR_SLICE - 1
+					if j > n then
+						j = n
+					end
+					local sliceLen = j - i + 1
+					local packed = stringPack(getFmtS1(sliceLen), tableUnpack(val, i, j))
+					local plen = #packed
+					writeu32(buf, o, plen)
+					writestring(buf, o + 4, packed, plen)
+					o += 4 + plen
+					i = j + 1
+				end
+			else
+				while i <= n do
+					local j = i + STR_SLICE - 1
+					if j > n then
+						j = n
+					end
+					local sliceByteLen = 0
+					for k = i, j do
+						sliceByteLen += 1 + #val[k]
+					end
+					writeu32(buf, o, sliceByteLen)
+					o += 4
+					for k = i, j do
+						local s = val[k]
+						local slen = #s
+						writeu8(buf, o, slen)
+						if slen > 0 then
+							writestring(buf, o + 1, s, slen)
+						end
+						o += 1 + slen
+					end
+					i = j + 1
+				end
+			end
+			return o
+		end
+
+		writeu8(buf, o, 1)
+		o += 1
+		for i = 1, n do
+			o = strEnc(buf, o, val[i], instances)
+		end
+		return o
+	end
+
+	local function decode(buf: buffer, off: number, limit: number, instances: { any }?): ({ string }, number)
+		if off + 2 > limit then
+			error("Celer: buffer underrun")
+		end
+		local count = readu16(buf, off)
+		if count > maxArrayLen then
+			error(`Celer: decoded array length {count} exceeds limit {maxArrayLen}`)
+		end
+		local o = off + 2
+		if count == 0 then
+			return {}, o
+		end
+		if o + 1 > limit then
+			error("Celer: buffer underrun")
+		end
+		local mode = readu8(buf, o)
+		o += 1
+		if mode == 0 then
+			if o + count > limit then
+				error("Celer: buffer underrun")
+			end
+			if useString and count <= STR_SLICE then
+				if o + 4 > limit then
+					error("Celer: buffer underrun")
+				end
+				local sliceByteLen = readu32(buf, o)
+				o += 4
+				if sliceByteLen > limit - o or sliceByteLen < count or sliceByteLen > count * 256 then
+					error("Celer: invalid string slice length")
+				end
+				local raw = readstring(buf, o, sliceByteLen)
+				o += sliceByteLen
+				local out = { stringUnpack(getFmtS1(count), raw) }
+				if out[count + 1] ~= sliceByteLen + 1 then
+					error("Celer: corrupt string slice")
+				end
+				out[count + 1] = nil
+				for k = 1, count do
+					if #out[k] > maxStrLen then
+						error("Celer: decoded string exceeds limit")
+					end
+				end
+				return out, o
+			end
+			local out = tableCreate(count)
+			local idx = 1
+			while idx <= count do
+				local sliceLen = count - idx + 1
+				if sliceLen > STR_SLICE then
+					sliceLen = STR_SLICE
+				end
+				if o + 4 > limit then
+					error("Celer: buffer underrun")
+				end
+				local sliceByteLen = readu32(buf, o)
+				o += 4
+				if sliceByteLen > limit - o or sliceByteLen < sliceLen or sliceByteLen > sliceLen * 256 then
+					error("Celer: invalid string slice length")
+				end
+				if useString then
+					local raw = readstring(buf, o, sliceByteLen)
+					o += sliceByteLen
+					local tmp = { stringUnpack(getFmtS1(sliceLen), raw) }
+					if tmp[sliceLen + 1] ~= sliceByteLen + 1 then
+						error("Celer: corrupt string slice")
+					end
+					for k = 1, sliceLen do
+						if #tmp[k] > maxStrLen then
+							error("Celer: decoded string exceeds limit")
+						end
+					end
+					tableMove(tmp, 1, sliceLen, idx, out)
+					idx += sliceLen
+				else
+					local sliceEnd = o + sliceByteLen
+					for _ = 1, sliceLen do
+						if o + 1 > sliceEnd then
+							error("Celer: corrupt string slice")
+						end
+						local slen = readu8(buf, o)
+						if slen > maxStrLen then
+							error("Celer: decoded string exceeds limit")
+						end
+						local nextS = o + 1 + slen
+						if nextS > sliceEnd then
+							error("Celer: corrupt string slice")
+						end
+						out[idx] = if slen > 0 then readstring(buf, o + 1, slen) else ""
+						o = nextS
+						idx += 1
+					end
+					if o ~= sliceEnd then
+						error("Celer: corrupt string slice")
+					end
+				end
+			end
+			return out, o
+		elseif mode == 1 then
+			if o + count > limit then
+				error("Celer: buffer underrun")
+			end
+			local out = tableCreate(count)
+			for i = 1, count do
+				local s
+				s, o = strDec(buf, o, limit, instances)
+				out[i] = s
+			end
+			return out, o
+		end
+		error(`Celer: invalid string array mode {mode}`)
+	end
+
+	return {
+		fixedSize = nil,
+		minSize = 2,
+		hasInstance = false,
+		encode = encode,
+		decode = decode,
+	}
+end
+
+local function compileVector3Array(maxArrayLen: number, useVecBuiltin: boolean)
+	local writevec = if useVecBuiltin then (buffer :: any).writevectorf32x3 else nil
+	local readvec = if useVecBuiltin then (buffer :: any).readvectorf32x3 else nil
+
+	return {
+		fixedSize = nil,
+		minSize = 2,
+		hasInstance = false,
+		encode = function(buf: buffer, off: number, val: any): number
+			if type(val) ~= "table" then
+				error(`Celer: expected table for array, got {typeof(val)}`)
+			end
+			local n = #val
+			if n > maxArrayLen then
+				error(`Celer: array length {n} exceeds limit {maxArrayLen}`)
+			end
+			writeu16(buf, off, n)
+			local o = off + 2
+			if useVecBuiltin then
+				for i = 1, n do
+					local v = val[i]
+					if typeof(v) ~= "Vector3" then
+						error(`Celer: expected Vector3 in array, got {typeof(v)}`)
+					end
+					writevec(buf, o, v)
+					o += 12
+				end
+				return o
+			end
+			for i = 1, n do
+				local v = val[i]
+				if typeof(v) ~= "Vector3" then
+					error(`Celer: expected Vector3 in array, got {typeof(v)}`)
+				end
+				writef32(buf, o, v.X)
+				writef32(buf, o + 4, v.Y)
+				writef32(buf, o + 8, v.Z)
+				o += 12
+			end
+			return o
+		end,
+		decode = function(buf: buffer, off: number, limit: number): ({ Vector3 }, number)
+			if off + 2 > limit then
+				error("Celer: buffer underrun")
+			end
+			local count = readu16(buf, off)
+			if count > maxArrayLen then
+				error(`Celer: decoded array length {count} exceeds limit {maxArrayLen}`)
+			end
+			local o = off + 2
+			local nextOff = o + count * 12
+			if nextOff > limit then
+				error("Celer: buffer underrun")
+			end
+			local out = tableCreate(count)
+			if useVecBuiltin then
+				for i = 1, count do
+					out[i] = readvec(buf, o)
+					o += 12
+				end
+				return out, o
+			end
+			for i = 1, count do
+				out[i] = Vector3.new(readf32(buf, o), readf32(buf, o + 4), readf32(buf, o + 8))
+				o += 12
+			end
+			return out, o
+		end,
+	}
+end
+
+local function compileStringU8Map(maxMapLen: number, maxStrLen: number, strCodec: any, u8Codec: any, useString: boolean)
+	local strEnc = strCodec.encode
+	local strDec = strCodec.decode
+	local u8Enc = u8Codec.encode
+	local u8Dec = u8Codec.decode
+	local scratch = tableCreate(DICT_PAIR_SLICE * 2)
+
+	local function encode(buf: buffer, off: number, val: any, instances: { any }): number
+		if type(val) ~= "table" then
+			error(`Celer: expected table for map, got {typeof(val)}`)
+		end
+		local shortCap = if maxStrLen < 255 then maxStrLen else 255
+		local count = 0
+		local allShort = true
+		for k, v in val do
+			count += 1
+			if count > maxMapLen then
+				error(`Celer: map length {count} exceeds limit {maxMapLen}`)
+			end
+			if type(k) ~= "string" then
+				error(`Celer: expected string key in map, got {typeof(k)}`)
+			end
+			local klen = #k
+			if klen > maxStrLen then
+				error(`Celer: string key length {klen} exceeds limit {maxStrLen}`)
+			end
+			if klen > shortCap then
+				allShort = false
+			end
+			if type(v) ~= "number" then
+				error(`Celer: expected number value in map, got {typeof(v)}`)
+			end
+		end
+
+		writeu16(buf, off, count)
+		local o = off + 2
+		if count == 0 then
+			return o
+		end
+
+		if allShort then
+			writeu8(buf, o, 0)
+			o += 1
+			if useString then
+				local p = 0
+				for k, v in val do
+					local cv = if v ~= v then 0 else clamp(v, 0, 255)
+					p += 1
+					scratch[p * 2 - 1] = k
+					scratch[p * 2] = cv
+					if p == DICT_PAIR_SLICE then
+						local packed = stringPack(getFmtS1B(p), tableUnpack(scratch, 1, p * 2))
+						local plen = #packed
+						writeu32(buf, o, plen)
+						writestring(buf, o + 4, packed, plen)
+						o += 4 + plen
+						p = 0
+					end
+				end
+				if p > 0 then
+					local packed = stringPack(getFmtS1B(p), tableUnpack(scratch, 1, p * 2))
+					local plen = #packed
+					writeu32(buf, o, plen)
+					writestring(buf, o + 4, packed, plen)
+					o += 4 + plen
+				end
+			else
+				local kIter: any = nil
+				local remaining = count
+				while remaining > 0 do
+					local slicePairs = if remaining > DICT_PAIR_SLICE then DICT_PAIR_SLICE else remaining
+					local lenOff = o
+					o += 4
+					local startO = o
+					for _ = 1, slicePairs do
+						local k, v = next(val, kIter)
+						kIter = k
+						local klen = #k
+						writeu8(buf, o, klen)
+						if klen > 0 then
+							writestring(buf, o + 1, k, klen)
+						end
+						local cv = if v ~= v then 0 else clamp(v, 0, 255)
+						writeu8(buf, o + 1 + klen, cv)
+						o += 2 + klen
+					end
+					writeu32(buf, lenOff, o - startO)
+					remaining -= slicePairs
+				end
+			end
+			return o
+		end
+
+		writeu8(buf, o, 1)
+		o += 1
+		for k, v in val do
+			o = strEnc(buf, o, k, instances)
+			o = u8Enc(buf, o, v, instances)
+		end
+		return o
+	end
+
+	local function decode(buf: buffer, off: number, limit: number, instances: { any }?): ({ [string]: number }, number)
+		if off + 2 > limit then
+			error("Celer: buffer underrun")
+		end
+		local count = readu16(buf, off)
+		if count > maxMapLen then
+			error(`Celer: decoded map length {count} exceeds limit {maxMapLen}`)
+		end
+		local o = off + 2
+		if count == 0 then
+			return {}, o
+		end
+		if o + 1 > limit then
+			error("Celer: buffer underrun")
+		end
+		local mode = readu8(buf, o)
+		o += 1
+		local out: { [string]: number } = {}
+		if mode == 0 then
+			if o + count * 2 > limit then
+				error("Celer: buffer underrun")
+			end
+			local remaining = count
+			while remaining > 0 do
+				local slicePairs = if remaining > DICT_PAIR_SLICE then DICT_PAIR_SLICE else remaining
+				if o + 4 > limit then
+					error("Celer: buffer underrun")
+				end
+				local sliceByteLen = readu32(buf, o)
+				o += 4
+				if sliceByteLen > limit - o or sliceByteLen < slicePairs * 2 or sliceByteLen > slicePairs * 257 then
+					error("Celer: invalid map slice length")
+				end
+				if useString then
+					local raw = readstring(buf, o, sliceByteLen)
+					o += sliceByteLen
+					local tmp = { stringUnpack(getFmtS1B(slicePairs), raw) }
+					local expectedNext = slicePairs * 2 + 1
+					if tmp[expectedNext] ~= sliceByteLen + 1 then
+						error("Celer: corrupt map slice")
+					end
+					for p = 1, slicePairs do
+						local k = tmp[p * 2 - 1]
+						if #k > maxStrLen then
+							error("Celer: decoded map key exceeds limit")
+						end
+						out[k] = tmp[p * 2]
+					end
+				else
+					local sliceEnd = o + sliceByteLen
+					for _ = 1, slicePairs do
+						if o + 2 > sliceEnd then
+							error("Celer: corrupt map slice")
+						end
+						local klen = readu8(buf, o)
+						if klen > maxStrLen then
+							error("Celer: decoded map key exceeds limit")
+						end
+						local valOff = o + 1 + klen
+						if valOff + 1 > sliceEnd then
+							error("Celer: corrupt map slice")
+						end
+						local k = if klen > 0 then readstring(buf, o + 1, klen) else ""
+						out[k] = readu8(buf, valOff)
+						o = valOff + 1
+					end
+					if o ~= sliceEnd then
+						error("Celer: corrupt map slice")
+					end
+				end
+				remaining -= slicePairs
+			end
+			return out, o
+		elseif mode == 1 then
+			if o + count * 2 > limit then
+				error("Celer: buffer underrun")
+			end
+			for _ = 1, count do
+				local k, v
+				k, o = strDec(buf, o, limit, instances)
+				v, o = u8Dec(buf, o, limit, instances)
+				out[k] = v
+			end
+			return out, o
+		end
+		error(`Celer: invalid map mode {mode}`)
+	end
+
+	return {
+		fixedSize = nil,
+		minSize = 2,
+		hasInstance = false,
+		encode = encode,
+		decode = decode,
+	}
+end
+
+function Collections.compileArray(elemCodec: any, config: any, hints: any, structsMod: any)
+	local maxArrayLen = math.min(config.MaxArrayLength, 65535)
+	local primKind = elemCodec.primKind
+
+	if primKind == "u8" then
+		return compileU8Array(maxArrayLen, hints.useStringForU8Array == true)
+	elseif primKind == "bool" then
+		return compileBoolArray(maxArrayLen, hints.useRowsForBoolDecode == true)
+	elseif primKind == "str" then
+		return compileStringArray(maxArrayLen, config.MaxStringLength, elemCodec, hints.useStringForStringArray == true)
+	elseif primKind == "v3" then
+		return compileVector3Array(maxArrayLen, hints.hasVector3Builtin == true)
+	elseif elemCodec.isAllU8 and structsMod ~= nil then
+		return structsMod.compileU8StructArray(elemCodec, config, hints)
+	end
+
+	local enc = elemCodec.encode
+	local dec = elemCodec.decode
+	local elemMin = elemCodec.minSize
+	return {
+		fixedSize = nil,
+		minSize = 2,
+		hasInstance = elemCodec.hasInstance,
+		encode = function(buf: buffer, off: number, val: any, instances: { any }): number
+			if type(val) ~= "table" then
+				error(`Celer: expected table for array, got {typeof(val)}`)
+			end
+			local n = #val
+			if n > maxArrayLen then
+				error(`Celer: array length {n} exceeds limit {maxArrayLen}`)
+			end
+			writeu16(buf, off, n)
+			local o = off + 2
+			for i = 1, n do
+				o = enc(buf, o, val[i], instances)
+			end
+			return o
+		end,
+		decode = function(buf: buffer, off: number, limit: number, instances: { any }?): ({ any }, number)
+			if off + 2 > limit then
+				error("Celer: buffer underrun")
+			end
+			local count = readu16(buf, off)
+			if count > maxArrayLen then
+				error(`Celer: decoded array length {count} exceeds limit {maxArrayLen}`)
+			end
+			local o = off + 2
+			if o + count * elemMin > limit then
+				error("Celer: buffer underrun")
+			end
+			local out = tableCreate(count)
+			for i = 1, count do
+				local item
+				item, o = dec(buf, o, limit, instances)
+				out[i] = item
+			end
+			return out, o
+		end,
+	}
+end
+
+function Collections.compileMap(keyCodec: any, valCodec: any, config: any, hints: any)
+	local maxMapLen = math.min(config.MaxMapLength, 65535)
+	if keyCodec.primKind == "str" and valCodec.primKind == "u8" then
+		return compileStringU8Map(
+			maxMapLen,
+			config.MaxStringLength,
+			keyCodec,
+			valCodec,
+			hints.useStringForDict == true
+		)
+	end
+
+	local encK = keyCodec.encode
+	local decK = keyCodec.decode
+	local encV = valCodec.encode
+	local decV = valCodec.decode
+	local pairMin = keyCodec.minSize + valCodec.minSize
+	local hasInstance = keyCodec.hasInstance or valCodec.hasInstance
+
+	return {
+		fixedSize = nil,
+		minSize = 2,
+		hasInstance = hasInstance,
+		encode = function(buf: buffer, off: number, val: any, instances: { any }): number
+			if type(val) ~= "table" then
+				error(`Celer: expected table for map, got {typeof(val)}`)
+			end
+			local count = 0
+			local o = off + 2
+			for k, v in val do
+				count += 1
+				if count > maxMapLen then
+					error(`Celer: map length {count} exceeds limit {maxMapLen}`)
+				end
+				o = encK(buf, o, k, instances)
+				o = encV(buf, o, v, instances)
+			end
+			writeu16(buf, off, count)
+			return o
+		end,
+		decode = function(buf: buffer, off: number, limit: number, instances: { any }?): ({ [any]: any }, number)
+			if off + 2 > limit then
+				error("Celer: buffer underrun")
+			end
+			local count = readu16(buf, off)
+			if count > maxMapLen then
+				error(`Celer: decoded map length {count} exceeds limit {maxMapLen}`)
+			end
+			local o = off + 2
+			if o + count * pairMin > limit then
+				error("Celer: buffer underrun")
+			end
+			local out: { [any]: any } = {}
+			for _ = 1, count do
+				local k, v
+				k, o = decK(buf, o, limit, instances)
+				if k == nil or k ~= k then
+					error("Celer: invalid nil or NaN map key")
+				end
+				v, o = decV(buf, o, limit, instances)
+				out[k] = v
+			end
+			return out, o
+		end,
+	}
+end
+
+return Collections
