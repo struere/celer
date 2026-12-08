@@ -222,3 +222,32 @@ Measured before/after codec optimization wins (same 250-msg frame bench):
 
 Done when the specs pass on source and minified builds (CI) and the Lune
 bench numbers are recorded in this file.
+
+## Milestone 2 additions & receive-mode benchmark
+
+Added Roblox datatype codecs (`Color3`, `Color3F32`, `BrickColor`, `UDim`,
+`UDim2`, `NumberRange`, `Rect`, `Vector3int16`, `Vector2int16`, `Region3int16`,
+`Faces`, `Axes`), quantized numeric codecs (`NumberF16`, `Vector3F16`,
+`Vector2F16`, `CFrameF16`, `Data.fixed(min, max, bits)`), bounded constructors
+(`Data.string`, `Data.buffer`, `Data.array(elem, max, min?)`, `Data.map`),
+`Data.tuple(...)`, tagged `Data.union(tagField, variants)`, and opt-in
+low-allocation receive modes:
+
+- `Data.columns(structSchema, maxLen?)`: Struct-of-Arrays columnar encoding
+  (`u16 count` followed by packed columns).
+- `Data.refilled(schema)`: wire- and schema-hash-transparent wrapper over a
+  struct or struct array that refills persistent tables in place across frames.
+- `Data.view(structSchema, maxLen?)`: wire- and schema-hash-transparent
+  read-only buffer view over fixed-size struct arrays (`len`, `get`, `readInto`,
+  `toTable`).
+
+Measured Entities receive modes (`lune run benchmarks/throughput.luau`, 250 sends
+× 100 six-u8 entities per frame, median over 50 frames):
+
+|Receive Mode|Bytes/msg|Interpreted (ms/fr)|Interpreted FPS|`@native` (ms/fr)|`@native` FPS|
+|---|---:|---:|---:|---:|---:|
+|`{Entity}` (AoS)|603.0|31.251|32.0|8.297|120.5|
+|`Data.refilled({Entity})`|603.0|30.112|33.2|4.893|204.4|
+|`Data.view(Entity)`|603.0|16.880|59.2|2.663|375.5|
+|`Data.view(Entity)` + `get("x")`|603.0|28.508|35.1|6.313|158.4|
+|`Data.columns(Entity)`|603.0|5.683|176.0|4.192|238.6|

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Milestone 2 datatypes, schema combinators, and low-allocation receive modes:
+  - Roblox datatype codecs (`Color3`, `Color3F32`, `BrickColor`, `UDim`, `UDim2`, `NumberRange` with inverted/NaN guard, `Rect`, `Vector3int16`, `Vector2int16`, `Region3int16`, `Faces` LUT, `Axes` LUT) in `Codecs/Roblox.luau`.
+  - IEEE-754 float16 (`NumberF16`, `Vector3F16`, `Vector2F16`, `CFrameF16`) and fixed-point quantization (`Data.fixed(min, max, bits)`) in `Codecs/Quantized.luau`.
+  - Bounded schema constructors (`Data.string`, `Data.buffer`, `Data.array` with optional `minLen`, `Data.map`), `Data.tuple(...)`, and tagged `Data.union(tagField, variants)`.
+  - Opt-in low-allocation receive modes (`Data.columns`, `Data.refilled`, `Data.view`) in `Codecs/ReceiveModes.luau`, specs in `tests/Spec/datatypes.spec.luau`, `combinators.spec.luau`, and `receive_modes.spec.luau`, and receive-mode benchmarks in `benchmarks/throughput.luau`.
 - Milestone 1 runtime-schema networking implementation:
   - Public API (`register`, `Data`, `FireClient`/`FireClients`/`FireAllClients`/`FireAllExcept`/`FireServer`, `OnServerEvent`/`OnClientEvent`, `Response`, `InvokeServer`/`InvokeClient`, `Unreliable`, `flush`, `SetRateLimit`, `SetResponseTimeout`) and configuration defaults (`Config`).
   - Schema descriptors (`NumberU8/U16/U32`, `NumberI8/I16/I32`, `NumberF32/F64`, `Boolean`, `String`, `Buffer`, `Vector3F32`, `Vector2F32`, `CFrameF32`, `Instance`, `EnumItem`, `optional`, `literal`, arrays, string-keyed structs, maps) with deterministic canonicalization and FNV-1a schema hashing.

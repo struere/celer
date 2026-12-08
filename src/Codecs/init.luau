@@ -8,6 +8,7 @@ local Roblox = require(script.Roblox)
 local Quantized = require(script.Quantized)
 local Structs = require(script.Structs)
 local Collections = require(script.Collections)
+local ReceiveModes = require(script.ReceiveModes)
 
 local clock = os.clock
 
@@ -267,6 +268,41 @@ function Codecs.compile(schema: any, config: any, hints: any): any
 				end
 			end
 			return Structs.compileUnion(tagField, names, compiled)
+		elseif a == "columns" then
+			local keys: { string } = schema.keys
+			local fieldCodecs = table.create(#keys)
+			for i = 1, #keys do
+				fieldCodecs[i] = Codecs.compile(schema.struct[keys[i]], config, hints)
+			end
+			return ReceiveModes.compileColumns(keys, fieldCodecs, schema.maxLen, config, hints)
+		elseif a == "refilled" then
+			local keys = {}
+			for k in schema.struct do
+				keys[#keys + 1] = k
+			end
+			table.sort(keys)
+			local fieldCodecs = table.create(#keys)
+			for i = 1, #keys do
+				fieldCodecs[i] = Codecs.compile(schema.struct[keys[i]], config, hints)
+			end
+			local baseStruct = Structs.compile(keys, fieldCodecs)
+			if schema.mode == "struct" then
+				return ReceiveModes.compileRefilledStruct(keys, fieldCodecs, baseStruct)
+			end
+			local maxLen = math.min(schema.maxLen or config.MaxArrayLength, 65535)
+			local minLen = schema.minLen or 0
+			local arrayCodec = Collections.compileArray(baseStruct, config, hints, Structs, maxLen, minLen)
+			return ReceiveModes.compileRefilledArray(keys, fieldCodecs, baseStruct, arrayCodec, maxLen, minLen)
+		elseif a == "view" then
+			local keys: { string } = schema.keys
+			local fieldCodecs = table.create(#keys)
+			for i = 1, #keys do
+				fieldCodecs[i] = Codecs.compile(schema.struct[keys[i]], config, hints)
+			end
+			local baseStruct = Structs.compile(keys, fieldCodecs)
+			local maxLen = math.min(schema.maxLen or config.MaxArrayLength, 65535)
+			local arrayCodec = Collections.compileArray(baseStruct, config, hints, Structs, maxLen, 0)
+			return ReceiveModes.compileView(keys, fieldCodecs, baseStruct, arrayCodec, maxLen)
 		end
 		local prim = Primitives.get(a, config, hints)
 		if prim ~= nil then

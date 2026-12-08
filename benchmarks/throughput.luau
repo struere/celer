@@ -513,6 +513,174 @@ local function printComparison(label: string, autoRes: { any }, strRes: { any }?
 	end
 end
 
+local function runReceiveModeBench(codegenEnabled: boolean)
+	local env = makeBenchEnv()
+	local sLoader = makeLoader({ game = env.serverGame, task = task, Instance = env.Instance }, codegenEnabled)
+	local cLoader = makeLoader({ game = env.clientGame, task = task, Instance = env.Instance }, codegenEnabled)
+
+	local Server = sLoader:require("src/init.luau")
+	local Client = cLoader:require("src/init.luau")
+	Server.Config.MaxPacketSize = 2_000_000
+	Client.Config.MaxPacketSize = 2_000_000
+
+	local function makeEntStruct(D: any)
+		return {
+			id = D.NumberU8,
+			x = D.NumberU8,
+			y = D.NumberU8,
+			z = D.NumberU8,
+			vx = D.NumberU8,
+			vy = D.NumberU8,
+		}
+	end
+
+	local rng = makeRng(0xE1717100)
+	local aosPayload = table.create(100)
+	local colPayload = {
+		id = table.create(100),
+		x = table.create(100),
+		y = table.create(100),
+		z = table.create(100),
+		vx = table.create(100),
+		vy = table.create(100),
+	}
+	for i = 1, 100 do
+		local row = {
+			id = rng.nextInt(0, 255),
+			x = rng.nextInt(0, 255),
+			y = rng.nextInt(0, 255),
+			z = rng.nextInt(0, 255),
+			vx = rng.nextInt(0, 255),
+			vy = rng.nextInt(0, 255),
+		}
+		aosPayload[i] = row
+		colPayload.id[i] = row.id
+		colPayload.x[i] = row.x
+		colPayload.y[i] = row.y
+		colPayload.z[i] = row.z
+		colPayload.vx[i] = row.vx
+		colPayload.vy[i] = row.vy
+	end
+
+	local modes = {
+		{
+			name = "Entities (AoS)",
+			sSchema = { makeEntStruct(Server.Data) },
+			cSchema = { makeEntStruct(Client.Data) },
+			payload = aosPayload,
+			readField = false,
+			readCol = false,
+		},
+		{
+			name = "Entities (refilled)",
+			sSchema = Server.Data.refilled({ makeEntStruct(Server.Data) }),
+			cSchema = { makeEntStruct(Client.Data) },
+			payload = aosPayload,
+			readField = false,
+			readCol = false,
+		},
+		{
+			name = "Entities (view)",
+			sSchema = Server.Data.view(makeEntStruct(Server.Data)),
+			cSchema = { makeEntStruct(Client.Data) },
+			payload = aosPayload,
+			readField = false,
+			readCol = false,
+		},
+		{
+			name = "Entities (view+get)",
+			sSchema = Server.Data.view(makeEntStruct(Server.Data)),
+			cSchema = { makeEntStruct(Client.Data) },
+			payload = aosPayload,
+			readField = true,
+			readCol = false,
+		},
+		{
+			name = "Entities (columns)",
+			sSchema = Server.Data.columns(makeEntStruct(Server.Data)),
+			cSchema = Client.Data.columns(makeEntStruct(Client.Data)),
+			payload = colPayload,
+			readField = false,
+			readCol = true,
+		},
+	}
+
+	local results = {}
+	for idx, m in modes do
+		local evName = `EntMode_{idx}`
+		local evS = Server:register(evName, m.sSchema)
+		local evC = Client:register(evName, m.cSchema)
+
+		local received = 0
+		local sink = 0
+		if m.readField then
+			evS.OnServerEvent:Connect(function(_p: any, v: any)
+				received += 1
+				for i = 1, v:len() do
+					sink += v:get(i, "x")
+				end
+			end)
+		elseif m.readCol then
+			evS.OnServerEvent:Connect(function(_p: any, cols: any)
+				received += 1
+				local xs = cols.x
+				for i = 1, #xs do
+					sink += xs[i]
+				end
+			end)
+		else
+			evS.OnServerEvent:Connect(function()
+				received += 1
+			end)
+		end
+
+		for _ = 1, WARMUP_FRAMES do
+			for _ = 1, PAYLOADS_PER_FRAME do
+				evC:FireServer(m.payload)
+			end
+			Client:flush()
+			env.stepServerHeartbeat()
+		end
+		assert(received == WARMUP_FRAMES * PAYLOADS_PER_FRAME and sink >= 0)
+
+		local pktBytes = env.getLastPacketBytes()
+		local bytesPerMsg = (pktBytes - 2) / PAYLOADS_PER_FRAME
+		local frameTimes = table.create(MEASURE_FRAMES)
+		local gcBefore = gcinfo()
+		for _f = 1, MEASURE_FRAMES do
+			received = 0
+			local t0 = os.clock()
+			for _ = 1, PAYLOADS_PER_FRAME do
+				evC:FireServer(m.payload)
+			end
+			Client:flush()
+			env.stepServerHeartbeat()
+			frameTimes[_f] = (os.clock() - t0) * 1000
+			assert(received == PAYLOADS_PER_FRAME)
+		end
+		local gcDeltaKB = (gcinfo() - gcBefore) / MEASURE_FRAMES
+		local medMs = median(frameTimes)
+		results[#results + 1] = {
+			name = m.name,
+			medianMs = medMs,
+			fps = 1000 / medMs,
+			bytesPerMsg = bytesPerMsg,
+			gcDeltaKB = gcDeltaKB,
+		}
+	end
+	return results
+end
+
+local function printReceiveComparison(label: string, rows: { any })
+	print(`\n=== {label} ===`)
+	print(string.format("%-20s | %9s | %7s | %9s | %8s", "Mode", "auto (ms)", "FPS", "Bytes/msg", "GC KB/fr"))
+	print(string.rep("-", 65))
+	for i = 1, #rows do
+		local r = rows[i]
+		print(string.format("%-20s | %9.3f | %7.1f | %9.1f | %8.1f", r.name, r.medianMs, r.fps, r.bytesPerMsg, r.gcDeltaKB))
+	end
+end
+
 local interpAuto, interpStr, interpLoop, interpProbe = runBenchSuite(false)
 local nativeAuto, nativeStr, nativeLoop, nativeProbe = runBenchSuite(true)
 
@@ -520,3 +688,8 @@ printProbe("Interpreted", interpProbe)
 printProbe("Native @native", nativeProbe)
 printComparison("Interpreted (codegenEnabled = false)", interpAuto, interpStr, interpLoop)
 printComparison("Native @native (codegenEnabled = true)", nativeAuto, nativeStr, nativeLoop)
+
+local interpModes = runReceiveModeBench(false)
+local nativeModes = runReceiveModeBench(true)
+printReceiveComparison("Entities Receive Modes — Interpreted", interpModes)
+printReceiveComparison("Entities Receive Modes — Native @native", nativeModes)

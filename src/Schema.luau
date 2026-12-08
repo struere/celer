@@ -281,6 +281,77 @@ function Data.union(tagField: string, variants: { [string]: any }): any
 	})
 end
 
+function Data.columns(structSchema: any, maxLen: number?): any
+	local kind, keys = classifyInternal(structSchema, 0, Config.MaxSchemaDepth)
+	if kind ~= "struct" then
+		error("Celer: Data.columns requires a string-keyed struct schema")
+	end
+	if maxLen ~= nil and (not isNonNegInt(maxLen) or maxLen > 65535) then
+		error("Celer: Data.columns maxLen must be an integer in 0..65535")
+	end
+	return table.freeze({
+		[SCHEMA_KEY] = "columns",
+		struct = structSchema,
+		keys = table.freeze(keys),
+		maxLen = maxLen,
+	})
+end
+
+function Data.refilled(innerSchema: any): any
+	local kind, a = classifyInternal(innerSchema, 0, Config.MaxSchemaDepth)
+	if kind == "struct" then
+		return table.freeze({
+			[SCHEMA_KEY] = "refilled",
+			inner = innerSchema,
+			mode = "struct",
+			struct = innerSchema,
+		})
+	elseif kind == "array" then
+		local elemKind = classifyInternal(a, 1, Config.MaxSchemaDepth)
+		if elemKind ~= "struct" then
+			error("Celer: Data.refilled array element must be a struct schema")
+		end
+		return table.freeze({
+			[SCHEMA_KEY] = "refilled",
+			inner = innerSchema,
+			mode = "array",
+			struct = a,
+			minLen = 0,
+			maxLen = nil,
+		})
+	elseif kind == "descriptor" and a == "barr" then
+		local elemKind = classifyInternal(innerSchema.elem, 1, Config.MaxSchemaDepth)
+		if elemKind ~= "struct" then
+			error("Celer: Data.refilled array element must be a struct schema")
+		end
+		return table.freeze({
+			[SCHEMA_KEY] = "refilled",
+			inner = innerSchema,
+			mode = "array",
+			struct = innerSchema.elem,
+			minLen = innerSchema.minLen,
+			maxLen = innerSchema.maxLen,
+		})
+	end
+	error("Celer: Data.refilled requires a struct or array-of-struct schema")
+end
+
+function Data.view(structSchema: any, maxLen: number?): any
+	local kind, keys = classifyInternal(structSchema, 0, Config.MaxSchemaDepth)
+	if kind ~= "struct" then
+		error("Celer: Data.view requires a fixed-size struct schema")
+	end
+	if maxLen ~= nil and (not isNonNegInt(maxLen) or maxLen > 65535) then
+		error("Celer: Data.view maxLen must be an integer in 0..65535")
+	end
+	return table.freeze({
+		[SCHEMA_KEY] = "view",
+		struct = structSchema,
+		keys = table.freeze(keys),
+		maxLen = maxLen,
+	})
+end
+
 local function canonicalizeInto(schema: any, parts: { string }, depth: number, maxDepth: number)
 	local kind, a, b = classifyInternal(schema, depth, maxDepth)
 	if kind == "descriptor" then
@@ -340,6 +411,24 @@ local function canonicalizeInto(schema: any, parts: { string }, depth: number, m
 				else
 					canonicalizeInto(vSchema, parts, depth + 1, maxDepth)
 				end
+			end
+			parts[#parts + 1] = ")"
+		elseif a == "columns" then
+			parts[#parts + 1] = "cols("
+			canonicalizeInto(schema.struct, parts, depth + 1, maxDepth)
+			if schema.maxLen ~= nil then
+				parts[#parts + 1] = `,{schema.maxLen}`
+			end
+			parts[#parts + 1] = ")"
+		elseif a == "refilled" then
+			-- Wire and schema-hash transparent with its wrapped schema.
+			canonicalizeInto(schema.inner, parts, depth, maxDepth)
+		elseif a == "view" then
+			-- Wire and schema-hash transparent with `{ struct }` or `Data.array(struct, maxLen)`.
+			parts[#parts + 1] = "arr("
+			canonicalizeInto(schema.struct, parts, depth + 1, maxDepth)
+			if schema.maxLen ~= nil then
+				parts[#parts + 1] = `,0,{schema.maxLen}`
 			end
 			parts[#parts + 1] = ")"
 		else
