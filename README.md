@@ -95,18 +95,19 @@ of 4.
 
 |Test|Courier|QuickNet|QuickNet² 0.6.2|Celer|
 |---|---|---|---|---|
-|Booleans|222|198.5|224|220|
-|Dict|88|92.5|92.5|**104**|
-|Entities|**168**|134|150|161|
-|Numbers|184|184|208|208|
-|Strings|57.5|58|67.5|71.5|
-|Vectors|224|228|232|232|
+|Booleans|224|204|222|228|
+|Dict|100.5|98|100|114|
+|Entities|176|143|164|170.5|
+|Numbers|198|194.5|212|216|
+|Strings|64|61|71.5|76|
+|Vectors|228|222|228|226|
 
-Celer wins Dict, leads Strings by one step, and draws Booleans, Numbers and
-Vectors (Booleans and Vectors at the frame cap). Courier leads Entities
-because its generated code decodes with the field names written in; a
-runtime schema cannot do that on a Roblox client, and the receive modes below
-are the way past it. Every run and the measurements behind this are in
+Celer wins Dict (+13.5) and Strings (+4.5), leads Numbers (+4, with 0 vs 1,024
+bytes per message client allocation) and Booleans (+4 median / +7.2 mean, near
+the 240 frame cap), and draws Vectors at the cap. Courier still leads Entities by
+5.5 because its generated code writes literal field names into bytecode; Celer
+beats QuickNet² by 6.5 and the receive modes below go past that floor. Every run
+and the measurements behind this are in
 [docs/DESIGN.md](docs/DESIGN.md#studio-results).
 
 ## Large struct arrays
@@ -117,12 +118,12 @@ fields, 250 messages a frame, `@native` ms per frame from the Lune benchmark):
 
 | Schema | ms/frame | What the listener gets |
 | --- | ---: | --- |
-| `{ Entity }` | 4.5 | a new array of new tables |
-| `Data.refilled({ Entity })` | 2.4 | the same tables, refilled: copy what you keep |
-| `Data.columns(Entity)` | 2.4 | one array per field (a different wire format) |
-| `Data.view(Entity)` | 1.2 | a read-only view of the buffer, decoded on `get` |
+| `{ Entity }` | 3.8 | a new array of new tables |
+| `Data.refilled({ Entity })` | 2.2 | the same tables, refilled: copy what you keep |
+| `Data.columns(Entity)` | 2.3 | one array per field (a different wire format) |
+| `Data.view(Entity)` | 1.0 | a read-only view of the buffer, decoded on `get` |
 
-Reading one field of every element through a view costs 2.9 ms in total.
+Reading one field of every element through a view costs 2.7 ms in total.
 
 ## Docs
 

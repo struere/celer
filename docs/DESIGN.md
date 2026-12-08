@@ -197,35 +197,48 @@ QuickNet²).
 ## Studio results
 
 Courier's throughput bench in Roblox Studio, FPS, 10 runs in one session
-(4 rounds each) with the previous build (`7af30d9`) loaded beside it. Median,
-then every run. Higher is better; Studio caps at 240 and the bench counts in
-steps of 4.
+(4 rounds each) with `29d750d` loaded beside it (`HEAD` = `8d62bbf`). Median,
+then every run and mean. Higher is better; Studio caps at 240 and the bench
+counts in steps of 4.
 
-|Test|Courier|QuickNet|QuickNet² 0.6.2|Celer `7af30d9`|Celer|
+|Test|Courier|QuickNet|QuickNet² 0.6.2|Celer `29d750d`|Celer|
 |---|---|---|---|---|---|
-|Booleans|222|198.5|224|224|220|
-|Dict|88|92.5|92.5|102|**104**|
-|Entities|**168**|134|150|163.5|161|
-|Numbers|184|184|208|210|208|
-|Strings|57.5|58|67.5|70.5|71.5|
-|Vectors|224|228|232|232|232|
+|Booleans|224|204|222|226|**228**|
+|Dict|100.5|98|100|112|**114**|
+|Entities|**176**|143|164|172|170.5|
+|Numbers|198|194.5|212|206|**216**|
+|Strings|64|61|71.5|74|**76**|
+|Vectors|228|222|228|228|226|
 
-Every run, Celer: Booleans 212, 232, 220, 220, 220, 228, 220, 216, 240, 232;
-Dict 105, 108, 102, 102, 101, 102, 106, 104, 106, 104; Entities 164, 160, 160,
-164, 161, 157, 164, 164, 161, 161; Numbers 201, 212, 208, 176, 212, 204, 208,
-212, 208, 196; Strings 71, 72, 68, 59, 74, 72, 75, 75, 66, 70; Vectors 236,
-228, 236, 220, 228, 232, 232, 236, 232, 216. Celer `7af30d9`: Booleans 232,
-224, 228, 216, 224, 204, 224, 220, 236, 224; Dict 100, 104, 96, 104, 97, 102,
-98, 102, 108, 110; Entities 163, 164, 164, 164, 160, 160, 164, 161, 164, 160;
-Numbers 204, 212, 212, 220, 216, 201, 201, 208, 204, 212; Strings 71, 71, 69,
-71, 69, 68, 71, 66, 70, 72; Vectors 232, 224, 240, 204, 232, 232, 240, 228,
-232, 224.
+Every run, Celer (`8d62bbf`): Booleans 224, 240, 224, 232, 236, 236, 228, 228,
+228, 224 (mean 230.0); Dict 108, 116, 110, 114, 114, 116, 114, 97, 106, 114
+(mean 110.9); Entities 173, 169, 164, 161, 176, 173, 172, 168, 172, 169 (mean
+169.7); Numbers 220, 220, 216, 216, 224, 224, 205, 216, 216, 204 (mean 216.1);
+Strings 75, 76, 76, 76, 77, 76, 79, 72, 75, 76 (mean 75.8); Vectors 236, 220,
+232, 232, 220, 216, 224, 236, 208, 228 (mean 225.2). Celer `29d750d`: Booleans
+228, 236, 212, 232, 224, 228, 212, 224, 216, 232 (mean 224.4); Dict 114, 112,
+110, 110, 112, 112, 110, 112, 102, 112 (mean 110.6); Entities 172, 172, 165,
+166, 173, 172, 169, 172, 172, 172 (mean 170.5); Numbers 200, 204, 208, 200, 212,
+224, 204, 204, 220, 212 (mean 208.8); Strings 74, 70, 74, 76, 76, 76, 75, 72,
+71, 74 (mean 73.8); Vectors 228, 236, 236, 228, 228, 228, 232, 236, 228, 228
+(mean 230.8).
 
-Against the best other library: Dict is a win (+11.5). Strings leads by 4,
-one bench step, which is not a clear win. Booleans, Numbers and Vectors are
-draws: Booleans and Vectors sit at the frame cap, and Numbers is level with
-QuickNet², which allocates the same 1,036 bytes a message. Entities trails
-Courier by 7, for the reason below.
+Client bytes allocated per message: `0` on Booleans, Entities, Numbers and
+Vectors; `2,011` on Dict (`8,298` for QuickNet², `1,954` for Courier); `3,310`
+on Strings (`13,562` for QuickNet², `3,228` for Courier).
+
+Against the best other library: Dict is a clear win (+13.5 median / +10.0 mean
+over Courier, 95% CI `[+5.9, +13.5]`; +14.0 median over QuickNet²). Strings is a
+win (+4.5 median / +3.9 mean over QuickNet², 95% CI `[+2.4, +5.4]`, with 0/10
+load-probe misfires after splitting the string-array probe). Numbers leads
+QuickNet² by +4.0 median (+3.3 mean, 95% CI `[-0.1, +6.8]`; +10.0 median / +7.3
+mean over `29d750d`, 95% CI `[+1.6, +12.5]`) with 0 vs 1,024 client bytes
+allocated per message (and led by +9.5 median / +8.2 mean, 95% CI `[+4.7, +11.5]`,
+in the dedicated 10-run Numbers A/B). Booleans leads Courier by +4.0 median
+(+7.2 mean, 95% CI `[+4.0, +10.4]`) near the 240 FPS cap, and Vectors draws at
+the cap. Entities beats QuickNet² by +6.5 and trails Courier by 5.5 because of
+Courier's generated literal keys (see below; `Data.view`, `Data.columns` and
+`Data.refilled` go past that floor).
 
 ## Lune benchmark results
 
@@ -237,28 +250,31 @@ pinned to the performance cores. The data is in
 
 |Test|Bytes/msg|Interpreted ms/frame (P10-P90)|FPS|Alloc KB/frame|`@native` ms/frame (P10-P90)|FPS|Alloc KB/frame|
 |---|---:|---:|---:|---:|---:|---:|---:|
-|Booleans|128|10.31 (9.99-10.78)|97|4,000|1.79 (1.59-2.06)|559|4,000|
-|Entities|603|13.54 (13.17-14.17)|74|7,750|4.30 (3.97-4.73)|232|7,750|
-|Strings|3268|5.91 (5.63-6.50)|169|1,200|5.78 (5.49-6.23)|173|1,200|
-|Numbers|1003|3.21 (2.82-3.52)|311|4,250|2.66 (2.37-3.02)|376|4,250|
-|Dict|1956|11.49 (11.10-12.03)|87|2,000|5.83 (5.53-6.19)|172|2,000|
-|Vectors|1203|3.64 (3.48-3.95)|275|400|0.88 (0.77-1.08)|1140|400|
+|Booleans|127|8.77 (8.60-9.02)|114|4,000|1.82 (1.61-2.06)|550|4,000|
+|Entities|602|6.75 (6.56-7.44)|148|8,000|3.76 (3.61-3.95)|266|8,000|
+|Strings|3267|5.41 (5.23-5.70)|185|1,200|4.86 (4.60-5.17)|206|1,200|
+|Numbers|1002|3.35 (3.11-3.61)|299|4,000|3.06 (2.83-3.28)|327|4,000|
+|Dict|1955|10.11 (9.77-10.43)|99|2,000|5.71 (5.48-5.96)|175|2,050|
+|Vectors|1202|3.51 (3.34-3.74)|285|400|0.80 (0.69-0.95)|1251|400|
 
 |Receive mode|Bytes/msg|Interpreted ms/frame (P10-P90)|FPS|Alloc KB/frame|`@native` ms/frame (P10-P90)|FPS|Alloc KB/frame|
 |---|---:|---:|---:|---:|---:|---:|---:|
-|`{Entity}`|603|13.40 (12.93-13.84)|75|7,750|4.46 (4.13-4.80)|224|7,750|
-|`Data.refilled({Entity})`|603|11.32 (11.11-11.57)|88|0|2.41 (2.34-2.53)|415|0|
-|`Data.view(Entity)`|603|6.78 (6.63-7.00)|147|74|1.16 (1.11-1.28)|863|75|
-|`Data.view(Entity)` + `get("x")`|603|11.87 (11.57-12.25)|84|74|2.89 (2.78-3.08)|346|74|
-|`Data.columns(Entity)`|603|3.27 (3.06-3.58)|306|2,500|2.45 (2.25-2.71)|409|2,500|
+|`{Entity}`|602|6.74 (6.59-7.13)|149|8,000|3.75 (3.61-3.97)|267|8,000|
+|`Data.refilled({Entity})`|602|7.60 (7.46-7.73)|132|0|2.22 (2.12-2.36)|450|0|
+|`Data.view(Entity)`|602|3.10 (2.96-3.21)|323|74|1.03 (0.97-1.16)|969|74|
+|`Data.view(Entity)` + `get("x")`|602|8.01 (7.87-8.28)|125|75|2.75 (2.62-2.90)|364|74|
+|`Data.columns(Entity)`|602|3.04 (2.84-3.27)|329|2,500|2.28 (2.04-2.52)|439|2,500|
 
 |Event|Bytes/msg|Interpreted ms/frame (P10-P90)|FPS|Alloc KB/frame|`@native` ms/frame (P10-P90)|FPS|Alloc KB/frame|
 |---|---:|---:|---:|---:|---:|---:|---:|
-|5 x `NumberU8`|6|0.40 (0.39-0.47)|2473|0|0.12 (0.12-0.14)|8547|0|
+|5 x `NumberU8`|5|0.35 (0.34-0.40)|2863|0|0.08 (0.08-0.10)|12048|0|
 
 Load-time probe picks for these runs: interpreted uses the string paths for u8
-and string arrays, the unpack decoder for string-to-u8 maps, and rows for
-booleans; `@native` uses the string path for u8 arrays only.
+and string arrays, LUT encode and `string.byte` decode for six-u8 structs, loop
+encode and unpack decode for string-to-u8 maps, and trees + rows for booleans;
+`@native` uses the 512-byte `string.char` / `string.byte` paths for u8 arrays
+and `string.unpack` for string-array decoding (after splitting the encode and
+decode probes, cutting `@native` Strings from 5.78 to 4.86 ms).
 
 Allocation is for both sides together. These are one full run on a quiet
 machine: code that had not changed ran 10-20% faster than in the previous
@@ -433,36 +449,141 @@ cannot be won with plain schemas. `Data.view`, `Data.columns` and
 
 ### `u8` arrays: three encoders
 
-`string.char` over 512 or 4,096 values, lookup tables that pack four bytes
+`string.char` in 512-value stack slices, lookup tables that pack four bytes
 per `writeu32` (`U8_B0[v] + U8_B1[w] + ...`, nil for anything but an integer
 0..255, so the lookup is also the check), and the clamping loop. Encoding 16
 arrays of 1,000 at load, ms:
 
-|Where|`string.char` 512|4,096|Lookup tables|Loop|
+|Where|`string.char` 512|4,096 (removed)|Lookup tables|Loop|
 |---|---:|---:|---:|---:|
 |Studio|0.060|0.055-0.082|0.24|0.36|
-|Lune interpreted|0.098|0.065|0.46|0.82|
-|Lune `@native`|0.089|0.062|0.18|0.15|
+|Lune interpreted|0.100|0.065|0.46|0.82|
+|Lune `@native`|0.084|0.062|0.18|0.14|
 
-Numbers in Studio, 10 runs with each forced: lookup tables 214 FPS, the
-probe's choice 212, `string.char` forced 204, loop 128, QuickNet² 208. The
-probe chose `string.char` in all four play sessions where it was printed, so
-two builds running the same encoder most likely differed by 8 FPS: the lookup
-tables' lead is within noise, and the probe keeps choosing by time. The probe
-changes the sample arrays between passes: re-encoding the same arrays let
-`string.char` find its earlier strings still interned and allocate nothing.
-`Config.U8EncodeMode` forces one.
+A 10-run 3-way Studio A/B (4 rounds each) settled the slice size:
+
+- `Char512`: median **216.0** FPS, mean **214.40** (SD 7.82), **0 B/msg** client allocation, 49.7 MB server heap rise.
+- `Char4096`: median 212.0 FPS, mean 208.80 (SD 7.96), **1,024 B/msg** client allocation, 54.4 MB server heap rise (`Char512 - Char4096 = +5.60 FPS` mean, 95% CI `[+0.40, +10.80]`).
+- `Celer` (probe had auto-picked 4096): median 208.0 FPS, mean 209.20, 1,024 B/msg.
+- `Lut`: median 208.0 FPS, mean 208.50 (SD 3.98), 0 B/msg, 57.6 MB (`Char512 - Lut = +5.90 FPS` mean, 95% CI `[+0.10, +11.50]`).
+- `QuickNetSquaredNew`: median 206.5 FPS, mean 206.20, 1,024 B/msg (`Char512 - QuickNetSquaredNew = +8.20 FPS` mean, 95% CI `[+4.70, +11.50]`).
+
+Luau's `string.char` builds results up to 512 bytes on its stack `luaL_Strbuf`
+and spills into a heap buffer above 512 bytes. The 16-array load probe timed
+4,096-byte slices slightly faster in isolation without seeing the sustained
+client GC cost, so `4096` was removed and `U8_CHAR_SLICE` fixed at 512. In
+Lune, 512-byte slices save 250 KB/frame allocation (`4,250 -> 4,000 KB`) while
+costing `+0.49 ms` interpreted / `+0.41 ms` `@native` (`2.99 -> 3.48 ms`,
+`2.80 -> 3.21 ms` in the 5-round core comparison) from two `string.char(table.unpack)`
+calls per 1,000-byte array; `char` remains 1.6x faster than `loop` on `@native`
+and 4.6x faster than `lut` interpreted. `Config.U8EncodeMode` forces any mode.
 
 ### Booleans
 
 Decoding reads six bytes at a time through a 12-bit table (4,096 rows of 12
 booleans in one flat table, four `table.move` calls per 48 values) instead of
 eight rows of eight. Encoding walks four 4-bit trees (60 tables) instead of
-one 8-bit tree (511). Both are built on first use. Lune interpreted 10.28 ->
-9.08 ms a frame. In Studio a 3-run session showed 216 -> 228 FPS, but 10 runs
-gave 224 before and 220 after: Booleans sits at the cap, where Courier,
-QuickNet² and Celer all land between 216 and 240, and the server-decode
-diagnostic above shows decoding no longer limits it.
+one 8-bit tree (511). Both are built on first use.
+
+To check whether the ~768 KB `BOOL_FLAT12` table hurt subsequent tests through
+GC pressure, a 5-run Studio A/B (`Booleans,Entities`) compared `BOOL_FLAT12`
+against a ~160 KB `BOOL_FLAT10` (10-bit / 5-byte / 40-bit blocks) and zero-table
+`btest`: `BOOL_FLAT12` led both `Booleans` (`232.0` median / `230.40` mean vs
+`Flat10` `228.0` / `225.60` `[-4.80]` and `btest` `224.0` / `224.80` `[-5.60]`)
+and `Entities` (`168.0` / `168.80` vs `Flat10` `168.0` / `166.20` `[-2.60]` and
+`btest` `168.0` / `167.60` `[-1.20]`). In Studio's VM microbench on 250 real
+payloads, `flat12` (`min 1.090 / med 2.014 / mean 2.139 ms`) also beat `flat10`
+(`min 1.232 / med 2.148 / mean 2.368 ms`) and `flat8` (`min 1.430 / med 2.135 /
+mean 2.229 ms`). `BOOL_FLAT12` stays.
+
+### Codec polish, load-probe hardening, and rejected experiments
+
+Shipped wins (`36c3ad4`, `2d53e2b`, `8d62bbf`):
+
+- **Dict (`compileStringU8Map`)**: switched mode-0 headers to a single `u32`
+  total byte length (`[u16 count][u8 0][u32 totalByteLen]`) with a simplified
+  `writeUsualMap` (`-4.9%` mean encode in Studio VM, `2.914 -> 2.771 ms`) and
+  decoded via `FMT_S1B_32` + `16`/`8` tail unpacks (`-10.5%` mean `8.823 ->
+  7.899 ms` and `-14.0%` min `5.453 -> 4.692 ms` in Studio VM; `-8.83%` in Lune
+  interpreted; `+13.5` FPS over Courier in the final 10-run Studio proof).
+- **Strings (`compileStringArray`)**: tuned `PACK_CHUNK = 36` (zero heap spills
+  on both 4–16-char bench pools and 13-char probe strings), cached `prevCount`/
+  `prevFmt` in single-slice decode, and split `useStringForStringArrayEncode`
+  and `useStringForStringArrayDecode` (`@native` Strings `-19.65%` `6.051 ->
+  4.862 ms`, Decode `-31.41%` in Lune; `+2.0` median / `+2.00` mean over `29d750d`
+  and `+4.5` median / `+3.90` mean over QuickNet² in Studio).
+- **Vectors (`compileVector3Array`)**: exposed `sizeFn`, unrolled encode by 2,
+  and unrolled decode by 4 with literal `Vector3.new` (`-21.9%` median /
+  `-10.3%` mean `1.510 -> 1.180 ms` median in Studio VM; `-8.78%` in Lune `@native`
+  vs prior baseline).
+- **Load-probe stability (`src/Codecs/init.luau`)**: auditing 12 Studio Edit
+  loads caught three probe instabilities — `Strings` misfired 9/12 in Edit mode
+  and 3/10 in Play Solo (dropping `76–79` to `60–62` FPS) because `PACK_CHUNK =
+  40` spilled 512 bytes on `item_100_data` (40 * 14 = 560 B) under a combined
+  `0.75` threshold, while `u8Dec` (1/12) and `boolRows` (2/12) tripped on 3-run
+  `timePair` GC noise and cold `BOOL_FLAT12` initialization. Setting `PACK_CHUNK
+  = 36`, separating string-array encode/decode probes, increasing `timePair` to
+  7 samples, warming `boolRows.decode` before timing, and raising `useRowsBool`
+  to `0.90` achieved **12/12** Edit probe stability across all 10 flags and
+  **0/10** misfires in the final 10-run Studio proof.
+
+Rejected and failed experiments (Studio VM / Lune measurements):
+
+- **Strings**:
+  - `table.create(300)` + batched `string.unpack` (50/60/100/150): slower
+    (`min 4.655–5.084 ms` vs single `{ string.unpack }` `min 4.120 ms`), and
+    `{ string.unpack }` already allocates exact array capacity (`1,187` vs
+    `1,184 KB` across 250 tables; `SETLIST` does not round up to 512).
+  - `PACK_CHUNK = 48/50/60`: `3.10–3.96 ms` encode (spilled `string.pack`'s
+    512-byte stack buffer); `PACK_CHUNK = 40`: `2.418 ms` vs `2.466` for `38`
+    on bench pools (`2/2,000` spills), but spilled 100% on 13-char probe strings
+    and triggered the load-probe misfire above. `PACK_CHUNK = 36` gives `2.507 ms`
+    with `0` spills up to 13-byte strings (`36 * 14 = 504 <= 512`).
+  - `HttpService:JSONDecode`: `14.48 ms` and `3,830 B/msg` (much slower and larger).
+  - Zstd packet compression via `EncodingService:CompressBuffer`/`DecompressBuffer`:
+    level 1 compressed `Strings` from `827 KB` to `526 KB` (`63.6%`) at `0.922 ms`
+    compress and `1.027 ms` server decompress (adding >1 ms server CPU), while
+    levels `-1`/`-5` barely compressed (`99.9%`). **Disqualified on security**:
+    `EncodingService:DecompressBuffer(cb, Zstd, 65536)` ignores the 3rd size-cap
+    argument and expands a 327-byte bomb into 10,000,000 bytes on the server.
+- **Numbers**:
+  - `Char4096` and forced `Lut`: covered in "`u8` arrays: three encoders" above.
+  - `writeLut` unroll-16 vs unroll-8: identical (`2.140` vs `2.160 ms`).
+  - `table.create(1000)` + `string.byte` 100×10: nearly 2x slower CPU (`min 1.685`
+    vs `{ string.byte }` `min 0.896 ms`), and `{ string.byte }` already allocates
+    exact capacity (`3,933` vs `3,918 KB`).
+  - `string.unpack("B" × 1000)`: `2.948 ms` mean (`2.228 ms` min) vs `string.byte`
+    `1.604 ms` mean (`0.847 ms` min).
+- **Dict**:
+  - `FMT_S1B_64`: `8.068 ms` mean / `5.089 ms` min vs `FMT_S1B_32` `7.899 ms`
+    mean / `4.692 ms` min.
+  - 512-slot map template (lower load factor): `8.792` vs `6.953 ms` mean (2× GC
+    bytes).
+  - Columnar keys + values wire split: `8.253` vs `6.953 ms` mean.
+  - `string.pack` chunk-40 encode: `3.231` vs `2.771 ms` mean plus heap garbage.
+- **Entities**:
+  - Runtime-key constructor literals `{ [k1] = ... }` with `strbyte30`/`strbyte24`:
+    `lit5` `med 4.042 ms` (`min 2.134`), `lit4` `med 5.034 ms` vs `table.clone`
+    `clone5` `med 2.097 ms` (`min 1.882`), because runtime-key literals rehash
+    every table.
+  - `clone4` (`min 1.961 / med 4.372 ms`) and `strbyte48` (8 structs/call over
+    40 interleaved rounds: `min 1.714 / med 3.889 ms` vs `strbyte30` `min 1.656 /
+    med 3.639 ms`).
+  - 16-slot struct template: `med 5.732 / min 1.969 ms` vs 8-slot `med 4.614 /
+    min 1.632 ms`.
+- **Booleans**:
+  - `BOOL_FLAT10`, `BOOL_FLAT8`, and `btest`: covered in "Booleans" above.
+- **Vectors & Queue/Protocol**:
+  - `string.unpack("fff" × 10)` decode: `2.306` vs `1.424 ms` mean for unroll-4
+    literal `Vector3.new`.
+  - Removing `Queue:writeSized1` + `sizeFn` indirection: measured `0.015 ms` total
+    for 250 calls — negligible compared to codec and allocation cost.
+- **Lune `@native` JIT code-layout sensitivity**:
+  - Adding an uncalled 120-line dead function to `29d750d`'s `Collections.luau`
+    shifted Lune `@native` `Numbers` from `2.502` to `2.776 ms` (matching the
+    shift seen when adding Dict/Vector optimizations in `36c3ad4`), confirming
+    small `@native` shifts inside `Collections.luau` come from code alignment
+    rather than algorithmic regression.
 
 ## Milestone 1
 

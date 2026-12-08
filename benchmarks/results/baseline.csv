@@ -1,25 +1,25 @@
 suite,mode,test,frames,median_ms,p10_ms,p90_ms,encode_ms,decode_ms,fps,bytes_per_msg,alloc_kb_per_frame
-core,interpreted,Booleans,440,10.308,9.991,10.779,6.189,4.081,97.0,128.0,4000.0
-core,interpreted,Entities,440,13.543,13.174,14.169,6.901,6.667,73.8,603.0,7750.0
-core,interpreted,Strings,730,5.910,5.632,6.503,2.771,3.135,169.2,3268.0,1200.0
-core,interpreted,Numbers,1346,3.212,2.819,3.520,1.286,1.959,311.4,1003.0,4250.0
-core,interpreted,Dict,440,11.489,11.104,12.027,6.621,4.864,87.0,1956.0,2000.0
-core,interpreted,Vectors,1177,3.640,3.476,3.951,2.057,1.570,274.8,1203.0,400.0
-core,native,Booleans,2185,1.788,1.595,2.061,0.567,1.243,559.3,128.0,4000.0
-core,native,Entities,832,4.302,3.967,4.732,1.290,2.995,232.5,603.0,7750.0
-core,native,Strings,766,5.781,5.486,6.231,2.297,3.427,173.0,3268.0,1200.0
-core,native,Numbers,1481,2.661,2.372,3.023,1.117,1.578,375.8,1003.0,4250.0
-core,native,Dict,675,5.825,5.526,6.192,1.825,4.004,171.7,1956.0,2000.0
-core,native,Vectors,2750,0.877,0.771,1.079,0.517,0.347,1139.8,1203.0,400.0
-receive,interpreted,Entities (AoS),440,13.403,12.932,13.844,6.815,6.550,74.6,603.0,7750.0
-receive,interpreted,Entities (refilled),440,11.323,11.113,11.570,6.603,4.712,88.3,603.0,0.0
-receive,interpreted,Entities (view),631,6.784,6.626,6.999,6.587,0.182,147.4,603.0,74.0
-receive,interpreted,Entities (view+get),440,11.866,11.567,12.251,6.593,5.231,84.3,603.0,74.0
-receive,interpreted,Entities (columns),1247,3.273,3.055,3.582,1.175,2.091,305.5,603.0,2500.0
-receive,native,Entities (AoS),818,4.462,4.134,4.798,1.295,3.154,224.1,603.0,7750.0
-receive,native,Entities (refilled),1749,2.412,2.337,2.532,1.097,1.298,414.7,603.0,0.0
-receive,native,Entities (view),2750,1.159,1.106,1.282,1.080,0.066,863.1,603.0,75.0
-receive,native,Entities (view+get),1500,2.894,2.779,3.075,1.098,1.779,345.5,603.0,74.0
-receive,native,Entities (columns),1606,2.446,2.248,2.708,0.775,1.652,408.9,603.0,2500.0
-fivearg,interpreted,FiveArgs,2750,0.404,0.390,0.468,0.205,0.196,2473.2,6.0,0.0
-fivearg,native,FiveArgs,2750,0.117,0.115,0.141,0.052,0.065,8547.0,6.0,0.0
+core,interpreted,Booleans,484,8.765,8.602,9.018,5.684,3.079,114.1,127.0,4000.0
+core,interpreted,Entities,631,6.748,6.563,7.443,3.020,3.735,148.2,602.0,8000.0
+core,interpreted,Strings,763,5.410,5.229,5.704,2.633,2.805,184.8,3267.0,1200.0
+core,interpreted,Numbers,1269,3.346,3.105,3.611,1.641,1.700,298.9,1002.0,4000.0
+core,interpreted,Dict,440,10.113,9.773,10.432,6.008,4.091,98.9,1955.0,2000.0
+core,interpreted,Vectors,1206,3.508,3.343,3.736,2.048,1.439,285.1,1202.0,400.0
+core,native,Booleans,2270,1.818,1.607,2.064,0.396,1.407,550.0,127.0,4000.0
+core,native,Entities,953,3.759,3.611,3.949,1.171,2.554,266.0,602.0,8000.0
+core,native,Strings,906,4.862,4.601,5.165,2.264,2.551,205.7,3267.0,1200.0
+core,native,Numbers,1390,3.062,2.829,3.284,1.508,1.530,326.6,1002.0,4000.0
+core,native,Dict,752,5.707,5.482,5.961,1.768,3.947,175.2,1955.0,2050.0
+core,native,Vectors,2750,0.800,0.691,0.947,0.496,0.288,1250.5,1202.0,400.0
+receive,interpreted,Entities (AoS),616,6.735,6.585,7.129,3.036,3.706,148.5,602.0,8000.0
+receive,interpreted,Entities (refilled),590,7.596,7.464,7.727,2.997,4.584,131.6,602.0,0.0
+receive,interpreted,Entities (view),1426,3.097,2.960,3.209,3.002,0.084,322.9,602.0,74.0
+receive,interpreted,Entities (view+get),557,8.010,7.867,8.275,2.974,5.026,124.8,602.0,75.0
+receive,interpreted,Entities (columns),1379,3.042,2.840,3.267,1.135,1.899,328.8,602.0,2500.0
+receive,native,Entities (AoS),920,3.751,3.611,3.969,1.178,2.534,266.6,602.0,8000.0
+receive,native,Entities (refilled),1962,2.220,2.122,2.356,0.995,1.195,450.4,602.0,0.0
+receive,native,Entities (view),2750,1.032,0.968,1.159,0.995,0.028,969.3,602.0,74.0
+receive,native,Entities (view+get),1569,2.749,2.624,2.901,0.998,1.719,363.8,602.0,74.0
+receive,native,Entities (columns),1782,2.276,2.044,2.517,0.743,1.516,439.3,602.0,2500.0
+fivearg,interpreted,FiveArgs,2750,0.349,0.340,0.404,0.223,0.124,2862.6,5.0,0.0
+fivearg,native,FiveArgs,2750,0.083,0.081,0.095,0.052,0.031,12048.2,5.0,0.0

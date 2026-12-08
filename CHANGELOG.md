@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Optimized array and map codecs and hardened load-time probes (10-run Studio medians: Dict **114**, Strings **76**, Numbers **216**, Booleans **228**, Vectors **226**, Entities **170.5**):
+  - Dict mode-0 wire format now uses a single `u32` total byte length (`[u16 count][u8 0][u32 byteLen]`) with a simplified `writeUsualMap` encoder and `FMT_S1B_32`/`16`/`8` unpack decoder.
+  - Vector3 arrays add `sizeFn`, unroll encode by 2, and unroll decode by 4 (`Vector3.new`).
+  - `NumberU8` arrays fix `U8_CHAR_SLICE = 512` to stay inside `string.char`'s stack buffer (eliminating 1,024 B/msg client allocation on `Numbers`, +5.6 FPS mean in Studio).
+  - String arrays tune `PACK_CHUNK = 36` to avoid 512-byte heap spills, cache `prevCount`/`prevFmt`, split encode/decode load probes (`@native` Strings -19.65% in Lune), and stabilize `timePair` (7 samples + `BOOL_FLAT12` warmup).
 - Faster boolean and `NumberU8` arrays on interpreted Luau (Lune: Booleans -12%, Numbers -9% a frame): booleans decode six bytes at a time through a 12-bit table and encode through 4-bit trees, and `u8` arrays choose at load between `string.char`, garbage-free lookup tables and a loop (new `U8EncodeMode` setting). No change in Studio's bench outside noise; the README table is now the median of 10 runs.
 - Faster boolean array encoding on interpreted clients (a lookup tree, chosen at load; new `BoolEncodeMode` setting), and slightly less work per message when sending and receiving.
 - Faster encoding of string arrays (a quarter of the client garbage; Studio Strings bench +4% FPS), string-keyed `u8` maps and six-`u8` struct arrays.
