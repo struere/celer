@@ -170,7 +170,7 @@ runs depends on the machine.
 | `{ T }` | 2 + elements | Up to `MaxArrayLength`. Booleans take 1 bit each; string arrays add 1 byte, and 4 per 512 strings. |
 | `Data.array(T, max, min?)` | the same | Its own length limits. |
 | `{ field = T, ... }` | the fields | A struct. Field names are not sent. |
-| `{ [K] = V }` | 2 + pairs | Up to `MaxMapLength`. A string-to-`NumberU8` map adds 1 byte, and 4 per 256 pairs. |
+| `{ [K] = V }` | 2 + pairs | Up to `MaxMapLength`. A string-to-`NumberU8` map adds 1 byte, plus 4 when all keys are 255 bytes or shorter. |
 | `Data.map(K, V, max)` | the same | Its own limit. |
 | `Data.tuple(A, B, ...)` | the items | A fixed-position array. |
 | `Data.union(tag, { Name = fields, ... })` | 1 + that variant's fields | A tagged table: `value[tag]` picks the variant. Up to 256; `{}` is a variant with no fields. |

@@ -93,9 +93,9 @@ local function getFmtS1(n: number): string
 end
 
 -- string.pack builds results over 512 bytes by doubling a heap buffer, leaving
--- each smaller one as garbage (about 10 KB per 300-word array). Packing 32
--- strings a time keeps typical results under that.
-local PACK_CHUNK = 32
+-- each smaller one as garbage (about 10 KB per 300-word array). Packing 40
+-- short strings a time stays under 512 bytes; 48+ spill.
+local PACK_CHUNK = 40
 
 local function getFmtS1B(n: number): string
 	local fmt = FMT_S1B[n]
@@ -569,14 +569,16 @@ local function writePackedStrings(buf: buffer, o: number, val: { any }, i: numbe
 	local format = getFmtS1(PACK_CHUNK)
 	while i + PACK_CHUNK - 1 <= j do
 		local packed = stringPack(format, tableUnpack(val, i, i + PACK_CHUNK - 1))
-		writestring(buf, o, packed)
-		o += #packed
+		local plen = #packed
+		writestring(buf, o, packed, plen)
+		o += plen
 		i += PACK_CHUNK
 	end
 	if i <= j then
 		local packed = stringPack(getFmtS1(j - i + 1), tableUnpack(val, i, j))
-		writestring(buf, o, packed)
-		o += #packed
+		local plen = #packed
+		writestring(buf, o, packed, plen)
+		o += plen
 	end
 	return o
 end
@@ -584,6 +586,8 @@ end
 local function compileStringArray(maxArrayLen: number, maxStrLen: number, strCodec: any, useString: boolean)
 	local strEnc = strCodec.encode
 	local strDec = strCodec.decode
+	local prevCount = 0
+	local prevFmt = ""
 
 	local function encode(buf: buffer, off: number, val: any, instances: { any }): number
 		if type(val) ~= "table" then
@@ -609,7 +613,7 @@ local function compileStringArray(maxArrayLen: number, maxStrLen: number, strCod
 				return result
 			end
 			-- The queue grows its buffer on this error, so it has to get out.
-			if string.find(result, "buffer access out of bounds", 1, true) then
+			if type(result) == "string" and stringFind(result, "buffer access out of bounds", 1, true) ~= nil then
 				error(result, 0)
 			end
 		end
@@ -730,7 +734,15 @@ local function compileStringArray(maxArrayLen: number, maxStrLen: number, strCod
 				end
 				local raw = readstring(buf, o, sliceByteLen)
 				o += sliceByteLen
-				local out = { stringUnpack(getFmtS1(count), raw) }
+				local fmt: string
+				if count == prevCount then
+					fmt = prevFmt
+				else
+					fmt = getFmtS1(count)
+					prevCount = count
+					prevFmt = fmt
+				end
+				local out = { stringUnpack(fmt, raw) }
 				if out[count + 1] ~= sliceByteLen + 1 then
 					error("Celer: corrupt string slice")
 				end
@@ -832,6 +844,15 @@ local function compileVector3Array(maxArrayLen: number, useVecBuiltin: boolean)
 		fixedSize = nil,
 		minSize = 2,
 		hasInstance = false,
+		sizeFn = function(val: any): number?
+			if type(val) == "table" then
+				local n = #val
+				if n <= maxArrayLen then
+					return 2 + n * 12
+				end
+			end
+			return nil
+		end,
 		encode = function(buf: buffer, off: number, val: any): number
 			if type(val) ~= "table" then
 				error(`Celer: expected table for array, got {typeof(val)}`)
@@ -842,8 +863,22 @@ local function compileVector3Array(maxArrayLen: number, useVecBuiltin: boolean)
 			end
 			writeu16(buf, off, n)
 			local o = off + 2
+			local n2 = n - (n % 2)
 			if useVecBuiltin then
-				for i = 1, n do
+				for i = 1, n2, 2 do
+					local v1 = val[i]
+					if type(v1) ~= "vector" and typeof(v1) ~= "Vector3" then
+						error(`Celer: expected Vector3 in array, got {typeof(v1)}`)
+					end
+					local v2 = val[i + 1]
+					if type(v2) ~= "vector" and typeof(v2) ~= "Vector3" then
+						error(`Celer: expected Vector3 in array, got {typeof(v2)}`)
+					end
+					writevec(buf, o, v1)
+					writevec(buf, o + 12, v2)
+					o += 24
+				end
+				for i = n2 + 1, n do
 					local v = val[i]
 					if type(v) ~= "vector" and typeof(v) ~= "Vector3" then
 						error(`Celer: expected Vector3 in array, got {typeof(v)}`)
@@ -853,7 +888,24 @@ local function compileVector3Array(maxArrayLen: number, useVecBuiltin: boolean)
 				end
 				return o
 			end
-			for i = 1, n do
+			for i = 1, n2, 2 do
+				local v1 = val[i]
+				if type(v1) ~= "vector" and typeof(v1) ~= "Vector3" then
+					error(`Celer: expected Vector3 in array, got {typeof(v1)}`)
+				end
+				local v2 = val[i + 1]
+				if type(v2) ~= "vector" and typeof(v2) ~= "Vector3" then
+					error(`Celer: expected Vector3 in array, got {typeof(v2)}`)
+				end
+				writef32(buf, o, v1.X)
+				writef32(buf, o + 4, v1.Y)
+				writef32(buf, o + 8, v1.Z)
+				writef32(buf, o + 12, v2.X)
+				writef32(buf, o + 16, v2.Y)
+				writef32(buf, o + 20, v2.Z)
+				o += 24
+			end
+			for i = n2 + 1, n do
 				local v = val[i]
 				if type(v) ~= "vector" and typeof(v) ~= "Vector3" then
 					error(`Celer: expected Vector3 in array, got {typeof(v)}`)
@@ -879,14 +931,29 @@ local function compileVector3Array(maxArrayLen: number, useVecBuiltin: boolean)
 				error("Celer: buffer underrun")
 			end
 			local out = tableCreate(count)
+			local n4 = count - (count % 4)
 			if useVecBuiltin then
-				for i = 1, count do
+				for i = 1, n4, 4 do
+					out[i] = readvec(buf, o)
+					out[i + 1] = readvec(buf, o + 12)
+					out[i + 2] = readvec(buf, o + 24)
+					out[i + 3] = readvec(buf, o + 36)
+					o += 48
+				end
+				for i = n4 + 1, count do
 					out[i] = readvec(buf, o)
 					o += 12
 				end
 				return out, o
 			end
-			for i = 1, count do
+			for i = 1, n4, 4 do
+				out[i] = Vector3.new(readf32(buf, o), readf32(buf, o + 4), readf32(buf, o + 8))
+				out[i + 1] = Vector3.new(readf32(buf, o + 12), readf32(buf, o + 16), readf32(buf, o + 20))
+				out[i + 2] = Vector3.new(readf32(buf, o + 24), readf32(buf, o + 28), readf32(buf, o + 32))
+				out[i + 3] = Vector3.new(readf32(buf, o + 36), readf32(buf, o + 40), readf32(buf, o + 44))
+				o += 48
+			end
+			for i = n4 + 1, count do
 				out[i] = Vector3.new(readf32(buf, o), readf32(buf, o + 4), readf32(buf, o + 8))
 				o += 12
 			end
@@ -896,6 +963,8 @@ local function compileVector3Array(maxArrayLen: number, useVecBuiltin: boolean)
 end
 
 local FMT_S1B_8 = stringRep("s1B", 8)
+local FMT_S1B_16 = stringRep("s1B", 16)
+local FMT_S1B_32 = stringRep("s1B", 32)
 
 local function compileStringU8Map(
 	maxMapLen: number,
@@ -917,14 +986,9 @@ local function compileStringU8Map(
 	-- string or table (and writestring a table), the comparisons a value that is
 	-- not a number. Anything unusual raises and `encode` redoes the map checked.
 	local function writeUsualMap(buf: buffer, off: number, val: { [any]: any }): number
-		local o = off + 3
-		local lenOff = o
-		local count, inSlice = 0, 0
+		local o = off + 7
+		local count = 0
 		for k, v in val do
-			if inSlice == 0 then
-				lenOff = o
-				o += 4
-			end
 			local klen = #k
 			if klen > shortCap or not (v >= 0 and v <= 255) then
 				error("unusual")
@@ -933,16 +997,7 @@ local function compileStringU8Map(
 			writestring(buf, o + 1, k, klen)
 			writeu8(buf, o + 1 + klen, v)
 			o += 2 + klen
-			inSlice += 1
-			if inSlice == DICT_PAIR_SLICE then
-				writeu32(buf, lenOff, o - lenOff - 4)
-				count += inSlice
-				inSlice = 0
-			end
-		end
-		if inSlice > 0 then
-			writeu32(buf, lenOff, o - lenOff - 4)
-			count += inSlice
+			count += 1
 		end
 		if count > maxMapLen then
 			error("unusual")
@@ -952,6 +1007,7 @@ local function compileStringU8Map(
 			return off + 2
 		end
 		writeu8(buf, off + 2, 0)
+		writeu32(buf, off + 3, o - off - 7)
 		return o
 	end
 
@@ -964,9 +1020,12 @@ local function compileStringU8Map(
 			if ok then
 				return last
 			end
+			if type(last) == "string" and stringFind(last, "buffer access out of bounds", 1, true) ~= nil then
+				error(last, 0)
+			end
 		end
 		local count = 0
-		local o = off + 3
+		local o = off + 7
 		local longKey = false
 
 		if useStringEncode then
@@ -996,23 +1055,18 @@ local function compileStringU8Map(
 				if p == DICT_PAIR_SLICE then
 					local packed = stringPack(getFmtS1B(p), tableUnpack(scratch, 1, p * 2))
 					local plen = #packed
-					writeu32(buf, o, plen)
-					writestring(buf, o + 4, packed, plen)
-					o += 4 + plen
+					writestring(buf, o, packed, plen)
+					o += plen
 					p = 0
 				end
 			end
 			if not longKey and p > 0 then
 				local packed = stringPack(getFmtS1B(p), tableUnpack(scratch, 1, p * 2))
 				local plen = #packed
-				writeu32(buf, o, plen)
-				writestring(buf, o + 4, packed, plen)
-				o += 4 + plen
+				writestring(buf, o, packed, plen)
+				o += plen
 			end
 		else
-			local p = 0
-			local sliceLenOff = o
-			local sliceStart = o + 4
 			for k, v in val do
 				count += 1
 				if count > maxMapLen then
@@ -1032,25 +1086,12 @@ local function compileStringU8Map(
 				if not (type(v) == "number" and v >= 0 and v <= 255) then
 					v = slowClampU8(v)
 				end
-				if p == 0 then
-					sliceLenOff = o
-					o += 4
-					sliceStart = o
-				end
 				writeu8(buf, o, klen)
 				if klen > 0 then
 					writestring(buf, o + 1, k, klen)
 				end
 				writeu8(buf, o + 1 + klen, v)
 				o += 2 + klen
-				p += 1
-				if p == DICT_PAIR_SLICE then
-					writeu32(buf, sliceLenOff, o - sliceStart)
-					p = 0
-				end
-			end
-			if not longKey and p > 0 then
-				writeu32(buf, sliceLenOff, o - sliceStart)
 			end
 		end
 
@@ -1076,6 +1117,7 @@ local function compileStringU8Map(
 		end
 		writeu16(buf, off, count)
 		writeu8(buf, off + 2, 0)
+		writeu32(buf, off + 3, o - off - 7)
 		return o
 	end
 
@@ -1102,75 +1144,91 @@ local function compileStringU8Map(
 		if o + count * 2 > limit then
 			error("Celer: buffer underrun")
 		end
-		local out: { [string]: number } = newStringMap(count)
 		if mode == 0 then
-			local remaining = count
-			while remaining > 0 do
-				local slicePairs = if remaining > DICT_PAIR_SLICE then DICT_PAIR_SLICE else remaining
-				if o + 4 > limit then
-					error("Celer: buffer underrun")
+			if o + 4 > limit then
+				error("Celer: buffer underrun")
+			end
+			local byteLen = readu32(buf, o)
+			o += 4
+			if byteLen > limit - o or byteLen < count * 2 or byteLen > count * 257 then
+				error("Celer: invalid map slice length")
+			end
+			local out: { [string]: number } = newStringMap(count)
+			if unpackDecode then
+				local raw = readstring(buf, o, byteLen)
+				o += byteLen
+				local pos = 1
+				for _ = 1, count // 32 do
+					local k1, v1, k2, v2, k3, v3, k4, v4, k5, v5, k6, v6, k7, v7, k8, v8,
+						k9, v9, k10, v10, k11, v11, k12, v12, k13, v13, k14, v14, k15, v15, k16, v16,
+						k17, v17, k18, v18, k19, v19, k20, v20, k21, v21, k22, v22, k23, v23, k24, v24,
+						k25, v25, k26, v26, k27, v27, k28, v28, k29, v29, k30, v30, k31, v31, k32, v32, nextPos =
+						stringUnpack(FMT_S1B_32, raw, pos)
+					out[k1] = v1; out[k2] = v2; out[k3] = v3; out[k4] = v4
+					out[k5] = v5; out[k6] = v6; out[k7] = v7; out[k8] = v8
+					out[k9] = v9; out[k10] = v10; out[k11] = v11; out[k12] = v12
+					out[k13] = v13; out[k14] = v14; out[k15] = v15; out[k16] = v16
+					out[k17] = v17; out[k18] = v18; out[k19] = v19; out[k20] = v20
+					out[k21] = v21; out[k22] = v22; out[k23] = v23; out[k24] = v24
+					out[k25] = v25; out[k26] = v26; out[k27] = v27; out[k28] = v28
+					out[k29] = v29; out[k30] = v30; out[k31] = v31; out[k32] = v32
+					pos = nextPos
 				end
-				local sliceByteLen = readu32(buf, o)
-				o += 4
-				if sliceByteLen > limit - o or sliceByteLen < slicePairs * 2 or sliceByteLen > slicePairs * 257 then
-					error("Celer: invalid map slice length")
+				local rest = count % 32
+				if rest >= 16 then
+					local k1, v1, k2, v2, k3, v3, k4, v4, k5, v5, k6, v6, k7, v7, k8, v8,
+						k9, v9, k10, v10, k11, v11, k12, v12, k13, v13, k14, v14, k15, v15, k16, v16, nextPos =
+						stringUnpack(FMT_S1B_16, raw, pos)
+					out[k1] = v1; out[k2] = v2; out[k3] = v3; out[k4] = v4
+					out[k5] = v5; out[k6] = v6; out[k7] = v7; out[k8] = v8
+					out[k9] = v9; out[k10] = v10; out[k11] = v11; out[k12] = v12
+					out[k13] = v13; out[k14] = v14; out[k15] = v15; out[k16] = v16
+					pos = nextPos
+					rest -= 16
 				end
-				if unpackDecode then
-					-- Eight pairs per call go straight into `out`, with no
-					-- temporary table for the slice.
-					local raw = readstring(buf, o, sliceByteLen)
-					o += sliceByteLen
-					local pos = 1
-					for _ = 1, slicePairs // 8 do
-						local k1, v1, k2, v2, k3, v3, k4, v4, k5, v5, k6, v6, k7, v7, k8, v8, nextPos =
-							stringUnpack(FMT_S1B_8, raw, pos)
-						out[k1] = v1
-						out[k2] = v2
-						out[k3] = v3
-						out[k4] = v4
-						out[k5] = v5
-						out[k6] = v6
-						out[k7] = v7
-						out[k8] = v8
-						pos = nextPos
+				if rest >= 8 then
+					local k1, v1, k2, v2, k3, v3, k4, v4, k5, v5, k6, v6, k7, v7, k8, v8, nextPos =
+						stringUnpack(FMT_S1B_8, raw, pos)
+					out[k1] = v1; out[k2] = v2; out[k3] = v3; out[k4] = v4
+					out[k5] = v5; out[k6] = v6; out[k7] = v7; out[k8] = v8
+					pos = nextPos
+					rest -= 8
+				end
+				if rest > 0 then
+					local tmp = { stringUnpack(getFmtS1B(rest), raw, pos) }
+					for p = 1, rest do
+						out[tmp[p * 2 - 1]] = tmp[p * 2]
 					end
-					local rest = slicePairs % 8
-					if rest > 0 then
-						local tmp = { stringUnpack(getFmtS1B(rest), raw, pos) }
-						for p = 1, rest do
-							out[tmp[p * 2 - 1]] = tmp[p * 2]
-						end
-						pos = tmp[rest * 2 + 1]
-					end
-					if pos ~= sliceByteLen + 1 then
+					pos = tmp[rest * 2 + 1]
+				end
+				if pos ~= byteLen + 1 then
+					error("Celer: corrupt map slice")
+				end
+			else
+				local sliceEnd = o + byteLen
+				for _ = 1, count do
+					if o + 2 > sliceEnd then
 						error("Celer: corrupt map slice")
 					end
-				else
-					local sliceEnd = o + sliceByteLen
-					for _ = 1, slicePairs do
-						if o + 2 > sliceEnd then
-							error("Celer: corrupt map slice")
-						end
-						local klen = readu8(buf, o)
-						if klen > maxStrLen then
-							error("Celer: decoded map key exceeds limit")
-						end
-						local valOff = o + 1 + klen
-						if valOff + 1 > sliceEnd then
-							error("Celer: corrupt map slice")
-						end
-						local k = if klen > 0 then readstring(buf, o + 1, klen) else ""
-						out[k] = readu8(buf, valOff)
-						o = valOff + 1
+					local klen = readu8(buf, o)
+					if klen > maxStrLen then
+						error("Celer: decoded map key exceeds limit")
 					end
-					if o ~= sliceEnd then
+					local valOff = o + 1 + klen
+					if valOff + 1 > sliceEnd then
 						error("Celer: corrupt map slice")
 					end
+					local k = if klen > 0 then readstring(buf, o + 1, klen) else ""
+					out[k] = readu8(buf, valOff)
+					o = valOff + 1
 				end
-				remaining -= slicePairs
+				if o ~= sliceEnd then
+					error("Celer: corrupt map slice")
+				end
 			end
 			return out, o
 		elseif mode == 1 then
+			local out: { [string]: number } = newStringMap(count)
 			for _ = 1, count do
 				local k, v
 				k, o = strDec(buf, o, limit, instances)

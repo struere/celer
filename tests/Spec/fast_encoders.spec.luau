@@ -5,6 +5,7 @@
 -- bounds" through, which is how the send queue knows to grow.
 
 local Loader = require("../Harness/Loader")
+local Vector3 = require("@lune/roblox").Vector3
 
 local function load(mode: string, boolEncode: string, boolDecode: string?): any
 	local Celer = Loader.new():require("src/init.luau")
@@ -131,8 +132,8 @@ for _, side in sides do
 	local dict = compile(side, function(D)
 		return { [D.String] = D.NumberU8 }
 	end)
-	local clamped = decoded(dict, bytes(dict, { low = -3, high = 999, part = 1.9 }))
-	assert(clamped.low == 0 and clamped.high == 255 and clamped.part == 1, "dict clamping")
+	local clamped = decoded(dict, bytes(dict, { low = -3, high = 999, part = 1.9, nanVal = 0 / 0 }))
+	assert(clamped.low == 0 and clamped.high == 255 and clamped.part == 1 and clamped.nanVal == 0, "dict clamping")
 	expectError(dict, { a = "1" }, "expected number value in map", "dict string value")
 	expectError(dict, { a = true }, "expected number value in map", "dict boolean value")
 	expectError(dict, { [5] = 1 }, "expected string key in map", "dict number key")
@@ -142,6 +143,24 @@ for _, side in sides do
 		many[`key{i}`] = i % 256
 	end
 	expectGrowSignal(dict, many, 64, "dict")
+
+	-- vector3 arrays across unroll-2 encode and unroll-4 decode boundaries
+	local vecs = compile(side, function(D)
+		return { D.Vector3F32 }
+	end)
+	for _, count in { 0, 1, 2, 3, 4, 5, 100 } do
+		local list = table.create(count)
+		for i = 1, count do
+			list[i] = Vector3.new(i * 0.25, -i * 0.5, i * 1.25)
+		end
+		local back = decoded(vecs, bytes(vecs, list))
+		assert(#back == count, `vector array {count}`)
+		for i = 1, count do
+			assert(back[i].X == list[i].X and back[i].Y == list[i].Y and back[i].Z == list[i].Z, `vector array {count} at {i}`)
+		end
+	end
+	expectError(vecs, { { X = 1, Y = 2, Z = 3 } }, "expected Vector3", "vector array plain table")
+	expectGrowSignal(vecs, table.create(100, Vector3.new(1, 2, 3)), 100, "vector array")
 end
 
 -- Both boolean encoders and decoders interop across 12-bit/6-byte boundaries.
@@ -173,8 +192,8 @@ do
 	end
 end
 
--- String arrays around the 32-string and 512-string boundaries, same bytes on
--- both paths, and a long string part way through.
+-- String arrays around the 40-string pack chunk and 512-string slice
+-- boundaries, same bytes on both paths, and a long string part way through.
 do
 	local packed = compile(sides[1], function(D)
 		return { D.String }
@@ -182,7 +201,7 @@ do
 	local looped = compile(sides[2], function(D)
 		return { D.String }
 	end)
-	for _, count in { 1, 31, 32, 33, 63, 64, 65, 300, 511, 512, 513, 1100 } do
+	for _, count in { 0, 1, 31, 32, 33, 39, 40, 41, 63, 64, 65, 79, 80, 81, 300, 511, 512, 513, 600, 1100 } do
 		local list = table.create(count)
 		for i = 1, count do
 			list[i] = string.rep("x", i % 19)
@@ -190,15 +209,89 @@ do
 		local a, b = bytes(packed, list), bytes(looped, list)
 		assert(a == b, `string array of {count}: paths write different bytes`)
 		local back = decoded(packed, a)
+		assert(#back == count, `string array of {count}: count`)
 		for i = 1, count do
 			assert(back[i] == list[i], `string array of {count} at {i}`)
 		end
-		list[count] = string.rep("y", 400)
-		assert(decoded(packed, bytes(packed, list))[count] == list[count], `long string last of {count}`)
+		if count > 0 then
+			list[count] = string.rep("y", 400)
+			assert(decoded(packed, bytes(packed, list))[count] == list[count], `long string last of {count}`)
+		end
 	end
 	local list = table.create(100, "sixteen letters!")
 	for _, size in { 8, 600, 1200 } do
 		expectGrowSignal(packed, list, size, "string array")
+	end
+end
+
+-- String -> u8 maps across 8/16/32 unpack boundaries, string vs loop interop,
+-- long-key mode-1 fallback, bounded key decode, and malformed byteLen rejection.
+do
+	local dictStr = compile(sides[1], function(D)
+		return { [D.String] = D.NumberU8 }
+	end)
+	local dictLoop = compile(sides[2], function(D)
+		return { [D.String] = D.NumberU8 }
+	end)
+	for _, count in { 0, 1, 7, 8, 9, 15, 16, 17, 23, 24, 25, 31, 32, 33, 40, 48, 56, 64, 200, 300 } do
+		local map = {}
+		for i = 1, count do
+			map[`key_{i}`] = (i * 19) % 256
+		end
+		local wStr = bytes(dictStr, map)
+		local wLoop = bytes(dictLoop, map)
+		local outLoop = decoded(dictLoop, wStr)
+		local outStr = decoded(dictStr, wLoop)
+		local nLoop, nStr = 0, 0
+		for k, v in outLoop do
+			assert(map[k] == v, `dict {count} string->loop mismatch at {k}`)
+			nLoop += 1
+		end
+		for k, v in outStr do
+			assert(map[k] == v, `dict {count} loop->string mismatch at {k}`)
+			nStr += 1
+		end
+		assert(nLoop == count and nStr == count, `dict {count} count mismatch`)
+	end
+
+	-- Long key (>255 bytes) triggers mode 1 on both string and loop encoders.
+	local longKey = string.rep("k", 260)
+	local withLong = { short = 12, [longKey] = 200 }
+	for _, writer in { dictStr, dictLoop } do
+		for _, reader in { dictStr, dictLoop } do
+			local out = decoded(reader, bytes(writer, withLong))
+			assert(out.short == 12 and out[longKey] == 200, "dict mode-1 long key interop")
+		end
+	end
+
+	-- Bounded maxStrLen < 255 forces checked key decode and rejects oversized keys.
+	local limStr = compile(sides[1], function(D)
+		return { [D.string(10)] = D.NumberU8 }
+	end)
+	local limLoop = compile(sides[2], function(D)
+		return { [D.string(10)] = D.NumberU8 }
+	end)
+	local overKeyWire = bytes(dictStr, { [string.rep("z", 11)] = 4 })
+	assert(not pcall(decoded, limStr, overKeyWire), "bounded dict (string) rejects 11-byte key")
+	assert(not pcall(decoded, limLoop, overKeyWire), "bounded dict (loop) rejects 11-byte key")
+
+	-- Malformed mode-0 byteLen headers must be rejected before decoding/allocating.
+	local function makeBadDict(count: number, byteLen: number, payload: string, pad: number): string
+		local b = buffer.create(7 + #payload + pad)
+		buffer.writeu16(b, 0, count)
+		buffer.writeu8(b, 2, 0)
+		buffer.writeu32(b, 3, byteLen)
+		if #payload > 0 then
+			buffer.writestring(b, 7, payload, #payload)
+		end
+		return buffer.readstring(b, 0, buffer.len(b))
+	end
+	for _, reader in { dictStr, dictLoop } do
+		assert(not pcall(decoded, reader, makeBadDict(2, 3, "abcd", 0)), "reject byteLen < count*2")
+		assert(not pcall(decoded, reader, makeBadDict(1, 258, "", 300)), "reject byteLen > count*257")
+		assert(not pcall(decoded, reader, makeBadDict(1, 50, "\1a\7", 10)), "reject byteLen > remaining")
+		assert(not pcall(decoded, reader, makeBadDict(1, 4, "\1a\7\99", 0)), "reject corrupt trailing byte in byteLen")
+		assert(not pcall(decoded, reader, makeBadDict(32, 64, string.rep("\2ab\1", 16), 0)), "reject cut-short 32-pair group")
 	end
 end
 
