@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Luau types for the public API (`Celer.Event<A...>`, `Celer.Function<A..., R...>`, typed `Celer.Data`), checked in `tests/Types`.
+- `docs/API.md` covers every method, schema, receive mode and limit; the README has install, quick start, a QuickNet mapping and the benchmark table.
 - Hardening:
   - Fixed: a `Data.refilled` array whose decode failed partway could leave rows behind for the next call, including another player's.
   - Fixed: after a schema mismatch the client held every later packet for 10 seconds, or decoded function calls as plain events. The refused event now drops its packets and raises on use.

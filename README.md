@@ -4,29 +4,97 @@ Celer is a runtime-schema networking library for Roblox: events and functions
 declared with Luau schemas, batched into one buffer per frame, with codecs
 built once per event when it is registered.
 
-Status: pre-release. Nothing is published yet.
+Status: pre-release (0.0.0). Nothing is published yet.
 
-## Docs
+## Install
 
-- [docs/DESIGN.md](docs/DESIGN.md): API, architecture, security and the
-  measurements the design is based on.
-- [docs/BENCHMARKING.md](docs/BENCHMARKING.md): comparing against Courier
-  and others in Roblox Studio.
+Build the model and put it in `ReplicatedStorage` under the name `Celer`:
 
-## Listeners
+```sh
+rokit install
+darklua process src build/src -c .darklua.json5
+argon build default.project.json -o build/Celer-source.rbxm   # readable source
+```
 
-`OnServerEvent` and `OnClientEvent` expose `Connect`, `ConnectAsync`, `Once`,
-and `Wait`:
+For the minified build, as CI makes it:
 
-- **`Connect` / `Once`**: listeners run inline in call order, each wrapped in
-  `xpcall` so an error warns with a traceback without skipping other
-  listeners or dropping the rest of the packet. `Connect` is blocking: if a
-  `Connect` listener yields, it suspends remaining listeners and subsequent
-  calls in that packet until it resumes, preserving delivery order.
-- **`ConnectAsync`**: runs each invocation on a pooled coroutine so yielding
-  handlers never stall other listeners or later calls in the packet.
-- **`Wait`**: yields the calling thread until the next fire and returns all
-  decoded arguments.
+```sh
+mkdir -p build/minified && cp default.project.json build/minified/ && cp -r build/src build/minified/src
+argon build build/minified/default.project.json -o build/Celer.rbxm
+```
+
+## Quick start
+
+A shared module declares the events, so both sides register the same schemas:
+
+```lua
+-- ReplicatedStorage.Net
+local Celer = require(game:GetService("ReplicatedStorage").Celer)
+local Data = Celer.Data
+
+return {
+	Move = Celer:register("Move", Data.Vector3F32, Data.NumberU8),
+	Ask = Celer:register("Ask", Data.String):Response(Data.Boolean),
+}
+```
+
+```lua
+-- server
+local Net = require(game:GetService("ReplicatedStorage").Net)
+
+Net.Move.OnServerEvent:Connect(function(player, position, flags)
+	Net.Move:FireAllExcept(player, position, flags)
+end)
+Net.Ask.OnServerInvoke = function(player, text)
+	return text == "hi"
+end
+```
+
+```lua
+-- client
+local Net = require(game:GetService("ReplicatedStorage").Net)
+
+Net.Move.OnClientEvent:Connect(function(position, flags) end)
+Net.Move:FireServer(Vector3.zero, 1)
+local ok = Net.Ask:InvokeServer("hi")
+```
+
+Calls go out together at the end of the frame. [docs/API.md](docs/API.md) lists
+every method, schema, receive mode and limit.
+
+## Coming from QuickNet
+
+The shapes you already use are the same:
+
+| You use | In Celer |
+| --- | --- |
+| `register(name, ...types)` | `Celer:register(name, ...schemas)` |
+| `:Response(...types)` | the same |
+| `InvokeServer`, `InvokeClient`, `OnServerInvoke`, `OnClientInvoke` | the same |
+| `FireServer`, `FireClient`, `FireAllClients`, `FireAllExcept` | the same |
+| `Data.Buffer`, `Instance`, `String`, `Boolean`, `EnumItem`, `NumberU8`, `NumberU32`, `NumberI8`, `NumberF32`, `{ Data.String }` | the same names |
+| `Data.StringLong` | `Data.String` (16 KB by default; `Data.string(max)` for another limit) |
+
+Check these when you switch:
+
+- Both sides must run the same library: the wire format is Celer's own.
+- An invoke that fails or times out returns nothing; it does not raise.
+- Register every event on the server. A client's `register` yields until it has.
+
+## Performance
+
+Courier's throughput bench in Roblox Studio, FPS, two runs each, higher is
+better. These are for Celer at `712730e`; later decoding speed-ups (Dict -26%,
+Strings -24% frame time in the Lune bench) have not been measured in Studio yet.
+
+|Test|Courier|QuickNet|QuickNet² 0.6.2|Celer 712730e|
+|---|---|---|---|---|
+|Booleans|212, 180|180, 148|208, 172|204, 176|
+|Dict|79, 68|79, 67|84, 72|72, 69|
+|Entities|156, 138|124, 106|138, 108|139, 116|
+|Numbers|176, 128|184, 136|196, 164|193, 164|
+|Strings|46, 46|47, 39|58, 46|50, 42|
+|Vectors|204, 208|208, 208|193, 204|193, 196|
 
 ## Large struct arrays
 
@@ -41,7 +109,14 @@ fields, 250 messages a frame, `@native` ms per frame from the Lune benchmark):
 | `Data.columns(Entity)` | 2.9 | one array per field (a different wire format) |
 | `Data.view(Entity)` | 1.5 | a read-only view of the buffer, decoded on `get` |
 
-Reading one field of every element through a view costs 3.4 ms in total.
+Reading one field of every element through a view costs 3.5 ms in total.
+
+## Docs
+
+- [docs/API.md](docs/API.md): methods, schemas, receive modes and limits.
+- [docs/DESIGN.md](docs/DESIGN.md): architecture, security and measurements.
+- [docs/BENCHMARKING.md](docs/BENCHMARKING.md): comparing against Courier and
+  others, and the Lune benchmark.
 
 ## Tooling
 
@@ -58,13 +133,6 @@ Specs run under Lune from the repository root:
 
 ```sh
 find tests -type f -name '*.spec.luau' | sort | xargs -n 1 lune run
-```
-
-## Building
-
-```sh
-darklua process src build/src -c .darklua.json5
-argon build default.project.json -o build/Celer-source.rbxm
 ```
 
 ## License
