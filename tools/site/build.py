@@ -62,7 +62,9 @@ def section(text: str, heading: str, source: str) -> str:
     """The body under `heading`, up to the next heading of the same or higher level."""
     level = len(heading) - len(heading.lstrip("#"))
     lines = text.split("\n")
-    starts = [i for i, line in enumerate(lines) if line.startswith(heading)]
+    starts = [i for i, line in enumerate(lines) if line.strip() == heading]
+    if not starts:
+        starts = [i for i, line in enumerate(lines) if line.startswith(heading)]
     if len(starts) != 1:
         raise SystemExit(f"{source}: expected one section '{heading}', found {len(starts)}")
     body, fenced = [], False
@@ -174,7 +176,7 @@ def studio_results(readme: str) -> tuple:
     results = []
     for line in table[2:]:
         cells = [cell.strip() for cell in line.strip("|").split("|")]
-        runs = {name: [float(v) for v in cells[i].split(",")] for i, name in enumerate(header) if i > 0}
+        runs = {name: [float(v.strip().strip("*")) for v in cells[i].split(",")] for i, name in enumerate(header) if i > 0}
         results.append((cells[0], runs))
     if len(results) != len(WORKLOADS):
         raise SystemExit(f"README.md: expected {len(WORKLOADS)} rows in the Studio table, found {len(results)}")
@@ -192,8 +194,12 @@ def studio_chart(results: list) -> str:
             middle = statistics.median(values)
             short = "Celer" if name.startswith("Celer") else name.replace(" 0.6.2", "")
             series = "s1" if short == "Celer" else "muted"
-            tip = f"{name}, {test}: runs of {', '.join(f'{v:.0f}' for v in values)} FPS"
-            bars.append(bar_row(short, middle, scale, series, f"{middle:.0f}", tip))
+            shown = f"{middle:g}"
+            if len(values) == 1:
+                tip = f"{name}, {test}: median {shown} FPS (10 runs)"
+            else:
+                tip = f"{name}, {test}: runs of {', '.join(f'{v:g}' for v in values)} FPS"
+            bars.append(bar_row(short, middle, scale, series, shown, tip))
         groups.append(group(test, bars))
     return chart(groups, "Frames per second in Roblox Studio, by test and library", grid=True)
 
@@ -271,7 +277,13 @@ def benchmarks_page(readme: str, design: str) -> str:
     workloads = [(name, name) for name in WORKLOADS]
     studio, studio_table = studio_results(readme)
     described = "\n".join(f"| {name} | {what} |" for name, what in WORKLOADS.items())
-    changes = section(design, "### Encoders measured inside Studio", "docs/DESIGN.md")
+    five_interp = rows[("fivearg", "interpreted", "FiveArgs")]
+    five_native = rows[("fivearg", "native", "FiveArgs")]
+    where_frame_goes = section(design, "### Where the frame goes in Studio", "docs/DESIGN.md")
+    entities_literal = section(design, "### Entities: literal keys", "docs/DESIGN.md")
+    u8_arrays = section(design, "### `u8` arrays: three encoders", "docs/DESIGN.md")
+    booleans = section(design, "### Booleans", "docs/DESIGN.md")
+    polish = section(design, "### Codec polish, load-probe hardening, and rejected experiments", "docs/DESIGN.md")
 
     return site_links(f"""# Benchmarks
 
@@ -285,13 +297,17 @@ bench, 250 messages a frame:
 ## In Roblox Studio
 
 Courier's bench with every library in one place, all running interpreted.
-**Frames per second, higher is better; Studio caps at 240.** Celer leads or ties
-on Dict, Numbers, Strings and Vectors, and trails Courier on Entities. Booleans
-was improved after these runs and now draws with QuickNet²: over ten Booleans-only
-runs the medians were Celer 210, QuickNet² 212 and Courier 206.5.
+**Frames per second, higher is better; Studio caps at 240 and the bench counts
+in steps of 4.** Celer wins Dict (+13.5 FPS) and Strings (+4.5 FPS), leads
+Numbers (+4 FPS, with 0 vs 1,024 bytes per message client allocation) and
+Booleans (+4 median / +7.2 mean, near the 240 frame cap), and draws Vectors at
+the cap. Courier still leads Entities by 5.5 because its generated code writes
+literal field names into bytecode; Celer beats QuickNet² by 6.5 and the receive
+modes below go past that floor.
 
-Bars are the median of three runs, each test on its own scale. Runs of unchanged
-code differed by up to 7%, so treat gaps smaller than that as ties.
+Bars show the median of 10 runs in one session (4 rounds each), each test on
+its own scale. Every individual run, mean, and 95% bootstrap confidence interval
+is in [docs/DESIGN.md]({REPO}/-/blob/main/docs/DESIGN.md#studio-results).
 
 {studio_chart(studio)}
 
@@ -310,7 +326,8 @@ the same time.
 
 {lune_table(rows, "core", workloads, "Test")}
 
-Allocation is KB per frame for both sides together.
+Allocation is KB per frame for both sides together. Small 5-argument events
+(`5 x NumberU8`, `FiveArgs`) cost {float(five_interp['median_ms']):.2f} ms a frame interpreted and {float(five_native['median_ms']):.2f} ms `@native`, with {float(five_native['alloc_kb_per_frame']):.0f} KB allocation.
 
 ## Receive modes
 
@@ -321,9 +338,27 @@ it (100 entities per message). [What each mode hands the listener](api.md#receiv
 
 {lune_table(rows, "receive", RECEIVE_MODES, "Schema")}
 
-## Latest encoder changes
+## Studio analysis, recent optimizations, and rejected ideas
 
-{changes}
+### Where the frame goes in Studio
+
+{where_frame_goes}
+
+### Entities: literal keys
+
+{entities_literal}
+
+### `u8` arrays: three encoders
+
+{u8_arrays}
+
+### Booleans
+
+{booleans}
+
+### Codec polish, load-probe hardening, and rejected experiments
+
+{polish}
 
 ## Run them yourself
 
@@ -332,7 +367,7 @@ lune run benchmarks/throughput.luau --out build/new.csv
 lune run benchmarks/compare.luau benchmarks/results/baseline.csv build/new.csv
 ```
 
-A full run takes about 12 minutes. [How to compare against other libraries in
+A full run takes about 3 minutes. [How to compare against other libraries in
 Studio](docs/BENCHMARKING.md), and how to get steady numbers on a hybrid CPU.
 """)
 
