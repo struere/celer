@@ -105,7 +105,14 @@ local CODECS = {
 		minSize = 6,
 		hasInstance = false,
 		encode = function(buf: buffer, off: number, val: any): number
-			if type(val) ~= "vector" and typeof(val) ~= "Vector3" then
+			if type(val) == "vector" then
+				local v: vector = val
+				writeu16(buf, off, packF16(v.X))
+				writeu16(buf, off + 2, packF16(v.Y))
+				writeu16(buf, off + 4, packF16(v.Z))
+				return off + 6
+			end
+			if typeof(val) ~= "Vector3" then
 				error(`Celer: expected Vector3 for Vector3F16, got {typeof(val)}`)
 			end
 			writeu16(buf, off, packF16(val.X))

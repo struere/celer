@@ -6,7 +6,6 @@
       rule: "remove_comments",
       except: ["^--!"],
     },
-    "remove_types",
     "remove_nil_declaration",
     "remove_empty_do",
     "compute_expression",

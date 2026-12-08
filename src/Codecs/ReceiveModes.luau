@@ -240,16 +240,16 @@ local function makeColumnField(key: string, elemCodec: any, config: any, hints: 
 		}
 	elseif primKind == "v3" then
 		local useBuiltin = hints.hasVector3Builtin == true
-		local writevec = if useBuiltin then (buffer :: any).writevectorf32x3 else nil
-		local readvec = if useBuiltin then (buffer :: any).readvectorf32x3 else nil
-		return {
-			hasInstance = false,
-			minBytes = function(count: number): number
-				return count * 12
-			end,
-			encode = function(buf: buffer, off: number, col: { any }, count: number): number
-				local o = off
-				if useBuiltin then
+		if useBuiltin then
+			local writevec = (buffer :: any).writevectorf32x3
+			local readvec = (buffer :: any).readvectorf32x3
+			return {
+				hasInstance = false,
+				minBytes = function(count: number): number
+					return count * 12
+				end,
+				encode = function(buf: buffer, off: number, col: { any }, count: number): number
+					local o = off
 					for i = 1, count do
 						local v = col[i]
 						if type(v) ~= "vector" and typeof(v) ~= "Vector3" then
@@ -259,15 +259,75 @@ local function makeColumnField(key: string, elemCodec: any, config: any, hints: 
 						o += 12
 					end
 					return o
-				end
-				for i = 1, count do
-					local v = col[i]
-					if type(v) ~= "vector" and typeof(v) ~= "Vector3" then
-						error(`Celer: expected Vector3 in column '{key}', got {typeof(v)}`)
+				end,
+				decode = function(buf: buffer, off: number, limit: number, count: number): ({ Vector3 }, number)
+					local nextOff = off + count * 12
+					if nextOff > limit then
+						error("Celer: buffer underrun")
 					end
-					writef32(buf, o, v.X)
-					writef32(buf, o + 4, v.Y)
-					writef32(buf, o + 8, v.Z)
+					local out = tableCreate(count)
+					local o = off
+					for i = 1, count do
+						out[i] = readvec(buf, o)
+						o += 12
+					end
+					return out, o
+				end,
+			}
+		end
+
+		local function writeSlowColVec(buf: buffer, o: number, v: any)
+			if typeof(v) ~= "Vector3" then
+				error(`Celer: expected Vector3 in column '{key}', got {typeof(v)}`)
+			end
+			writef32(buf, o, v.X)
+			writef32(buf, o + 4, v.Y)
+			writef32(buf, o + 8, v.Z)
+		end
+
+		return {
+			hasInstance = false,
+			minBytes = function(count: number): number
+				return count * 12
+			end,
+			encode = function(buf: buffer, off: number, col: { any }, count: number): number
+				local o = off
+				local n4 = count - (count % 4)
+				for i = 1, n4, 4 do
+					local v1: vector = col[i]
+					local v2: vector = col[i + 1]
+					local v3: vector = col[i + 2]
+					local v4: vector = col[i + 3]
+					if type(v1) == "vector" and type(v2) == "vector" and type(v3) == "vector" and type(v4) == "vector" then
+						writef32(buf, o, v1.X)
+						writef32(buf, o + 4, v1.Y)
+						writef32(buf, o + 8, v1.Z)
+						writef32(buf, o + 12, v2.X)
+						writef32(buf, o + 16, v2.Y)
+						writef32(buf, o + 20, v2.Z)
+						writef32(buf, o + 24, v3.X)
+						writef32(buf, o + 28, v3.Y)
+						writef32(buf, o + 32, v3.Z)
+						writef32(buf, o + 36, v4.X)
+						writef32(buf, o + 40, v4.Y)
+						writef32(buf, o + 44, v4.Z)
+					else
+						writeSlowColVec(buf, o, v1)
+						writeSlowColVec(buf, o + 12, v2)
+						writeSlowColVec(buf, o + 24, v3)
+						writeSlowColVec(buf, o + 36, v4)
+					end
+					o += 48
+				end
+				for i = n4 + 1, count do
+					local v: vector = col[i]
+					if type(v) == "vector" then
+						writef32(buf, o, v.X)
+						writef32(buf, o + 4, v.Y)
+						writef32(buf, o + 8, v.Z)
+					else
+						writeSlowColVec(buf, o, v)
+					end
 					o += 12
 				end
 				return o
@@ -279,14 +339,15 @@ local function makeColumnField(key: string, elemCodec: any, config: any, hints: 
 				end
 				local out = tableCreate(count)
 				local o = off
-				if useBuiltin then
-					for i = 1, count do
-						out[i] = readvec(buf, o)
-						o += 12
-					end
-					return out, o
+				local n4 = count - (count % 4)
+				for i = 1, n4, 4 do
+					out[i] = Vector3.new(readf32(buf, o), readf32(buf, o + 4), readf32(buf, o + 8))
+					out[i + 1] = Vector3.new(readf32(buf, o + 12), readf32(buf, o + 16), readf32(buf, o + 20))
+					out[i + 2] = Vector3.new(readf32(buf, o + 24), readf32(buf, o + 28), readf32(buf, o + 32))
+					out[i + 3] = Vector3.new(readf32(buf, o + 36), readf32(buf, o + 40), readf32(buf, o + 44))
+					o += 48
 				end
-				for i = 1, count do
+				for i = n4 + 1, count do
 					out[i] = Vector3.new(readf32(buf, o), readf32(buf, o + 4), readf32(buf, o + 8))
 					o += 12
 				end

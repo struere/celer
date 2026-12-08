@@ -843,34 +843,35 @@ local function compileStringArray(
 end
 
 local function compileVector3Array(maxArrayLen: number, useVecBuiltin: boolean)
-	local writevec = if useVecBuiltin then (buffer :: any).writevectorf32x3 else nil
-	local readvec = if useVecBuiltin then (buffer :: any).readvectorf32x3 else nil
-
-	return {
-		fixedSize = nil,
-		minSize = 2,
-		hasInstance = false,
-		sizeFn = function(val: any): number?
-			if type(val) == "table" then
-				local n = #val
-				if n <= maxArrayLen then
-					return 2 + n * 12
-				end
-			end
-			return nil
-		end,
-		encode = function(buf: buffer, off: number, val: any): number
-			if type(val) ~= "table" then
-				error(`Celer: expected table for array, got {typeof(val)}`)
-			end
+	local function sizeFn(val: any): number?
+		if type(val) == "table" then
 			local n = #val
-			if n > maxArrayLen then
-				error(`Celer: array length {n} exceeds limit {maxArrayLen}`)
+			if n <= maxArrayLen then
+				return 2 + n * 12
 			end
-			writeu16(buf, off, n)
-			local o = off + 2
-			local n2 = n - (n % 2)
-			if useVecBuiltin then
+		end
+		return nil
+	end
+
+	if useVecBuiltin then
+		local writevec = (buffer :: any).writevectorf32x3
+		local readvec = (buffer :: any).readvectorf32x3
+		return {
+			fixedSize = nil,
+			minSize = 2,
+			hasInstance = false,
+			sizeFn = sizeFn,
+			encode = function(buf: buffer, off: number, val: any): number
+				if type(val) ~= "table" then
+					error(`Celer: expected table for array, got {typeof(val)}`)
+				end
+				local n = #val
+				if n > maxArrayLen then
+					error(`Celer: array length {n} exceeds limit {maxArrayLen}`)
+				end
+				writeu16(buf, off, n)
+				local o = off + 2
+				local n2 = n - (n % 2)
 				for i = 1, n2, 2 do
 					local v1 = val[i]
 					if type(v1) ~= "vector" and typeof(v1) ~= "Vector3" then
@@ -893,32 +894,98 @@ local function compileVector3Array(maxArrayLen: number, useVecBuiltin: boolean)
 					o += 12
 				end
 				return o
+			end,
+			decode = function(buf: buffer, off: number, limit: number): ({ Vector3 }, number)
+				if off + 2 > limit then
+					error("Celer: buffer underrun")
+				end
+				local count = readu16(buf, off)
+				if count > maxArrayLen then
+					error(`Celer: decoded array length {count} exceeds limit {maxArrayLen}`)
+				end
+				local o = off + 2
+				local nextOff = o + count * 12
+				if nextOff > limit then
+					error("Celer: buffer underrun")
+				end
+				local out = tableCreate(count)
+				local n4 = count - (count % 4)
+				for i = 1, n4, 4 do
+					out[i] = readvec(buf, o)
+					out[i + 1] = readvec(buf, o + 12)
+					out[i + 2] = readvec(buf, o + 24)
+					out[i + 3] = readvec(buf, o + 36)
+					o += 48
+				end
+				for i = n4 + 1, count do
+					out[i] = readvec(buf, o)
+					o += 12
+				end
+				return out, o
+			end,
+		}
+	end
+
+	local function writeSlowVec(buf: buffer, o: number, v: any)
+		if typeof(v) ~= "Vector3" then
+			error(`Celer: expected Vector3 in array, got {typeof(v)}`)
+		end
+		writef32(buf, o, v.X)
+		writef32(buf, o + 4, v.Y)
+		writef32(buf, o + 8, v.Z)
+	end
+
+	return {
+		fixedSize = nil,
+		minSize = 2,
+		hasInstance = false,
+		sizeFn = sizeFn,
+		encode = function(buf: buffer, off: number, val: any): number
+			if type(val) ~= "table" then
+				error(`Celer: expected table for array, got {typeof(val)}`)
 			end
-			for i = 1, n2, 2 do
-				local v1 = val[i]
-				if type(v1) ~= "vector" and typeof(v1) ~= "Vector3" then
-					error(`Celer: expected Vector3 in array, got {typeof(v1)}`)
-				end
-				local v2 = val[i + 1]
-				if type(v2) ~= "vector" and typeof(v2) ~= "Vector3" then
-					error(`Celer: expected Vector3 in array, got {typeof(v2)}`)
-				end
-				writef32(buf, o, v1.X)
-				writef32(buf, o + 4, v1.Y)
-				writef32(buf, o + 8, v1.Z)
-				writef32(buf, o + 12, v2.X)
-				writef32(buf, o + 16, v2.Y)
-				writef32(buf, o + 20, v2.Z)
-				o += 24
+			local n = #val
+			if n > maxArrayLen then
+				error(`Celer: array length {n} exceeds limit {maxArrayLen}`)
 			end
-			for i = n2 + 1, n do
-				local v = val[i]
-				if type(v) ~= "vector" and typeof(v) ~= "Vector3" then
-					error(`Celer: expected Vector3 in array, got {typeof(v)}`)
+			writeu16(buf, off, n)
+			local o = off + 2
+			local n4 = n - (n % 4)
+			for i = 1, n4, 4 do
+				local v1: vector = val[i]
+				local v2: vector = val[i + 1]
+				local v3: vector = val[i + 2]
+				local v4: vector = val[i + 3]
+				if type(v1) == "vector" and type(v2) == "vector" and type(v3) == "vector" and type(v4) == "vector" then
+					writef32(buf, o, v1.X)
+					writef32(buf, o + 4, v1.Y)
+					writef32(buf, o + 8, v1.Z)
+					writef32(buf, o + 12, v2.X)
+					writef32(buf, o + 16, v2.Y)
+					writef32(buf, o + 20, v2.Z)
+					writef32(buf, o + 24, v3.X)
+					writef32(buf, o + 28, v3.Y)
+					writef32(buf, o + 32, v3.Z)
+					writef32(buf, o + 36, v4.X)
+					writef32(buf, o + 40, v4.Y)
+					writef32(buf, o + 44, v4.Z)
+				else
+					writeSlowVec(buf, o, v1)
+					writeSlowVec(buf, o + 12, v2)
+					writeSlowVec(buf, o + 24, v3)
+					writeSlowVec(buf, o + 36, v4)
 				end
-				writef32(buf, o, v.X)
-				writef32(buf, o + 4, v.Y)
-				writef32(buf, o + 8, v.Z)
+				o += 48
+			end
+			for i = n4 + 1, n do
+				local v: vector = val[i]
+				if type(v) == "vector" then
+					writef32(buf, o, v.X)
+					writef32(buf, o + 4, v.Y)
+					writef32(buf, o + 8, v.Z)
+				else
+					writeSlowVec(buf, o, v)
+				end
 				o += 12
 			end
 			return o
@@ -938,20 +1005,6 @@ local function compileVector3Array(maxArrayLen: number, useVecBuiltin: boolean)
 			end
 			local out = tableCreate(count)
 			local n4 = count - (count % 4)
-			if useVecBuiltin then
-				for i = 1, n4, 4 do
-					out[i] = readvec(buf, o)
-					out[i + 1] = readvec(buf, o + 12)
-					out[i + 2] = readvec(buf, o + 24)
-					out[i + 3] = readvec(buf, o + 36)
-					o += 48
-				end
-				for i = n4 + 1, count do
-					out[i] = readvec(buf, o)
-					o += 12
-				end
-				return out, o
-			end
 			for i = 1, n4, 4 do
 				out[i] = Vector3.new(readf32(buf, o), readf32(buf, o + 4), readf32(buf, o + 8))
 				out[i + 1] = Vector3.new(readf32(buf, o + 12), readf32(buf, o + 16), readf32(buf, o + 20))

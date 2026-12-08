@@ -250,31 +250,32 @@ pinned to the performance cores. The data is in
 
 |Test|Bytes/msg|Interpreted ms/frame (P10-P90)|FPS|Alloc KB/frame|`@native` ms/frame (P10-P90)|FPS|Alloc KB/frame|
 |---|---:|---:|---:|---:|---:|---:|---:|
-|Booleans|127|8.77 (8.60-9.02)|114|4,000|1.82 (1.61-2.06)|550|4,000|
-|Entities|602|6.75 (6.56-7.44)|148|8,000|3.76 (3.61-3.95)|266|8,000|
-|Strings|3267|5.41 (5.23-5.70)|185|1,200|4.86 (4.60-5.17)|206|1,200|
-|Numbers|1002|3.35 (3.11-3.61)|299|4,000|3.06 (2.83-3.28)|327|4,000|
-|Dict|1955|10.11 (9.77-10.43)|99|2,000|5.71 (5.48-5.96)|175|2,050|
-|Vectors|1202|3.51 (3.34-3.74)|285|400|0.80 (0.69-0.95)|1251|400|
+|Booleans|127|8.95 (8.78-9.30)|112|4,000|1.92 (1.75-2.13)|520|4,000|
+|Entities|602|6.74 (6.54-7.04)|148|8,000|3.78 (3.62-4.04)|265|8,000|
+|Strings|3267|5.46 (5.23-5.76)|183|1,200|4.84 (4.61-5.22)|207|1,200|
+|Numbers|1002|3.35 (3.00-3.53)|299|4,000|3.10 (2.87-3.31)|322|4,000|
+|Dict|1955|10.12 (9.80-10.41)|99|2,000|5.64 (5.37-5.89)|178|2,000|
+|Vectors|1202|3.42 (3.26-3.60)|293|400|0.38 (0.30-0.54)|2650|400|
 
 |Receive mode|Bytes/msg|Interpreted ms/frame (P10-P90)|FPS|Alloc KB/frame|`@native` ms/frame (P10-P90)|FPS|Alloc KB/frame|
 |---|---:|---:|---:|---:|---:|---:|---:|
-|`{Entity}`|602|6.74 (6.59-7.13)|149|8,000|3.75 (3.61-3.97)|267|8,000|
-|`Data.refilled({Entity})`|602|7.60 (7.46-7.73)|132|0|2.22 (2.12-2.36)|450|0|
-|`Data.view(Entity)`|602|3.10 (2.96-3.21)|323|74|1.03 (0.97-1.16)|969|74|
-|`Data.view(Entity)` + `get("x")`|602|8.01 (7.87-8.28)|125|75|2.75 (2.62-2.90)|364|74|
-|`Data.columns(Entity)`|602|3.04 (2.84-3.27)|329|2,500|2.28 (2.04-2.52)|439|2,500|
+|`{Entity}`|602|6.72 (6.55-7.01)|149|8,000|3.77 (3.60-4.05)|266|8,000|
+|`Data.refilled({Entity})`|602|7.61 (7.45-7.83)|132|0|2.24 (2.14-2.37)|446|0|
+|`Data.view(Entity)`|602|3.11 (2.99-3.26)|322|74|1.04 (0.98-1.16)|962|74|
+|`Data.view(Entity)` + `get("x")`|602|8.08 (7.94-8.24)|124|74|2.76 (2.64-2.91)|362|74|
+|`Data.columns(Entity)`|602|3.00 (2.80-3.23)|333|2,500|2.25 (2.04-2.46)|444|2,500|
 
 |Event|Bytes/msg|Interpreted ms/frame (P10-P90)|FPS|Alloc KB/frame|`@native` ms/frame (P10-P90)|FPS|Alloc KB/frame|
 |---|---:|---:|---:|---:|---:|---:|---:|
-|5 x `NumberU8`|5|0.35 (0.34-0.40)|2863|0|0.08 (0.08-0.10)|12048|0|
+|5 x `NumberU8`|5|0.35 (0.34-0.40)|2890|0|0.08 (0.08-0.09)|12097|0|
 
 Load-time probe picks for these runs: interpreted uses the string paths for u8
 and string arrays, LUT encode and `string.byte` decode for six-u8 structs, loop
 encode and unpack decode for string-to-u8 maps, and trees + rows for booleans;
 `@native` uses the 512-byte `string.char` / `string.byte` paths for u8 arrays
 and `string.unpack` for string-array decoding (after splitting the encode and
-decode probes, cutting `@native` Strings from 5.78 to 4.86 ms).
+decode probes, cutting `@native` Strings from 5.78 to 4.84 ms), plus typed
+`vector` locals cutting `@native` Vectors from 0.80 to 0.38 ms.
 
 Allocation is for both sides together. These are one full run on a quiet
 machine: code that had not changed ran 10-20% faster than in the previous
@@ -512,10 +513,23 @@ Shipped wins (`36c3ad4`, `2d53e2b`, `8d62bbf`):
   and `useStringForStringArrayDecode` (`@native` Strings `-19.65%` `6.051 ->
   4.862 ms`, Decode `-31.41%` in Lune; `+2.0` median / `+2.00` mean over `29d750d`
   and `+4.5` median / `+3.90` mean over QuickNet² in Studio).
-- **Vectors (`compileVector3Array`)**: exposed `sizeFn`, unrolled encode by 2,
-  and unrolled decode by 4 with literal `Vector3.new` (`-21.9%` median /
-  `-10.3%` mean `1.510 -> 1.180 ms` median in Studio VM; `-8.78%` in Lune `@native`
-  vs prior baseline).
+- **Vectors (`compileVector3Array`, `makeVector3Codec`, `v3f16`, `Data.columns`, `.darklua.json5`)**:
+  added `sizeFn`, split `useVecBuiltin` into separate compile-time closures,
+  unrolled array and column encode/decode by 4 with typed `vector` locals
+  (`local v1: vector = val[i]`), and kept type annotations in `.darklua.json5`
+  so minified release builds preserve `--!native` codegen hints and public
+  `export type`s. In Studio's VM microbench (250 × 100 Vector3): decode `-21.9%`
+  med (`1.510 -> 1.180 ms`, then `0.661 ms` median in tight loop) and encode
+  `-5.8%` med (`0.720 -> 0.679 ms`). In the 11-round P-core Lune bench:
+  `@native` Vectors **`0.800 -> 0.377 ms`** (**-52.88%**, `1,250 -> 2,650 FPS`;
+  encode **-79.44%** `0.496 -> 0.102 ms`, decode `-6.25%` `0.288 -> 0.270 ms`),
+  interpreted `3.508 -> 3.419 ms` (`-2.54%`, encode `-4.83%`). In a 10-run
+  Studio `Vectors`-only A/B (`HEAD` vs `9a7185c`), everything remained pinned at
+  the 240 FPS cap (`Celer` 224.0 med / 224.00 mean `[216, 240, 240, 212, 236,
+  228, 200, 220, 240, 208]` vs `9a7185c` 234.0 / 232.40, `QuickNet²` 236.0 /
+  232.00, `QuickNet` 228.0 / 225.20, `Courier` 222.0 / 221.20; `Celer - Prev`
+  95% CI `[-18.40, +2.00]`, crossing zero because Studio frame jitter dominates at
+  the cap).
 - **Load-probe stability (`src/Codecs/init.luau`)**: auditing 12 Studio Edit
   loads caught three probe instabilities — `Strings` misfired 9/12 in Edit mode
   and 3/10 in Play Solo (dropping `76–79` to `60–62` FPS) because `PACK_CHUNK =
@@ -574,8 +588,13 @@ Rejected and failed experiments (Studio VM / Lune measurements):
 - **Booleans**:
   - `BOOL_FLAT10`, `BOOL_FLAT8`, and `btest`: covered in "Booleans" above.
 - **Vectors & Queue/Protocol**:
-  - `string.unpack("fff" × 10)` decode: `2.306` vs `1.424 ms` mean for unroll-4
-    literal `Vector3.new`.
+  - `string.unpack("fff" × 10)` decode (`2.306` vs `1.424 ms` mean for unroll-4
+    literal `Vector3.new`) and `string.pack("fff" × 10)` encode (`1.289` vs
+    `0.679 ms`).
+  - `vector.max(v, v)` branchless type check (`0.779` vs `0.679 ms`) and
+    `v + vector.zero` (accepts fake tables with `__add` metamethods).
+  - Pre-filling decode arrays with `table.create(n, Vector3.zero)` (`0.669` vs
+    `0.661 ms`); lowercase `v.x/.y/.z` vs `v.X/.Y/.Z` (`0.678` vs `0.679 ms`).
   - Removing `Queue:writeSized1` + `sizeFn` indirection: measured `0.015 ms` total
     for 250 calls — negligible compared to codec and allocation cost.
 - **Lune `@native` JIT code-layout sensitivity**:

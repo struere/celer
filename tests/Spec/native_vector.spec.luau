@@ -40,24 +40,32 @@ for _, case in {
 	local out = roundTrip(case.schema, value)
 	assert(type(out) == "vector" and out == value, `{case.name} round trip: got {out}`)
 	expectError(case.schema, 5, case.name)
+	expectError(case.schema, { X = 1, Y = 2, Z = 3 }, `{case.name} plain table`)
 	expectError({ case.schema }, { "no" }, `{case.name} array`)
 end
 
-do
-	local out = roundTrip({ Data.Vector3F32 }, vectors)
-	assert(#out == #vectors, "array length")
-	for i = 1, #vectors do
-		assert(out[i] == vectors[i], `array element {i}`)
+local fakeTable = { X = 1, Y = 2, Z = 3 }
+for _, count in { 0, 1, 2, 3, 4, 5, 100 } do
+	local sub = table.create(count)
+	for i = 1, count do
+		sub[i] = vector.create(i * 1.25, -i * 0.5, i * 0.25)
 	end
-end
+	local out = roundTrip({ Data.Vector3F32 }, sub)
+	assert(#out == count, `array length {count}`)
+	for i = 1, count do
+		assert(out[i] == sub[i], `array {count} element {i}`)
+	end
 
-do
-	local schema = Data.columns({ pos = Data.Vector3F32 })
-	local out = roundTrip(schema, { pos = vectors })
-	for i = 1, #vectors do
-		assert(out.pos[i] == vectors[i], `column element {i}`)
+	local colOut = roundTrip(Data.columns({ pos = Data.Vector3F32 }), { pos = sub })
+	assert(#colOut.pos == count, `column length {count}`)
+	for i = 1, count do
+		assert(colOut.pos[i] == sub[i], `column {count} element {i}`)
 	end
-	expectError(schema, { pos = { true } }, "column")
 end
+expectError({ Data.Vector3F32 }, { fakeTable }, "array plain table")
+expectError({ Data.Vector3F32 }, { vectors[1], vectors[2], vectors[3], vectors[4], fakeTable }, "array plain table tail")
+expectError(Data.columns({ pos = Data.Vector3F32 }), { pos = { true } }, "column")
+expectError(Data.columns({ pos = Data.Vector3F32 }), { pos = { fakeTable } }, "column plain table")
+expectError(Data.columns({ pos = Data.Vector3F32 }), { pos = { vectors[1], vectors[2], vectors[3], vectors[4], fakeTable } }, "column plain table tail")
 
 print("native_vector.spec: all native-vector Vector3 tests passed")

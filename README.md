@@ -123,7 +123,7 @@ fields, 250 messages a frame, `@native` ms per frame from the Lune benchmark):
 | `Data.columns(Entity)` | 2.3 | one array per field (a different wire format) |
 | `Data.view(Entity)` | 1.0 | a read-only view of the buffer, decoded on `get` |
 
-Reading one field of every element through a view costs 2.7 ms in total.
+Reading one field of every element through a view costs 2.8 ms in total.
 
 ## Docs
 
