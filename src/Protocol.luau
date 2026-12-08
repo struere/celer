@@ -662,6 +662,21 @@ scheduleEarlyExpiry = function(runtime: any)
 	end)
 end
 
+-- A client event whose definition does not match the server's. It keeps its id,
+-- so packets that reach it are dropped instead of being held as early calls (or
+-- decoded with the wrong schema), and using it raises the same message.
+local function refuse(ev: any, message: string)
+	ev._validatedMods = true
+	ev._dispatch = function()
+		error(message, 0)
+	end
+	local function reject()
+		error(message, 2)
+	end
+	ev.FireServer = reject
+	ev.InvokeServer = reject
+end
+
 local function scheduleClientDrain(runtime: any)
 	if runtime._drainScheduled or taskDefer == nil then
 		return
@@ -670,26 +685,35 @@ local function scheduleClientDrain(runtime: any)
 	taskDefer(function()
 		runtime._drainScheduled = false
 		-- Validate chained modifiers (:Unreliable / :Response) against server attributes.
+		local mismatches: { string } = {}
 		for _, ev in runtime._eventsByName do
 			if not ev._validatedMods then
 				ev._validatedMods = true
 				local uAttr = runtime._reliable:GetAttribute("U_" .. ev._escaped)
-				if uAttr == true and not ev._isUnreliable then
-					error(`Celer: event '{ev._name}' is marked Unreliable on the server`)
-				end
 				local rAttr = runtime._reliable:GetAttribute("R_" .. ev._escaped)
-				if rAttr ~= nil and not ev._isFunction then
-					error(`Celer: event '{ev._name}' has Response on the server`)
+				local message: string? = nil
+				if uAttr == true and not ev._isUnreliable then
+					message = `Celer: event '{ev._name}' is marked Unreliable on the server`
+				elseif rAttr ~= nil and not ev._isFunction then
+					message = `Celer: event '{ev._name}' has Response on the server`
 				elseif rAttr == nil and ev._isFunction then
-					error(`Celer: event '{ev._name}' is not a function on the server`)
-				elseif rAttr ~= nil and ev._isFunction and rAttr ~= ev._respHash then
-					error(`Celer: response schema mismatch for '{ev._name}' (server {tostring(rAttr)}, client {ev._respHash})`)
+					message = `Celer: event '{ev._name}' is not a function on the server`
+				elseif rAttr ~= nil and rAttr ~= ev._respHash then
+					message = `Celer: response schema mismatch for '{ev._name}' (server {tostring(rAttr)}, client {ev._respHash})`
+				end
+				if message ~= nil then
+					refuse(ev, message)
+					mismatches[#mismatches + 1] = message
 				end
 			end
 		end
 		drainChannelEarly(runtime, false)
 		drainChannelEarly(runtime, true)
 		scheduleEarlyExpiry(runtime)
+		-- Raised after draining, so one bad event does not strand the others.
+		if #mismatches > 0 then
+			error(table.concat(mismatches, "; "), 0)
+		end
 	end)
 end
 
@@ -1000,7 +1024,10 @@ function Protocol.register(runtime: any, name: string, ...: any)
 		else
 			local rAttr = runtime._reliable:GetAttribute("R_" .. self._escaped)
 			if rAttr ~= nil and rAttr ~= respHash then
-				error(`Celer: response schema mismatch for '{self._name}' (server {tostring(rAttr)}, client {respHash})`)
+				local message = `Celer: response schema mismatch for '{self._name}' (server {tostring(rAttr)}, client {respHash})`
+				refuse(self, message)
+				scheduleClientDrain(runtime)
+				error(message)
 			end
 		end
 		Invokes.attachMethods(runtime, self)
@@ -1051,8 +1078,12 @@ function Protocol.register(runtime: any, name: string, ...: any)
 	end
 	local serverHash = rel:GetAttribute("H_" .. escaped)
 	if serverHash ~= argsHash then
+		local message = `Celer: schema mismatch for event '{name}' (server {tostring(serverHash)}, client {argsHash})`
 		runtime._eventsByName[name] = nil
-		error(`Celer: schema mismatch for event '{name}' (server {tostring(serverHash)}, client {argsHash})`)
+		refuse(ev, message)
+		runtime._eventsById[id] = ev
+		scheduleClientDrain(runtime)
+		error(message)
 	end
 
 	ev._id = id

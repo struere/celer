@@ -17,6 +17,11 @@ local function isOobError(err: any): boolean
 	return type(err) == "string" and stringFind(err, "buffer access out of bounds", 1, true) ~= nil
 end
 
+-- Raised by the Instance codec when the packet's side list is full.
+local function isInstanceLimitError(err: any): boolean
+	return type(err) == "string" and stringFind(err, "Instance side list limit exceeded", 1, true) ~= nil
+end
+
 local function rollbackInstances(instances: { any }, savedCount: number)
 	local currentCount = #instances
 	if currentCount > savedCount then
@@ -182,6 +187,9 @@ function Queue:writeVar(eventId: number, reqHeader: number?, encodeFn: (...any) 
 					end
 					error("Celer: payload exceeds maximum packet size")
 				end
+			elseif isInstanceLimitError(res) and self.callCount > 0 and not specSealed then
+				self:sealCurrent()
+				specSealed = true
 			else
 				if specSealed then
 					self:undoLastSeal()
@@ -231,6 +239,12 @@ function Queue:writeFixed(
 	local ok, res = pcall(encodeFn, self.buf, savedOffset + headerBytes, self.instances, ...)
 	if not ok then
 		rollbackInstances(self.instances, savedInstCount)
+		if isInstanceLimitError(res) and self.callCount > 0 and not specSealed then
+			-- Start a new packet with an empty side list and try once more.
+			self:sealCurrent()
+			self:writeFixed(eventId, reqHeader, fixedSize, hasInstance, encodeFn, ...)
+			return
+		end
 		if specSealed then
 			self:undoLastSeal()
 		end

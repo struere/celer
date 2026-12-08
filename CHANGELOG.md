@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Hardening:
+  - Fixed: a `Data.refilled` array whose decode failed partway could leave rows behind for the next call, including another player's.
+  - Fixed: after a schema mismatch the client held every later packet for 10 seconds, or decoded function calls as plain events. The refused event now drops its packets and raises on use.
+  - Fixed: the 257th Instance-carrying call in a frame raised instead of starting a new packet.
+  - Seeded fuzzing of the server receive path, a player cleanup check, and a limits table in `docs/API.md`.
 - Faster receiving of string-keyed maps and string arrays on interpreted clients (Dict workload -26%, Strings -24% in the Lune bench); the wire format is unchanged.
 - Benchmarks: each case runs in its own process over several rounds, with median, P10-P90 and allocation columns, CSV output, and `benchmarks/compare.luau` to flag changes over 5%.
 - Vector3 codecs accept Luau's native `vector` by `type` before falling back to `typeof`.

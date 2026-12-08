@@ -502,3 +502,55 @@ do
 end
 
 print("events.spec: all event runtime tests passed")
+
+-- A full Instance side list starts a new packet, like a full buffer does.
+do
+	local pair = FakeNetwork.createPair()
+	local s, c, net = pair.server, pair.client, pair.net
+	c.Config.MaxInstancesPerPacket = 4
+	s.Config.MaxInstancesPerPacket = 4
+
+	local fixedS = s:register("OneInst", s.Data.Instance)
+	local varS = s:register("InstAndText", s.Data.Instance, s.Data.String)
+	local manyS = s:register("ManyInst", { s.Data.Instance })
+	local fixedC = c:register("OneInst", c.Data.Instance)
+	local varC = c:register("InstAndText", c.Data.Instance, c.Data.String)
+	local manyC = c:register("ManyInst", { c.Data.Instance })
+	net.flushDeferred()
+
+	local got = {}
+	fixedS.OnServerEvent:Connect(function(_player, inst)
+		got[#got + 1] = inst.Name
+	end)
+	varS.OnServerEvent:Connect(function(_player, inst, text)
+		got[#got + 1] = inst.Name .. text
+	end)
+	manyS.OnServerEvent:Connect(function(_player, list)
+		got[#got + 1] = `many{#list}`
+	end)
+
+	local function folder(name: string): any
+		local f = Instance.new("Folder")
+		f.Name = name
+		return f
+	end
+
+	table.clear(net.sentPackets)
+	for i = 1, 6 do
+		fixedC:FireServer(folder(`f{i}`))
+	end
+	for i = 1, 6 do
+		varC:FireServer(folder(`v{i}`), "!")
+	end
+	assert(not pcall(function()
+		manyC:FireServer({ folder("a"), folder("b"), folder("c"), folder("d"), folder("e") })
+	end), "one call with more Instances than a packet allows still raises")
+	c:flush()
+
+	assert(#got == 12, `every call arrives, got {#got}`)
+	for i = 1, 6 do
+		assert(got[i] == `f{i}` and got[6 + i] == `v{i}!`, "calls keep their order and Instances")
+	end
+	assert(#net.sentPackets == 3, `12 Instances at 4 per packet make 3 packets, got {#net.sentPackets}`)
+	print("events.spec: Instance side list splitting passed")
+end

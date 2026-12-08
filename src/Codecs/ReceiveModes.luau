@@ -673,6 +673,12 @@ function ReceiveModes.compileRefilledArray(
 				error("Celer: buffer underrun")
 			end
 
+			-- Remember every row about to be written before writing: if a field
+			-- fails to decode, the next call must still clear them.
+			if count > prevCount then
+				prevCount = count
+			end
+
 			if isAllU8 and fCount == 6 then
 				for i = 1, count do
 					local obj = poolItems[i]

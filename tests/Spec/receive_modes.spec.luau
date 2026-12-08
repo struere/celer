@@ -207,3 +207,29 @@ do
 end
 
 print("receive_modes.spec: all Milestone 2 receive mode tests passed")
+
+-- A refilled array whose decode fails partway must not leave rows behind for the
+-- next call: the pool is per event, so they would reach another sender's array.
+do
+	local Celer = Loader.new():require("src/init.luau")
+	local D = Celer.Data
+	local plain = Celer._Compiler.compileType({ { id = D.NumberU8, name = D.String } }, Celer.Config)
+	local refilled = Celer._Compiler.compileType(D.refilled({ { id = D.NumberU8, name = D.String } }), Celer.Config)
+
+	local function encode(count: number): (buffer, number)
+		local rows = {}
+		for i = 1, count do
+			rows[i] = { id = i, name = "n" }
+		end
+		local buf = buffer.create(1024)
+		return buf, plain.encode(buf, 0, rows, {})
+	end
+
+	local one, oneLen = encode(1)
+	assert(#refilled.decode(one, 0, oneLen, {}) == 1, "one row")
+	local five, fiveLen = encode(5)
+	assert(not pcall(refilled.decode, five, 0, fiveLen - 1, {}), "truncated decode fails")
+	local out = refilled.decode(one, 0, oneLen, {})
+	assert(#out == 1 and out[2] == nil and out[4] == nil, `stale rows after a failed decode: #{#out}`)
+	print("receive_modes.spec: failed refilled decode leaves no rows behind")
+end
