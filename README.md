@@ -92,30 +92,55 @@ Check these when you switch:
 ## Performance
 
 Courier's throughput bench in Roblox Studio, FPS, median of 10 runs in one
-session, higher is better. Studio caps at 240 and the bench counts in steps
-of 4.
+session (9 December 2026, Celer `0.1.2`), higher is better. Studio caps at 240
+and the bench counts in steps of 4.
 
 |Test|Courier|QuickNet|QuickNet² 0.6.2|Celer|
 |---|---|---|---|---|
-|Booleans|224|204|222|228|
-|Dict|100.5|98|100|114|
-|Entities|176|143|164|170.5|
-|Numbers|198|194.5|212|216|
-|Strings|64|61|71.5|76|
-|Vectors|228|222|228|226|
+|Booleans|220|202|216|212|
+|Dict|97|96|98|111|
+|Entities|175|140|164|168|
+|Numbers|192|192|212|212|
+|Strings|58.5|56|67|71.5|
+|Vectors|220|224|226|228|
 
-Celer wins Dict (+13.5) and Strings (+4.5), leads Numbers (+4, with 0 vs 1,024
-bytes per message client allocation) and Booleans (+4 median / +7.2 mean, near
-the 240 frame cap), and draws Vectors at the cap. At 4× `Vectors` load (1,000
-messages a frame, below the 240 FPS ceiling, 10 Studio runs), Celer `0.1.1` leads
-at **127** FPS (`124.4` mean) vs QuickNet² `116`, Courier `114`, Celer `0.1.0`
-`112`, and QuickNet `107`. At 4× `Booleans` load (1,000 messages a frame, below
-the 240 FPS ceiling, 10 Studio runs), Celer `0.1.2` leads at **86** FPS (`84.3`
-mean) vs Celer `0.1.1` `81`, QuickNet² `74`, Courier `74`, and QuickNet `54`.
-Courier still leads Entities by 5.5 because its
-generated code writes literal field names into bytecode; Celer beats QuickNet²
-by 6.5 and the receive modes below go past that floor. Every run and the
-measurements behind this are in [docs/DESIGN.md](docs/DESIGN.md#studio-results).
+Celer wins Dict (+13 median over QuickNet², 95% CI `[+7.2, +13.7]` on the mean)
+and Strings (+4.5), beats QuickNet² on Entities (+4), and ties QuickNet² on
+Numbers (212 each, with 0 vs 1,024 bytes per message client allocation), Vectors
+(at the 240 cap) and Booleans (within run-to-run noise of about 9%). Courier
+leads Entities by 7 and Booleans by 8 because its generated code writes literal
+field names into bytecode. Under 4× load (1,000 messages a frame, 10 Studio
+runs), Celer leads `Numbers` at **102.5** FPS (`101.1` mean) vs QuickNet² `89`
+and Courier `64`, a gap that is a tie at 250 messages, and `Vectors` is a tie
+within noise (Celer `136`, QuickNet² `140`, Courier `131`). At 4× `Booleans`
+load, Celer `0.1.2` led at **86** FPS (`84.3` mean) vs Celer `0.1.1` `81`,
+QuickNet² `74`, Courier `74`, and QuickNet `54` in an earlier session. Every run
+and the measurements behind this are in
+[docs/DESIGN.md](docs/DESIGN.md#studio-results).
+
+## Multi-library benchmark (LuneBlox)
+
+Headless comparison of Celer against 18 networking libraries (`Courier`, `QuickNet`,
+`QuickNet²`, `BlinkBlox`, `Blink`, `Zap`, `NetRayCompile`, `NetRayChecked`, `ByteNet`,
+`Packet`, `Warp`, `Satset`, `BitNet`, `Lync`, `PakNet`, `Squash`, `VoidSentryUltimate`,
+plus raw `Roblox` excluded from CPU ranks because headless `FireServer` skips engine
+serialization), `250` payloads/frame on `luneblox 0.10.13` (i7-12700F P-cores,
+median ms/frame across 3 rounds, lower is better, `0%` loss, `Same` verified):
+
+| Test | Celer (interp / `@native`) | #1 Serialized (interp) | #1 Serialized (`@native`) | Celer B/msg (zstd) |
+|---|---|---|---|---:|
+| Booleans | **5.12 ms** / 2.18 ms | **Celer** (5.12) | QuickNet² (2.14) | 127 (127) |
+| Entities | 8.10 ms / 5.51 ms | Courier (5.32) | Courier (2.08) | 602 (602) |
+| Strings | **11.36 ms** / 10.65 ms | **Celer** (11.36) | QuickNet² (10.13) | 3298 (2112) |
+| Numbers | 2.79 ms / 2.18 ms | QuickNet² (2.42) | QuickNet (1.70) | 1002 (1002) |
+| Dict | **10.42 ms** / **7.10 ms** | **Celer** (10.42) | **Celer** (7.10) | 2005 (1435) |
+| Vectors | 2.38 ms / **0.34 ms** | QuickNet² (2.31) | **Celer** (0.34) | 1202 (1067) |
+
+All 19 libraries are also wired into [bench-courier.rbxl](../celer-bench/bench-courier.rbxl)
+for Studio runs via `python tools/studio/bench.py --libs all`. Complete per-library
+timings (`Fire`, `Flush`, `Decode`, `Total`, `FPS`, wire bytes) are in
+[docs/DESIGN.md](docs/DESIGN.md#multi-library-headless-comparison-luneblox) and
+[benchmarks/results/rivals.csv](benchmarks/results/rivals.csv).
 
 ## Large struct arrays
 

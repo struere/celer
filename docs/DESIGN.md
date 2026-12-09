@@ -240,6 +240,53 @@ the cap. Entities beats QuickNet² by +6.5 and trails Courier by 5.5 because of
 Courier's generated literal keys (see below; `Data.view`, `Data.columns` and
 `Data.refilled` go past that floor).
 
+### 9 December 2026 session (v0.1.2)
+
+A fresh 10-run Studio session (4 rounds each, 250 messages a frame, all libraries
+interpreted, 0.0% loss and no wrong-data rows) with Celer `0.1.2` (`849ddb8`)
+beside Courier, QuickNet and QuickNet² 0.6.2. Median (mean), higher is better:
+
+|Test|Courier|QuickNet|QuickNet² 0.6.2|Celer 0.1.2|
+|---|---|---|---|---|
+|Booleans|220 (219.7)|202 (202.1)|216 (216.8)|212 (212.9)|
+|Dict|97 (95.9)|96 (95.7)|98 (98.5)|**111** (109.0)|
+|Entities|**175** (175.7)|140 (140.7)|164 (162.5)|168 (168.2)|
+|Numbers|192 (192.6)|192 (192.4)|212 (209.2)|212 (210.2)|
+|Strings|58.5 (58.2)|56 (56.0)|67 (67.2)|**71.5** (71.7)|
+|Vectors|220 (222.8)|224 (222.4)|226 (226.8)|228 (229.2)|
+
+Every Celer run: Booleans 204, 212, 224, 208, 216, 212, 212, 205, 220, 216; Dict
+112, 110, 104, 106, 112, 116, 102, 112, 114, 102; Entities 168, 160, 172, 172,
+165, 172, 164, 176, 165, 168; Numbers 216, 216, 212, 212, 208, 212, 209, 204,
+216, 197; Strings 72, 75, 70, 76, 77, 72, 66, 71, 67, 71; Vectors 236, 236, 236,
+220, 228, 236, 228, 224, 220, 228. Every QuickNet² run: Numbers 208, 212, 212,
+212, 212, 208, 212, 208, 196, 212; Vectors 228, 224, 232, 224, 220, 224, 232,
+224, 228, 232.
+
+Against QuickNet² (mean difference, 95% bootstrap CI): Dict +10.5 `[+7.2, +13.7]`
+and Strings +4.5 `[+2.0, +7.0]` are wins, Entities +5.7 `[+2.1, +9.5]` is a win,
+Numbers (+1.0 `[-3.7, +5.7]`), Vectors (+2.4 `[-2.0, +6.8]`, near the 240 cap)
+and Booleans (-3.9 `[-11.0, +3.3]`) are ties. Courier leads Entities by 7 median
+(`[-11.6, -3.4]`) and Booleans by 8 median (`[-11.8, -1.7]`). A second copy of the
+working tree that had identical Booleans code scored 230 median in the same
+session, so Booleans moves by about 9% between loads of the same code; the
+Booleans comparison is not conclusive in either direction.
+
+At 4× load (`FiresPerFrame = 1000`, `4` rounds, 10 runs, added as `--fires` to
+`tools/studio/bench.py`):
+
+|Test|Courier|QuickNet²|Celer 0.1.2|
+|---|---|---|---|
+|Numbers|64 (64.4)|89 (89.0)|**102.5** (101.1)|
+|Vectors|131 (132.8)|**140** (139.6)|136 (136.0)|
+
+Numbers leads QuickNet² by +12.1 mean `[+7.9, +15.9]` (+13.5 median) with 0 vs
+1,025 client bytes allocated per message, so the Numbers gap that is a tie at 250
+messages a frame opens up under load. Vectors trails QuickNet² by 3.6 mean
+`[-8.2, +1.0]`, which is not distinguishable from a tie (an earlier session had
+Celer `0.1.1` ahead of QuickNet² by 11 at this load, so sessions disagree by more
+than the gap).
+
 ## Lune benchmark results
 
 `lune run benchmarks/throughput.luau` (Lune 0.10.4): 250 sends, flush and
@@ -680,6 +727,294 @@ Rejected and failed experiments (Studio VM / Lune measurements):
     shift seen when adding Dict/Vector optimizations in `36c3ad4`), confirming
     small `@native` shifts inside `Collections.luau` come from code alignment
     rather than algorithmic regression.
+- **Lune-tuned Numbers and Vectors encoders (rejected, 9 December 2026)**:
+  a headless `luneblox` run (3 and 7 rounds, P-cores, `Numbers` and `Vectors`
+  against Courier and QuickNet²) showed an experimental build ahead of QuickNet²
+  everywhere (`Vectors` native `0.339` vs `1.462 ms`, interpreted `2.151` vs
+  `2.305 ms`; `Numbers` native `1.49-1.57` vs `1.74 ms`, interpreted `2.37` vs
+  `2.43 ms`). The build had a protected unroll-16 `u8` loop encoder, a
+  `string.char` encoder in 4,096-byte slices (`char4096`), an 8-bytes-a-step
+  `u8` decode through `readu32`/`extract`, a `vector.max`-validated Vector3
+  encoder writing 64 vectors a call, and a Vector3 decode through a 384-byte
+  scratch buffer. It did not hold up in Studio. The load probe chose `char4096`
+  there, which spills every 1,000-byte array onto the heap (1,024 B per message,
+  the `-5.6 FPS` regression the 512-byte slices were chosen to avoid); with
+  `char4096` removed from auto-selection it was still slower than `HEAD`
+  (`Numbers` 208 vs 216 median over 10 runs); and at 4× load `Numbers` fell from
+  102.5 to 88 median (1,025 B per message) and `Vectors` from 136 to 133, with
+  QuickNet² at 89 and 140. Lune interpreted timings do not predict Studio here.
+  Everything was reverted (the patch is kept locally, outside the repository).
+  - A gap `0.1.2` had and the experiment's `vector.max` validator closed: the
+    `ipairs` Vector3 array encoder accepted a plain table with `X`/`Y`/`Z` fields
+    and an `__add` metamethod (`acc += v` succeeds). Fixed on `0.1.2` without the
+    validator by one `typeof(acc) ~= "Vector3"` check after the loop, which sends
+    such a table to the checked encoder (a table whose `__add` returns a real
+    Vector3 still passes, and only encodes its own `X`/`Y`/`Z`).
+
+## Multi-library headless comparison (LuneBlox)
+
+All 19 libraries from the expanded benchmark suite (`celer-bench/headless/compare.luau`,
+data in `benchmarks/results/rivals.csv`) run through their Studio adapters against
+Courier's 1,024-payload `Tests.Pools`, `250` payloads a frame, `3` interleaved rounds
+of `40` measured frames after `10` warmup frames, on `luneblox 0.10.13` (Intel Core
+i7-12700F pinned to P-cores `0x5555`, `--jobs 1`, `64 MB` baseline heap with
+`luau.collect()` before timing).
+
+All traffic-refusal limits are lifted (see `docs/BENCHMARKING.md`), every measured
+frame asserts `0%` packet loss, and warmup plus post-run verification frames assert
+deep payload equality (`Same`). In `@native` mode, only modules declaring `--!native`
+or `@native` compile natively, matching Roblox servers (`Packet` declares neither, so
+both its rows run interpreted; `BlinkBlox` compiles its server natively while its
+client runs interpreted). Raw `Roblox` (`RemoteEvent`) is omitted from CPU rankings
+below because headless `FireServer` passes table references without Roblox's engine
+serialization (`~0.24 ms/frame`). `ByteNet` skips `Dict` and `Strings` (unsupported
+by its adapter).
+
+### Workload: Booleans
+
+|Library|Mode|Total ms|Fire ms|Flush ms|Decode ms|FPS|B/msg|zstd B/msg|
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+|QuickNet²|`@native`|2.143|1.290|0.015|0.813|467|128.0|128.0|
+|**Celer**|`@native`|2.183|1.333|0.011|0.808|458|127.0|127.0|
+|Courier|`@native`|2.390|1.310|0.011|1.056|418|127.0|127.0|
+|QuickNet|`@native`|3.138|1.981|0.009|1.117|319|128.0|128.0|
+|NetRayCompile|`@native`|3.585|1.962|0.024|1.534|279|127.0|127.0|
+|Satset|`@native`|4.198|2.611|0.093|1.456|238|127.0|127.1|
+|Squash|`@native`|4.387|1.420|0.002|2.961|228|127.0|127.0|
+|Blink|`@native`|4.844|2.657|0.072|2.052|206|1003.0|190.1|
+|**Celer**|interpreted|5.117|3.167|0.011|1.873|195|127.0|127.0|
+|Warp|`@native`|5.283|0.044|2.997|2.173|189|128.0|128.1|
+|BlinkBlox|`@native`|5.505|4.587|0.012|0.853|182|127.0|127.0|
+|QuickNet²|interpreted|5.997|3.628|0.013|2.239|167|128.0|128.0|
+|Zap|`@native`|7.199|4.929|0.055|2.230|139|1003.0|190.1|
+|Courier|interpreted|7.205|4.395|0.014|2.774|139|127.0|127.0|
+|BlinkBlox|interpreted|7.349|4.534|0.012|2.641|136|127.0|127.0|
+|VoidSentryUltimate|`@native`|7.366|3.316|0.002|3.942|136|1002.0|190.3|
+|QuickNet|interpreted|9.271|5.738|0.011|3.507|108|128.0|128.0|
+|NetRayChecked|`@native`|10.304|8.645|0.028|1.480|97|127.0|127.0|
+|BitNet|`@native`|10.709|4.328|0.089|6.213|93|128.0|125.1|
+|NetRayCompile|interpreted|12.260|5.672|0.047|6.499|82|127.0|127.0|
+|Squash|interpreted|13.604|4.951|0.002|8.502|74|127.0|127.0|
+|Lync|`@native`|15.004|7.058|0.042|7.721|67|127.0|127.1|
+|Blink|interpreted|17.810|8.143|0.076|9.492|56|1003.0|190.1|
+|ByteNet|`@native`|20.011|7.775|0.046|12.149|50|1003.0|190.4|
+|Lync|interpreted|20.365|11.050|0.043|8.985|49|127.0|127.1|
+|Satset|interpreted|21.308|8.504|0.786|11.666|47|127.0|127.1|
+|Warp|interpreted|22.306|0.046|10.253|11.856|45|128.0|128.1|
+|VoidSentryUltimate|interpreted|24.047|11.157|0.002|12.895|42|1002.0|190.3|
+|PakNet|`@native`|25.616|13.429|0.003|12.166|39|131.0|131.0|
+|ByteNet|interpreted|27.085|14.610|0.053|12.190|37|1003.0|190.4|
+|Zap|interpreted|27.278|17.835|0.057|8.959|37|1003.0|190.1|
+|Packet|`@native`|29.705|14.850|0.063|14.687|34|1003.0|190.1|
+|Packet|interpreted|29.995|14.876|0.059|14.825|33|1003.0|190.1|
+|NetRayChecked|interpreted|30.825|23.827|0.059|6.528|32|127.0|127.0|
+|BitNet|interpreted|34.629|15.565|0.511|18.326|29|128.0|125.1|
+|PakNet|interpreted|59.864|34.503|0.004|25.290|17|131.0|131.0|
+
+### Workload: Entities
+
+|Library|Mode|Total ms|Fire ms|Flush ms|Decode ms|FPS|B/msg|zstd B/msg|
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+|Courier|`@native`|2.084|0.645|0.020|1.274|480|602.0|602.0|
+|NetRayCompile|`@native`|3.519|0.688|0.040|2.742|284|602.0|602.1|
+|BlinkBlox|`@native`|4.561|3.445|0.015|1.070|219|601.0|601.1|
+|Courier|interpreted|5.325|2.163|0.018|3.031|188|602.0|602.0|
+|**Celer**|`@native`|5.511|1.341|0.021|4.136|181|602.0|602.1|
+|QuickNet²|`@native`|5.724|1.334|0.019|4.361|175|603.0|603.1|
+|NetRayChecked|`@native`|5.740|2.978|0.035|2.672|174|602.0|602.1|
+|Blink|`@native`|6.541|0.794|0.023|5.727|153|603.0|603.0|
+|QuickNet|`@native`|6.829|1.797|0.016|4.992|146|603.0|603.1|
+|BlinkBlox|interpreted|6.866|3.503|0.018|3.303|146|601.0|601.1|
+|VoidSentryUltimate|`@native`|7.099|2.616|0.002|4.478|141|602.0|602.0|
+|NetRayCompile|interpreted|7.512|3.424|0.053|4.012|133|602.0|602.1|
+|Zap|`@native`|8.016|2.103|0.028|5.843|125|603.0|603.0|
+|**Celer**|interpreted|8.103|3.005|0.020|4.959|123|602.0|602.1|
+|QuickNet²|interpreted|8.745|3.284|0.018|5.430|114|603.0|603.1|
+|BitNet|`@native`|9.039|2.847|0.057|6.101|111|602.0|602.1|
+|Blink|interpreted|11.547|3.558|0.028|7.961|87|603.0|603.0|
+|QuickNet|interpreted|12.525|4.661|0.019|7.982|80|603.0|603.1|
+|Warp|`@native`|13.578|0.075|5.553|7.743|74|602.0|602.1|
+|Lync|`@native`|14.624|6.068|0.086|8.409|68|602.0|602.1|
+|VoidSentryUltimate|interpreted|16.354|7.473|0.002|8.737|61|602.0|602.0|
+|Zap|interpreted|17.620|9.040|0.031|8.344|57|603.0|603.0|
+|NetRayChecked|interpreted|18.861|14.622|0.063|4.048|53|602.0|602.1|
+|PakNet|`@native`|19.433|8.036|0.003|11.343|52|606.0|606.0|
+|ByteNet|`@native`|20.202|7.517|0.061|12.565|50|603.0|603.1|
+|Satset|`@native`|20.515|9.988|0.303|10.079|49|602.0|602.1|
+|Squash|`@native`|20.695|9.916|0.002|11.033|48|601.0|601.0|
+|BitNet|interpreted|23.193|10.076|0.064|13.031|43|602.0|602.1|
+|ByteNet|interpreted|23.785|11.266|0.064|12.508|42|603.0|603.1|
+|Packet|interpreted|28.034|10.838|0.054|17.315|36|603.0|603.0|
+|Packet|`@native`|28.119|10.993|0.056|17.287|36|603.0|603.0|
+|Satset|interpreted|30.970|10.762|3.149|16.858|32|602.0|602.1|
+|Warp|interpreted|33.063|0.075|17.808|15.003|30|602.0|602.1|
+|PakNet|interpreted|42.217|20.803|0.004|21.092|24|606.0|606.0|
+|Squash|interpreted|49.159|26.730|0.003|22.815|20|601.0|601.0|
+|Lync|interpreted|50.892|25.773|0.098|25.382|20|602.0|602.1|
+
+### Workload: Strings
+
+|Library|Mode|Total ms|Fire ms|Flush ms|Decode ms|FPS|B/msg|zstd B/msg|
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+|QuickNet²|`@native`|10.128|2.520|0.229|7.385|99|3297.9|2112.1|
+|**Celer**|`@native`|10.653|2.740|0.225|7.667|94|3297.9|2111.9|
+|Courier|`@native`|11.282|2.599|0.211|8.493|89|3217.4|2030.7|
+|**Celer**|interpreted|11.358|2.917|0.236|8.100|88|3297.9|2111.9|
+|NetRayCompile|`@native`|11.482|2.481|0.238|8.812|87|3292.9|2099.6|
+|QuickNet²|interpreted|12.007|3.187|0.231|8.519|83|3297.9|2112.1|
+|QuickNet|`@native`|12.151|2.351|0.220|9.281|82|3297.9|2111.8|
+|Satset|`@native`|12.698|3.122|0.348|9.211|79|3592.9|2280.3|
+|VoidSentryUltimate|`@native`|12.706|3.063|0.002|9.576|79|3292.9|2099.6|
+|NetRayChecked|`@native`|13.687|4.410|0.231|9.047|73|3292.9|2099.6|
+|BitNet|`@native`|14.067|3.121|0.224|10.678|71|3293.9|2100.9|
+|Zap|`@native`|14.292|4.619|0.209|9.439|70|3293.9|2100.8|
+|Blink|`@native`|14.424|4.137|0.223|10.036|69|3593.9|2053.3|
+|QuickNet|interpreted|15.570|3.809|0.221|11.464|64|3297.9|2111.8|
+|BlinkBlox|`@native`|16.027|6.744|0.230|8.943|62|3292.9|2099.7|
+|Squash|`@native`|18.008|6.715|0.003|11.261|56|3292.9|2099.5|
+|Lync|`@native`|18.305|5.404|0.315|12.481|55|3293.9|2100.3|
+|Warp|`@native`|18.424|0.079|5.576|12.773|54|3293.9|2358.1|
+|NetRayCompile|interpreted|18.678|6.160|0.244|12.185|54|3292.9|2099.6|
+|PakNet|`@native`|19.739|7.244|0.004|12.226|51|3296.9|2103.6|
+|Courier|interpreted|19.753|6.721|0.233|12.822|51|3217.4|2030.7|
+|BlinkBlox|interpreted|20.769|6.803|0.217|13.720|48|3292.9|2099.7|
+|VoidSentryUltimate|interpreted|21.063|6.646|0.003|14.558|48|3292.9|2099.6|
+|Packet|`@native`|21.903|7.868|0.232|13.942|46|3293.9|2100.8|
+|Packet|interpreted|22.247|7.908|0.218|13.991|45|3293.9|2100.8|
+|Satset|interpreted|23.038|8.464|0.430|13.972|43|3592.9|2280.3|
+|BitNet|interpreted|23.480|7.386|0.234|15.601|43|3293.9|2100.9|
+|Blink|interpreted|23.501|9.536|0.225|13.848|43|3593.9|2053.3|
+|NetRayChecked|interpreted|24.832|11.642|0.248|12.823|40|3292.9|2099.6|
+|Zap|interpreted|27.252|13.049|0.211|13.953|37|3293.9|2100.8|
+|Lync|interpreted|30.679|11.482|0.319|18.826|33|3293.9|2100.3|
+|PakNet|interpreted|34.989|15.694|0.004|19.304|29|3296.9|2103.6|
+|Squash|interpreted|45.059|25.229|0.003|20.022|22|3292.9|2099.5|
+|Warp|interpreted|48.507|0.079|19.979|28.238|21|3293.9|2358.1|
+|ByteNet|interpreted|-|-|-|-|-|-|-|
+|ByteNet|`@native`|-|-|-|-|-|-|-|
+
+### Workload: Numbers
+
+|Library|Mode|Total ms|Fire ms|Flush ms|Decode ms|FPS|B/msg|zstd B/msg|
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+|QuickNet|`@native`|1.699|0.585|0.015|1.084|588|1003.0|1003.1|
+|QuickNet²|`@native`|1.746|0.666|0.018|1.057|573|1003.0|1003.1|
+|NetRayCompile|`@native`|1.747|0.686|0.049|0.931|572|1002.0|1002.1|
+|Courier|`@native`|1.748|0.624|0.016|1.051|572|1002.0|1002.0|
+|BitNet|`@native`|2.067|0.735|0.041|1.284|484|1003.0|1003.1|
+|**Celer**|`@native`|2.178|1.018|0.018|1.014|459|1002.0|1002.1|
+|QuickNet²|interpreted|2.424|1.255|0.016|1.091|412|1003.0|1003.1|
+|Satset|`@native`|2.522|0.776|0.413|1.314|396|1002.0|1002.1|
+|**Celer**|interpreted|2.788|1.662|0.017|1.109|359|1002.0|1002.1|
+|Blink|`@native`|3.009|1.170|0.068|1.774|332|1003.0|1003.0|
+|Zap|`@native`|5.652|3.342|0.055|2.223|177|1003.0|1003.0|
+|VoidSentryUltimate|`@native`|6.697|2.899|0.002|3.752|149|1002.0|1002.0|
+|BlinkBlox|`@native`|7.006|5.699|0.020|1.067|143|1002.0|1002.1|
+|QuickNet|interpreted|7.755|3.413|0.017|4.263|129|1003.0|1003.1|
+|BitNet|interpreted|9.124|4.439|0.047|4.492|110|1003.0|1003.1|
+|NetRayChecked|`@native`|9.432|8.293|0.063|0.937|106|1002.0|1002.1|
+|Courier|interpreted|9.575|4.910|0.021|4.436|104|1002.0|1002.0|
+|Squash|`@native`|9.636|6.272|0.002|3.298|104|1002.0|1002.0|
+|NetRayCompile|interpreted|9.662|4.444|0.073|5.065|104|1002.0|1002.1|
+|Warp|`@native`|10.101|0.046|6.005|4.107|99|1003.0|1003.1|
+|BlinkBlox|interpreted|10.433|5.681|0.021|4.602|96|1002.0|1002.1|
+|Blink|interpreted|12.800|5.903|0.076|6.842|78|1003.0|1003.0|
+|PakNet|`@native`|15.119|8.636|0.002|6.138|66|1006.0|1006.0|
+|Satset|interpreted|15.903|4.470|5.177|6.158|63|1002.0|1002.1|
+|ByteNet|`@native`|16.526|6.826|0.048|9.475|60|1003.0|1003.1|
+|Lync|`@native`|18.182|15.489|0.096|2.074|55|1002.1|1002.1|
+|VoidSentryUltimate|interpreted|19.696|8.770|0.002|10.728|51|1002.0|1002.0|
+|ByteNet|interpreted|23.280|13.359|0.059|9.504|43|1003.0|1003.1|
+|Zap|interpreted|23.882|15.588|0.059|8.097|42|1003.0|1003.0|
+|Packet|`@native`|24.575|12.516|0.062|11.702|41|1003.0|1003.0|
+|Packet|interpreted|24.587|12.900|0.056|11.500|41|1003.0|1003.0|
+|Lync|interpreted|28.579|18.827|0.105|9.258|35|1002.1|1002.1|
+|NetRayChecked|interpreted|35.761|30.306|0.090|5.051|28|1002.0|1002.1|
+|Warp|interpreted|36.272|0.048|22.849|12.870|28|1003.0|1003.1|
+|Squash|interpreted|37.910|24.871|0.003|12.869|26|1002.0|1002.0|
+|PakNet|interpreted|43.739|26.450|0.004|17.011|23|1006.0|1006.0|
+
+### Workload: Dict
+
+|Library|Mode|Total ms|Fire ms|Flush ms|Decode ms|FPS|B/msg|zstd B/msg|
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+|**Celer**|`@native`|7.102|1.983|0.138|4.975|141|2004.7|1435.1|
+|Courier|`@native`|7.305|2.139|0.136|5.069|137|1949.2|1338.4|
+|QuickNet²|`@native`|7.499|2.235|0.146|5.143|133|2004.7|1434.9|
+|QuickNet|`@native`|7.542|1.881|0.131|5.512|133|2004.7|1432.8|
+|VoidSentryUltimate|`@native`|9.672|2.585|0.001|7.021|103|1999.7|1435.4|
+|Zap|`@native`|9.854|3.732|0.133|5.939|102|2001.7|1437.5|
+|**Celer**|interpreted|10.416|4.800|0.154|5.450|96|2004.7|1435.1|
+|NetRayCompile|`@native`|10.442|4.360|0.148|5.941|96|1999.7|1435.4|
+|QuickNet²|interpreted|10.462|3.711|0.137|6.680|96|2004.7|1434.9|
+|NetRayChecked|`@native`|10.698|4.614|0.148|5.932|94|1999.7|1435.4|
+|Blink|`@native`|10.723|3.983|0.143|6.385|93|2200.7|1561.3|
+|BitNet|`@native`|10.730|2.673|0.142|7.884|93|2000.7|1436.2|
+|QuickNet|interpreted|11.492|3.752|0.138|7.693|87|2004.7|1432.8|
+|BlinkBlox|`@native`|12.997|6.249|0.140|6.620|77|1999.7|1435.4|
+|Warp|`@native`|13.514|0.075|4.937|8.188|74|2000.7|1663.4|
+|Squash|`@native`|14.675|5.991|0.002|8.629|68|1999.7|1435.4|
+|Courier|interpreted|15.597|6.010|0.142|9.373|64|1949.2|1338.4|
+|PakNet|`@native`|16.202|6.695|0.003|9.506|62|2003.7|1439.4|
+|BlinkBlox|interpreted|16.754|6.254|0.143|10.464|60|1999.7|1435.4|
+|VoidSentryUltimate|interpreted|17.236|6.247|0.002|11.020|58|1999.7|1435.4|
+|NetRayCompile|interpreted|18.487|8.662|0.174|9.387|54|1999.7|1435.4|
+|NetRayChecked|interpreted|20.158|10.278|0.173|9.738|50|1999.7|1435.4|
+|Blink|interpreted|20.599|10.523|0.144|9.911|48|2200.7|1561.3|
+|BitNet|interpreted|20.671|6.985|0.147|13.515|48|2000.7|1436.2|
+|Zap|interpreted|22.036|11.519|0.143|10.396|45|2001.7|1437.5|
+|Packet|interpreted|27.785|13.594|0.172|13.918|36|2400.7|1654.3|
+|Packet|`@native`|28.310|13.726|0.180|14.327|35|2400.7|1654.3|
+|PakNet|interpreted|32.582|16.508|0.003|15.985|31|2003.7|1439.4|
+|Satset|`@native`|33.028|22.054|0.229|10.898|30|1999.7|1435.4|
+|Warp|interpreted|36.635|0.078|16.303|20.167|27|2000.7|1663.4|
+|Lync|`@native`|38.211|23.743|0.243|14.298|26|2000.7|1430.8|
+|Squash|interpreted|38.280|22.382|0.003|16.071|26|1999.7|1435.4|
+|Satset|interpreted|53.672|34.868|0.316|18.400|19|1999.7|1435.4|
+|Lync|interpreted|75.124|48.145|0.260|26.591|13|2000.7|1430.8|
+|ByteNet|interpreted|-|-|-|-|-|-|-|
+|ByteNet|`@native`|-|-|-|-|-|-|-|
+
+### Workload: Vectors
+
+|Library|Mode|Total ms|Fire ms|Flush ms|Decode ms|FPS|B/msg|zstd B/msg|
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+|**Celer**|`@native`|0.338|0.082|0.009|0.247|2960|1202.0|1066.6|
+|BitNet|`@native`|1.121|0.485|0.083|0.541|892|1202.0|1066.6|
+|QuickNet²|`@native`|1.477|1.189|0.011|0.261|677|1203.0|1067.6|
+|NetRayCompile|`@native`|1.629|1.213|0.096|0.328|614|1202.0|1066.6|
+|Courier|`@native`|1.653|1.221|0.012|0.434|605|1202.0|1066.6|
+|BlinkBlox|`@native`|1.881|1.585|0.010|0.270|532|1201.0|1065.6|
+|QuickNet|`@native`|1.908|1.353|0.010|0.536|524|1203.0|1067.6|
+|Zap|`@native`|2.137|1.498|0.082|0.534|468|1203.0|1067.6|
+|Blink|`@native`|2.199|1.744|0.077|0.356|455|1203.0|1067.6|
+|VoidSentryUltimate|`@native`|2.210|1.481|0.001|0.686|452|1202.0|1066.6|
+|QuickNet²|interpreted|2.309|1.273|0.011|1.007|433|1203.0|1067.6|
+|Satset|`@native`|2.365|0.631|1.017|0.703|423|1202.0|1082.4|
+|**Celer**|interpreted|2.381|1.296|0.012|1.058|420|1202.0|1066.6|
+|NetRayChecked|`@native`|2.425|2.010|0.087|0.320|412|1202.0|1066.6|
+|Courier|interpreted|2.655|1.262|0.013|1.362|377|1202.0|1066.6|
+|Warp|`@native`|2.680|0.043|1.623|1.002|373|1202.0|1082.4|
+|BlinkBlox|interpreted|2.835|1.613|0.011|1.212|353|1201.0|1065.6|
+|NetRayCompile|interpreted|2.840|1.444|0.106|1.302|352|1202.0|1066.6|
+|BitNet|interpreted|3.040|1.215|0.083|1.749|329|1202.0|1066.6|
+|Squash|`@native`|3.158|1.688|0.001|1.485|317|1201.0|1065.6|
+|Blink|interpreted|3.501|1.828|0.077|1.584|286|1203.0|1067.6|
+|QuickNet|interpreted|3.683|1.893|0.012|1.766|272|1203.0|1067.6|
+|VoidSentryUltimate|interpreted|3.779|1.849|0.001|1.916|265|1202.0|1066.6|
+|PakNet|`@native`|4.327|2.201|0.002|2.098|231|1206.0|1070.6|
+|ByteNet|`@native`|4.711|2.797|0.085|1.812|212|1203.0|1067.6|
+|NetRayChecked|interpreted|4.974|3.585|0.103|1.276|201|1202.0|1066.6|
+|Packet|interpreted|5.343|2.664|0.087|2.598|187|1203.0|1067.6|
+|Packet|`@native`|5.352|2.628|0.086|2.615|187|1203.0|1067.6|
+|ByteNet|interpreted|6.191|4.264|0.082|1.799|162|1203.0|1067.6|
+|Zap|interpreted|6.702|4.830|0.079|1.799|149|1203.0|1067.6|
+|Lync|`@native`|7.877|4.852|0.108|2.895|127|1202.1|1066.6|
+|Squash|interpreted|10.237|5.968|0.001|4.251|98|1201.0|1065.6|
+|PakNet|interpreted|10.525|6.002|0.002|4.493|95|1206.0|1070.6|
+|Warp|interpreted|11.284|0.044|6.560|4.650|89|1202.0|1082.4|
+|Satset|interpreted|13.480|2.379|6.724|4.293|74|1202.0|1082.4|
+|Lync|interpreted|16.930|9.786|0.106|7.008|59|1202.1|1066.6|
 
 ## Milestone 1
 

@@ -35,6 +35,7 @@ RECEIVE_MODES = [
     ("Entities (columns)", "Data.columns"),
 ]
 MODES = [("interpreted", "Interpreted", "s1"), ("native", "@native", "s2")]
+DISPLAY_NAMES = {"QuickNetSquaredNew": "QuickNet²"}
 
 
 def read(path: str) -> str:
@@ -115,12 +116,17 @@ def group(title: str, rows: list) -> str:
     return f'<div class="viz-group"><div class="viz-title">{html.escape(title)}</div>{"".join(rows)}</div>'
 
 
-def chart(groups: list, label: str, legend: list = None, grid: bool = False) -> str:
+def chart(groups: list, label: str, legend: list = None, grid: bool = False, wide: bool = False) -> str:
     keys = ""
     if legend:
         keys = "".join(f'<span><i class="{series}"></i>{html.escape(name)}</span>' for name, series in legend)
         keys = f'<div class="viz-legend">{keys}</div>'
-    layout = "viz viz-grid" if grid else "viz"
+    classes = ["viz"]
+    if grid:
+        classes.append("viz-grid")
+    if wide:
+        classes.append("viz-wide")
+    layout = " ".join(classes)
     # One line, so Markdown passes the block through untouched.
     return f'<div class="{layout}" role="group" aria-label="{html.escape(label, quote=True)}">{keys}{"".join(groups)}</div>'
 
@@ -134,6 +140,86 @@ def load_baseline() -> dict:
         for row in csv.DictReader(file):
             rows[(row["suite"], row["mode"], row["test"])] = row
     return rows
+
+
+def load_rivals() -> list:
+    with open(ROOT / "benchmarks" / "results" / "rivals.csv", newline="", encoding="utf-8") as file:
+        rows = list(csv.DictReader(file))
+    if not rows:
+        raise SystemExit("benchmarks/results/rivals.csv: no rows found")
+    return rows
+
+
+def display_lib(name: str) -> str:
+    return DISPLAY_NAMES.get(name, name)
+
+
+def rivals_charts(rivals: list, mode: str, mode_label: str, label: str) -> str:
+    groups = []
+    for test in WORKLOADS:
+        subset = [
+            r
+            for r in rivals
+            if r["test"] == test and r["mode"] == mode and r["status"] == "ok" and r["lib"] != "Roblox"
+        ]
+        subset.sort(key=lambda r: float(r["total_ms"]))
+        scale = max(float(r["total_ms"]) for r in subset)
+        bars = []
+        for r in subset:
+            name = display_lib(r["lib"])
+            val = float(r["total_ms"])
+            series = "s1" if r["lib"] == "Celer" else "muted"
+            tip = (
+                f"{name}, {test} ({mode_label}): {val:.2f} ms/frame "
+                f"(Fire {float(r['fire_ms']):.2f}, Flush {float(r['flush_ms']):.2f}, "
+                f"Decode {float(r['decode_ms']):.2f}; {float(r['bytes_per_msg']):.0f} B/msg)"
+            )
+            bars.append(bar_row(name, val, scale, series, f"{val:.2f}", tip))
+        groups.append(group(test, bars))
+    return chart(groups, label, legend=[("Celer", "s1"), ("Other libraries", "muted")], grid=True, wide=True)
+
+
+def rivals_tables(rivals: list) -> str:
+    by = {(r["test"], r["lib"], r["mode"]): r for r in rivals}
+    libs = []
+    for r in rivals:
+        if r["lib"] != "Roblox" and r["lib"] not in libs:
+            libs.append(r["lib"])
+    blocks = []
+    for test in WORKLOADS:
+        def sort_key(lib: str) -> tuple:
+            rn = by.get((test, lib, "native"))
+            if rn and rn["status"] == "ok":
+                return (0, float(rn["total_ms"]))
+            return (1, 0.0)
+
+        out = [
+            f"#### {test}",
+            "",
+            "| Library | B/msg | zstd | Interpreted ms (Fire / Flush / Dec) | `@native` ms (Fire / Flush / Dec) |",
+            "| --- | ---: | ---: | ---: | ---: |",
+        ]
+        for lib in sorted(libs, key=sort_key):
+            ri = by[(test, lib, "interpreted")]
+            rn = by[(test, lib, "native")]
+            label = f"**{display_lib(lib)}**" if lib == "Celer" else display_lib(lib)
+            if ri["status"] != "ok" and rn["status"] != "ok":
+                out.append(f"| {label} | - | - | unsupported | unsupported |")
+                continue
+            b_msg = f"{float(ri['bytes_per_msg']):,.0f}" if ri["status"] == "ok" else "-"
+            z_msg = f"{float(ri['zstd_bytes_per_msg']):,.0f}" if ri["status"] == "ok" else "-"
+
+            def fmt_side(row: dict) -> str:
+                if row["status"] != "ok":
+                    return "unsupported"
+                return (
+                    f"**{float(row['total_ms']):.2f}** "
+                    f"({float(row['fire_ms']):.2f} / {float(row['flush_ms']):.2f} / {float(row['decode_ms']):.2f})"
+                )
+
+            out.append(f"| {label} | {b_msg} | {z_msg} | {fmt_side(ri)} | {fmt_side(rn)} |")
+        blocks.append("\n".join(out))
+    return "\n\n".join(blocks)
 
 
 def lune_charts(rows: dict, suite: str, tests: list, label: str) -> str:
@@ -186,14 +272,21 @@ def studio_results(readme: str) -> tuple:
 def heavy_stress_charts() -> str:
     workloads = [
         (
-            "Vectors (1,000 msgs/frame)",
-            127,
+            "Numbers (1,000 msgs/frame)",
+            103,
             [
-                ("Celer 0.1.1", 127, 124.4, 116, 130, "s1"),
-                ("QuickNet²", 116, 117.6, 110, 128, "muted"),
-                ("Courier", 114, 115.0, 108, 122, "muted"),
-                ("Celer 0.1.0", 112, 114.0, 104, 120, "muted"),
-                ("QuickNet", 107, 106.1, 98, 114, "muted"),
+                ("Celer 0.1.2", 102.5, 101.1, 90, 106, "s1"),
+                ("QuickNet²", 89, 89.0, 83, 98, "muted"),
+                ("Courier", 64, 64.4, 62, 66, "muted"),
+            ],
+        ),
+        (
+            "Vectors (1,000 msgs/frame)",
+            140,
+            [
+                ("QuickNet²", 140, 139.6, 134, 146, "muted"),
+                ("Celer 0.1.2", 136, 136.0, 126, 148, "s1"),
+                ("Courier", 131, 132.8, 126, 140, "muted"),
             ],
         ),
         (
@@ -217,7 +310,7 @@ def heavy_stress_charts() -> str:
         groups.append(group(title, bars))
     return chart(
         groups,
-        "Uncapped 4× Vectors and Booleans throughput in Roblox Studio, median FPS over 10 runs",
+        "Uncapped 4× Numbers, Vectors and Booleans throughput in Roblox Studio, median FPS over 10 runs",
         grid=True,
     )
 
@@ -320,6 +413,7 @@ built on them.
 
 def benchmarks_page(readme: str, design: str) -> str:
     rows = load_baseline()
+    rivals = load_rivals()
     workloads = [(name, name) for name in WORKLOADS]
     studio, studio_table = studio_results(readme)
     described = "\n".join(f"| {name} | {what} |" for name, what in WORKLOADS.items())
@@ -344,20 +438,20 @@ bench, 250 messages a frame:
 
 Courier's bench with every library in one place, all running interpreted.
 **Frames per second, higher is better; Studio caps at 240 and the bench counts
-in steps of 4.** Celer wins Dict (+13.5 FPS) and Strings (+4.5 FPS), leads
-Numbers (+4 FPS, with 0 vs 1,024 bytes per message client allocation) and
-Booleans (+4 median / +7.2 mean, near the 240 frame cap), and draws Vectors at
-the cap. At 4× `Vectors` load (1,000 messages a frame, dropping below the 240
-ceiling, 10 Studio runs), Celer `0.1.1` leads at **127** FPS (`124.4` mean) vs
-QuickNet² `116`, Courier `114`, Celer `0.1.0` `112`, and QuickNet `107`. At 4×
-`Booleans` load (1,000 messages a frame, below the 240 ceiling, 10 Studio runs),
-Celer `0.1.2` leads at **86** FPS (`84.3` mean) vs Celer `0.1.1` `81`, QuickNet²
-`74`, Courier `74`, and QuickNet `54`. Courier
-still leads Entities by 5.5 because its generated code writes literal field names
-into bytecode; Celer beats QuickNet² by 6.5 and the receive modes below go past
-that floor.
+in steps of 4.** Celer wins Dict (+13 FPS over QuickNet²) and Strings (+4.5 FPS),
+beats QuickNet² on Entities (+4 FPS), and ties QuickNet² on Numbers (212 FPS
+each, with 0 vs 1,024 bytes per message client allocation), Vectors (at the
+cap) and Booleans (within run-to-run noise of about 9%). Courier leads Entities
+by 7 FPS and Booleans by 8 FPS because its generated code writes literal field
+names into bytecode; the receive modes below go past that floor. Under 4× load
+(1,000 messages a frame, below the 240 ceiling, 10 Studio runs), Celer `0.1.2`
+leads `Numbers` at **102.5** FPS (`101.1` mean) vs QuickNet² `89` and Courier
+`64`, a gap that is a tie at 250 messages; `Vectors` is a tie within noise
+(Celer `136`, QuickNet² `140`, Courier `131`). At 4× `Booleans` load (an earlier
+session), Celer `0.1.2` leads at **86** FPS (`84.3` mean) vs Celer `0.1.1`
+`81`, QuickNet² `74`, Courier `74`, and QuickNet `54`.
 
-Bars show the median of 10 runs in one session (4 rounds each), each test on
+Bars show the median of 10 runs in one session (9 December 2026, 4 rounds each), each test on
 its own scale. Every individual run, mean, and 95% bootstrap confidence interval
 is in [docs/DESIGN.md]({REPO}/-/blob/main/docs/DESIGN.md#studio-results).
 
@@ -391,6 +485,28 @@ it (100 entities per message). [What each mode hands the listener](api.md#receiv
 {lune_charts(rows, "receive", RECEIVE_MODES, "Receive modes, milliseconds per frame")}
 
 {lune_table(rows, "receive", RECEIVE_MODES, "Schema")}
+
+## Multi-library benchmark (LuneBlox)
+
+All 19 libraries compared headlessly on `luneblox 0.10.13` (i7-12700F P-cores,
+`250` payloads/frame across 3 rounds of 40 frames, `64 MB` baseline heap,
+all traffic limits lifted, `0%` packet loss and payload equality verified).
+In `@native`, only modules declaring `--!native` or `@native` compile natively,
+matching Roblox servers. Raw `Roblox` (`RemoteEvent`) is excluded from CPU charts
+because headless `FireServer` passes table references without Roblox's engine
+serialization. **Milliseconds per frame, lower is better.**
+
+### `@native` (server)
+
+{rivals_charts(rivals, "native", "@native", "19-library LuneBlox benchmark, @native milliseconds per frame")}
+
+### Interpreted (client)
+
+{rivals_charts(rivals, "interpreted", "Interpreted", "19-library LuneBlox benchmark, interpreted milliseconds per frame")}
+
+### All 18 serialized libraries by workload
+
+{rivals_tables(rivals)}
 
 ## Studio analysis, recent optimizations, and rejected ideas
 

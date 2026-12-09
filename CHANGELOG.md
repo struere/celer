@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Expanded the multi-library benchmark suite in `celer-bench` from 4 to all 19 libraries (`BlinkBlox v1.6.3`, `Blink v0.18.9`, `Zap v0.6.29`, `NetRayCompile v0.2.1`, `NetRayChecked v0.2.1`, `ByteNet 92addc1`, `Packet 1.7.0`, `Warp 1.1.0-pre8`, `Satset v0.6.0`, `Roblox`, `BitNet f16394b`, `Lync 3dbcbd3`, `PakNet v0.9.0`, `Squash v5.0.0`, `VoidSentryUltimate V1.2.0` alongside `Celer`, `Courier`, `QuickNet`, and `QuickNet²`), with traffic caps lifted for 0% loss and rebuilt `bench-courier.rbxl`.
+- Upgraded `tools/studio/bench.py` with `--libs` presets (`all`, `blinkblox`, `core`, or custom lists), `--csv` export, place availability checks, dynamic timeouts, and `Lost`/`unsupported`/`(wrong data)` reporting.
+- Added a clean-room headless `luneblox` comparative runner (`celer-bench/headless/RobloxEnv.luau` and `compare.luau`), recorded full 19-library P-core measurements in `benchmarks/results/rivals.csv` and `docs/DESIGN.md`, and updated `docs/BENCHMARKING.md`, `README.md`, and the site benchmark charts (`tools/site/build.py`, `tools/site/bench.css`).
+
+- Added `--fires N` to `tools/studio/bench.py` (sets `FiresPerFrame` for the run, restored afterwards) so the 4× load Studio runs are reproducible.
+- Re-ran the Studio benchmark for Celer `0.1.2` (10 runs, 4 rounds, plus 10 runs at 1,000 messages a frame) and refreshed the README, `docs/DESIGN.md` and the website: Dict, Strings and Entities (vs QuickNet²) are wins, Numbers and Vectors tie QuickNet² at 250 messages, `Numbers` leads QuickNet² by +13.5 FPS at 4× load, and `Vectors` at 4× is a tie within noise.
+- Fixed `{ Data.Vector3F32 }` array encoding accepting a plain table with `X`/`Y`/`Z` fields and an `__add` metamethod; it now raises `expected Vector3 in array` (`src/Codecs/Collections.luau`, one check per array after the fast loop).
+- Tried and reverted Lune-tuned `u8` array and Vector3 array encoders and decoders: they beat QuickNet² under `luneblox` but lost to `0.1.2` in Studio (the load probe selected a 4,096-byte `string.char` slice that allocates 1,024 B per message). See `docs/DESIGN.md`.
+
 ## 0.1.2 - 2026-12-08
 
 - Optimized `{ Data.Boolean }` arrays across Studio VM, Lune interpreted, and `--!native` (`src/Codecs/Collections.luau`, `src/Codecs/init.luau`):

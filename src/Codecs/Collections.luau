@@ -1196,7 +1196,9 @@ local function compileVector3Array(maxArrayLen: number, useVecBuiltin: boolean, 
 				writef32(buf, o + 8, v.Z)
 				o += 12
 			end
-			if o ~= expectedEnd then
+			-- A plain table with X/Y/Z fields and an __add metamethod gets through `acc += v`
+			-- but leaves a non-Vector3 in acc; one check after the loop sends it to encodeChecked.
+			if o ~= expectedEnd or typeof(acc) ~= "Vector3" then
 				error("unusual")
 			end
 			return o

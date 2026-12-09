@@ -1,97 +1,120 @@
-# Benchmarking against Courier in Roblox Studio
+# Benchmarking Celer
 
-Courier's repository (github.com/XoifaiI/Courier, MIT) has a throughput bench
-that drives several libraries in one Studio place. Celer is compared by adding
-it as one more library. Nothing from that repository is copied into Celer;
-the bench lives in a separate checkout.
+## Studio benchmark (19 libraries)
 
-## Setup
+Courier's repository (`github.com/XoifaiI/Courier`, MIT) provides a multi-library
+throughput bench (`bench-courier.rbxl` in the sibling `celer-bench/` directory,
+kept outside the Celer repository so no third-party library source enters `celer/`).
 
-1. Clone Courier and check out `d9f8f7d`, the version behind its published
-   results (`87133dc` and later replaced the six throughput tests with a
-   100-event benchmark):
+### Benchmark libraries and lifted limits
+
+To ensure **0% packet loss** under 250–1,000 payloads/frame, traffic-refusal caps
+are lifted identically across every library (verified via `fetch.sh` assertions):
+
+- **Core:** `Celer` (`Config.MaxPacketSize = 2_000_000`, `MaxCallsPerFrame = 65535`),
+  `Courier` (`d9f8f7d`, `MaxFrameBytes = 16_777_216`), `QuickNet` (`edba9a2`,
+  `MaxPacketSize = 2_000_000`, `MaxCallsPerFrame = 65535`, rate limit disabled),
+  `QuickNetSquaredNew` (`QuickNet² 0.6.2`).
+- **BlinkBlox `Benchmarks.md` additions:** `BlinkBlox` (`v1.6.3`, raised
+  `MaxPacketSize`/`MaxEventsPerPacket`/`InboundBytesPerSecond`/`InboundBurst`),
+  `Blink` (`v0.18.9`), `Zap` (`v0.6.29`), `NetRayCompile` (`v0.2.1`,
+  `DecodeStruct = Table`, default `Validate = Off`), `NetRayChecked` (`v0.2.1`,
+  `DecodeStruct = Table`, `Validate = Full` + raised receive/decode budgets),
+  `ByteNet` (`92addc1` / v0.4.3; supports `Booleans`, `Entities`, `Numbers`,
+  `Vectors`), `Packet` (`1.7.0`, 8,000-byte server cap lifted), `Warp`
+  (`1.1.0-pre8`, 8,000-byte server cap lifted, `Schema.vector3f32`), `Satset`
+  (`v0.6.0`, token bucket set to `math.huge` in `Libraries/Satset.luau`),
+  `Roblox` (raw `RemoteEvent`).
+- **Courier extras:** `BitNet` (`f16394b`), `Lync` (`3dbcbd3`), `PakNet`
+  (`v0.9.0` + `Pack v0.12.1`), `Squash` (`v5.0.0`), `VoidSentryUltimate` (`V1.2.0`).
+
+### Setup from scratch
+
+1. Clone Courier and check out `d9f8f7d` (`87133dc`+ replaced the six throughput
+   tests). If rebuilding `courier/compiler` on Rust 1.96.1, replace
+   `set.isolate_lowest_one()` in `crates/compiler/layout/packing.rs` with
+   `set & set.wrapping_neg()`.
+2. In `celer-bench/courier/bench/`, run `"C:\Program Files\Git\bin\bash.exe" fetch.sh`
+   (Git Bash, so Windows compiler executables run natively), copy `celer/src` into
+   `vendor/celer`, and rebuild the place:
 
    ```sh
-   git clone https://github.com/XoifaiI/Courier.git courier
-   git -C courier worktree add ../courier-bench d9f8f7d
+   rojo build bench.project.json -o ../../bench-courier.rbxl
    ```
 
-2. Build Courier's compiler: `cargo build --release` in `compiler/`. On Rust
-   1.96.1 it fails on the unstable `isolate_lowest_one`; in
-   `crates/compiler/layout/packing.rs` replace `set.isolate_lowest_one()` with
-   `set & set.wrapping_neg()` (the same value for a non-zero integer).
+3. Open `bench-courier.rbxl` in Roblox Studio with Studio's MCP server enabled, or
+   press Play directly after selecting `Libraries` in `Bench/Config.luau`.
 
-3. In `bench/`, generate Courier's modules:
-
-   ```sh
-   ../compiler/target/release/courier.exe --runtime 'game:GetService("ReplicatedStorage"):WaitForChild("Courier")' schemas/Bench.courier vendor/net
-   ```
-
-   Vendor the other libraries to compare under `bench/vendor/` (QuickNet:
-   `breadboardengineer1234/QuickNet` at `edba9a2`, `src/` only, with
-   `MaxCallsPerFrame = 65535` and `MaxPacketSize = 2000000` in its Config).
-
-4. Add Celer: copy `src/` to `bench/vendor/celer`, write
-   `bench/Libraries/Celer.luau` (set `Celer.Config.MaxPacketSize = 2_000_000`
-   and `Celer.Config.MaxCallsPerFrame = 65535` for the stress bench, register
-   the six events with the schemas in DESIGN.md's milestone 1, and return
-   `Adapter.RemoteEvents(Events)`, as the other adapters there do), and add
-   `Celer = { Vendor = "celer" }` to the `ENTRIES` table in
-   `bench/Libraries/init.luau`.
-
-5. In `bench/Config.luau` set `Run = "Throughput"`, `Libraries = { ... }`
-   with the libraries to compare, and `Rounds` (4-10).
-
-6. `rojo build bench.project.json -o bench.rbxl`, open the place in Studio,
-   press Play. The server prints "Throughput results" tables (FPS, bytes per
-   message, client bytes allocated per message, memory held).
-
-## Reading results
-
-- FPS is the whole frame, both sides, in one Studio process; noise is about
-  ±10%. Run at least three times and compare medians.
-- Libraries are all loaded together, so each one's background work runs
-  during the others' cells. Compare libraries within one run.
-- Check whether `@native` is active (time a tight loop in a module with and
-  without it); in our Studio setup it was not, so everything ran interpreted.
-- Rebuild and reopen the place after changing any vendored code.
-
-# The Lune benchmark
-
-`lune run benchmarks/throughput.luau` times the same six workloads outside
-Studio, interpreted and `@native`. A full run takes about 12 minutes.
+### Driving Studio from the command line
 
 ```sh
-lune run benchmarks/throughput.luau --out build/new.csv
-lune run benchmarks/compare.luau benchmarks/results/baseline.csv build/new.csv
+python tools/studio/bench.py --libs all --runs 3 --rounds 4 --csv build/studio.csv
+python tools/studio/bench.py --libs blinkblox --tests Booleans,Entities --runs 3
+python tools/studio/bench.py --libs core --tests Numbers,Vectors --fires 1000 --runs 10
+python tools/studio/bench.py --libs core --also Before=build/before/src --runs 3
+python tools/studio/micro.py now=src before=build/before/src --tests Strings
 ```
 
-`--suite core|receive|fivearg`, `--mode interpreted|native` and `--rounds N`
-narrow or shorten a run. Close busy programs first. On a CPU with performance
-and efficiency cores, pin the run to the performance cores (workers inherit
-it); on an 8+4 core Intel part, in PowerShell:
+`bench.py` accepts `--libs` presets (`all`, `blinkblox`, `core`) or a
+comma-separated library list, verifies every requested library is present in the
+place, swaps in `src/`, scales its timeout with library/round counts, flags any
+non-zero `Lost` or `(wrong data)` rows, optionally writes `--csv`, and restores
+the place without saving it.
+
+### Reading Studio results
+
+- FPS is the whole frame, both sides, in one Studio process; noise is about ±10%.
+  Run at least three times and compare medians.
+- All active libraries are loaded in the same session; compare libraries within
+  one run.
+- Check whether `@native` is active; in our Studio Play Solo setup everything runs
+  interpreted.
+- FPS moves in steps of 4 and Studio caps at 240.
+
+---
+
+# The Celer Lune benchmark
+
+`lune run benchmarks/throughput.luau` times Celer alone across the six Courier
+workloads, receive modes (`Data.columns`, `Data.refilled`, `Data.view`), and 5-arg
+zero-alloc dispatch, both interpreted and `@native`. Each case runs in an
+isolated process.
 
 ```powershell
 (Get-Process -Id $PID).ProcessorAffinity = 0x5555
 lune run benchmarks/throughput.luau --out build/new.csv
+lune run benchmarks/compare.luau benchmarks/results/baseline.csv build/new.csv
 ```
 
-# Driving the Studio bench from the command line
+`--suite core|receive|fivearg`, `--mode interpreted|native`, and `--rounds N`
+narrow or shorten a run.
 
-With the bench place built as above, saved as `bench-courier.rbxl`, open in
-Studio and Studio's MCP server enabled:
+---
 
-```sh
-python tools/studio/bench.py --tests Booleans --runs 10 --rounds 12
-python tools/studio/bench.py --also Before=build/before/src --runs 3
-python tools/studio/micro.py now=src before=build/before/src --tests Strings
+# Headless multi-library benchmark (LuneBlox)
+
+To compare all 19 libraries under both interpreted clients and `--!native`
+servers outside Studio, `celer-bench/headless/compare.luau` runs every library's
+Studio adapter against `Tests.Pools` (1,024 payloads/test) under `luneblox`:
+
+```powershell
+(Get-Process -Id $PID).ProcessorAffinity = 0x5555
+Set-Location ..\celer-bench\headless
+luneblox run compare.luau --libs all --mode all --rounds 3 --warmup 10 --frames 40 --fires 250 --jobs 1 --out ..\..\celer\benchmarks\results\rivals.csv --md results.md
 ```
 
-`bench.py` backs up the place's scripts, swaps in the current `src/`, plays,
-prints every run and the median, and restores the place without saving it.
-`--also Name=dir` runs another copy of Celer beside it in the same session,
-which is the fair way to compare two builds. `micro.py` times the codecs alone
-inside Studio's VM.
+Methodological details matching Roblox behavior:
 
-Reading the numbers: FPS moves in steps of 4, unchanged code differs by up to 7%
-between runs, and Studio caps at 240.
+- **Process isolation & heap pacing:** Every `(library, mode, test)` worker runs
+  in a fresh `luneblox` process, allocates a 64 MB baseline heap before loading,
+  and calls `luau.collect()` before measuring.
+- **Selective `--!native`:** In `native` mode, only modules declaring
+  `--!native` or `@native` compile with `codegenEnabled = true` (e.g., `Packet`
+  declares neither, so both its rows stay interpreted; `BlinkBlox` compiles its
+  server natively while its client stays interpreted).
+- **Zero-loss verification:** Every measured frame asserts `received == fires`
+  (0% loss), and warmup + verification frames check deep payload equality (`Same`).
+- **`Roblox` row caveat:** Raw `RemoteEvent:FireServer` in the headless mock
+  passes Luau table references straight to `OnServerEvent` without Roblox's C++
+  engine serialization, so its CPU time (~0.24 ms) excludes serialization cost
+  and its byte size uses `Harness.Size`.

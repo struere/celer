@@ -45,6 +45,12 @@ for _, case in {
 end
 
 local fakeTable = { X = 1, Y = 2, Z = 3 }
+-- A plain table whose __add makes `acc += v` succeed must still be rejected.
+local fakeAdd = setmetatable({ X = 1, Y = 2, Z = 3 }, {
+	__add = function(_a: any, b: any)
+		return b
+	end,
+})
 for _, count in { 0, 1, 2, 3, 4, 5, 100 } do
 	local sub = table.create(count)
 	for i = 1, count do
@@ -76,7 +82,7 @@ for _, mode in { "string", "loop" } do
 		local last = vecArr.encode(buf, 0, v, {})
 		return buffer.readstring(buf, 0, last)
 	end
-	for _, count in { 0, 1, 2, 3, 4, 5, 100 } do
+	for _, count in { 0, 1, 2, 3, 4, 5, 31, 32, 33, 63, 64, 65, 100, 127, 128, 129, 192, 200, 1000 } do
 		local sub = table.create(count)
 		for i = 1, count do
 			sub[i] = vector.create(i * 1.25, -i * 0.5, i * 0.25)
@@ -88,10 +94,33 @@ for _, mode in { "string", "loop" } do
 			assert(out[i] == sub[i], `native_vector {mode} {count} element {i}`)
 		end
 	end
-	for _, bad in { { fakeTable }, { vectors[1], vectors[2], vectors[3], vectors[4], fakeTable }, { "no" }, { 5 }, { true } } do
+	for _, bad in { { fakeAdd }, { vectors[1], fakeAdd }, { fakeTable }, { vectors[1], vectors[2], vectors[3], vectors[4], fakeTable }, { "no" }, { 5 }, { true } } do
 		local ok, err = pcall(encodeMode, bad)
 		assert(not ok and string.find(tostring(err), "expected Vector3", 1, true) ~= nil, `native_vector {mode} bad: {err}`)
 	end
+	-- Invalid elements at every chunk-64 position (head, middle of a scratch-copied chunk, tail)
+	-- must still be rejected, including tables that would pass an arithmetic check.
+	local big: { any } = {}
+	for i = 1, 200 do
+		big[i] = vector.create(i, i, i)
+	end
+	for _, pos in { 1, 33, 64, 65, 100, 128, 129, 200 } do
+		for _, badValue in { fakeAdd, fakeTable, "x", true } do
+			local copy = table.clone(big)
+			copy[pos] = badValue
+			local okBad, errBad = pcall(encodeMode, copy)
+			assert(not okBad and string.find(tostring(errBad), "expected Vector3", 1, true) ~= nil, `native_vector {mode} bad at {pos}: {errBad}`)
+		end
+		local copy = table.clone(big)
+		copy[pos] = nil
+		if #copy == 200 then
+			local okHole, errHole = pcall(encodeMode, copy)
+			assert(not okHole and string.find(tostring(errHole), "expected Vector3", 1, true) ~= nil, `native_vector {mode} hole at {pos}: {errHole}`)
+		end
+	end
+	-- string and loop encoders produce identical wire bytes, and a failed chunked validation leaves no state behind.
+	local goodWire = encodeMode(big)
+	assert(#goodWire == 2 + 200 * 12, "native_vector wire size")
 	local holed: { any } = { vectors[1], vectors[2], vectors[3] }
 	holed[2] = nil
 	if #holed == 3 then
@@ -102,5 +131,23 @@ for _, mode in { "string", "loop" } do
 	assert(not okOob and string.find(tostring(errOob), "buffer access out of bounds", 1, true) ~= nil, `native_vector {mode} oob: {errOob}`)
 end
 Celer.Config.FastPathMode = "auto"
+
+-- Both encoder modes agree byte for byte.
+do
+	local wires: { [string]: string } = {}
+	local data: { any } = {}
+	for i = 1, 333 do
+		data[i] = vector.create(i * 0.1, -i * 3, i / 7)
+	end
+	for _, mode in { "string", "loop" } do
+		Celer.Config.FastPathMode = mode
+		local codec = Celer._Compiler.compileType({ Data.Vector3F32 }, Celer.Config)
+		local buf = buffer.create(65536)
+		local last = codec.encode(buf, 0, data, {})
+		wires[mode] = buffer.readstring(buf, 0, last)
+	end
+	assert(wires.string == wires.loop, "native_vector string/loop wire mismatch")
+	Celer.Config.FastPathMode = "auto"
+end
 
 print("native_vector.spec: all native-vector Vector3 tests passed")
