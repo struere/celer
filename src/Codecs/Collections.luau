@@ -301,14 +301,27 @@ end
 
 -- 4-bit nibble lookup trees (60 tiny tables total): NIBk[a][b][c][d] gives the
 -- shifted bitmask for 4 booleans. Lazy so @native runtimes pay zero GC cost.
+-- An __index metatable validates non-booleans/nil holes only on cache miss,
+-- avoiding per-message pcall while preserving buffer OOB propagation.
+local BOOL_SCRATCH256: { any }? = nil
+
+local BOOL_FAIL_MT = {
+	__index = function(_self: any, k: any)
+		if BOOL_SCRATCH256 ~= nil then
+			tableClear(BOOL_SCRATCH256)
+		end
+		failBool(k)
+	end,
+}
+
 local function boolTree(depth: number, value: number, bit: number): any
 	if depth == 0 then
 		return value
 	end
-	return {
+	return setmetatable({
 		[false] = boolTree(depth - 1, value, bit * 2),
 		[true] = boolTree(depth - 1, value + bit, bit * 2),
-	}
+	}, BOOL_FAIL_MT)
 end
 
 local NIB0: any = nil
@@ -316,14 +329,15 @@ local NIB1: any = nil
 local NIB2: any = nil
 local NIB3: any = nil
 
-local function getBoolNibs(): (any, any, any, any)
+local function getBoolNibs(): (any, any, any, any, { any })
 	if NIB0 == nil then
 		NIB0 = boolTree(4, 0, 1)
 		NIB1 = boolTree(4, 0, 16)
 		NIB2 = boolTree(4, 0, 256)
 		NIB3 = boolTree(4, 0, 4096)
+		BOOL_SCRATCH256 = tableCreate(256)
 	end
-	return NIB0, NIB1, NIB2, NIB3
+	return NIB0, NIB1, NIB2, NIB3, BOOL_SCRATCH256 :: { any }
 end
 
 function Collections.releaseProbeTables()
@@ -332,30 +346,113 @@ function Collections.releaseProbeTables()
 	NIB1 = nil
 	NIB2 = nil
 	NIB3 = nil
+	BOOL_SCRATCH256 = nil
 end
 
--- `count` whole bytes, two at a time via 4-bit L1-resident nibble trees.
-local function writeBoolBytesByTree(buf: buffer, o: number, val: { any }, count: number, n0: any, n1: any, n2: any, n3: any)
-	local i = 1
-	for _ = 1, count // 2 do
-		writeu16(
-			buf,
-			o,
-			n0[val[i]][val[i + 1]][val[i + 2]][val[i + 3]]
-				+ n1[val[i + 4]][val[i + 5]][val[i + 6]][val[i + 7]]
-				+ n2[val[i + 8]][val[i + 9]][val[i + 10]][val[i + 11]]
-				+ n3[val[i + 12]][val[i + 13]][val[i + 14]][val[i + 15]]
-		)
-		o += 2
-		i += 16
+-- Encodes 256 booleans (32 bytes) using literal indices t[1..256] (LOP_GETTABLEN).
+local function writeBool256(buf: buffer, o: number, t: { any }, n0: any, n1: any, n2: any, n3: any)
+	writeu16(buf, o, n0[t[1]][t[2]][t[3]][t[4]] + n1[t[5]][t[6]][t[7]][t[8]] + n2[t[9]][t[10]][t[11]][t[12]] + n3[t[13]][t[14]][t[15]][t[16]])
+	writeu16(buf, o + 2, n0[t[17]][t[18]][t[19]][t[20]] + n1[t[21]][t[22]][t[23]][t[24]] + n2[t[25]][t[26]][t[27]][t[28]] + n3[t[29]][t[30]][t[31]][t[32]])
+	writeu16(buf, o + 4, n0[t[33]][t[34]][t[35]][t[36]] + n1[t[37]][t[38]][t[39]][t[40]] + n2[t[41]][t[42]][t[43]][t[44]] + n3[t[45]][t[46]][t[47]][t[48]])
+	writeu16(buf, o + 6, n0[t[49]][t[50]][t[51]][t[52]] + n1[t[53]][t[54]][t[55]][t[56]] + n2[t[57]][t[58]][t[59]][t[60]] + n3[t[61]][t[62]][t[63]][t[64]])
+	writeu16(buf, o + 8, n0[t[65]][t[66]][t[67]][t[68]] + n1[t[69]][t[70]][t[71]][t[72]] + n2[t[73]][t[74]][t[75]][t[76]] + n3[t[77]][t[78]][t[79]][t[80]])
+	writeu16(buf, o + 10, n0[t[81]][t[82]][t[83]][t[84]] + n1[t[85]][t[86]][t[87]][t[88]] + n2[t[89]][t[90]][t[91]][t[92]] + n3[t[93]][t[94]][t[95]][t[96]])
+	writeu16(buf, o + 12, n0[t[97]][t[98]][t[99]][t[100]] + n1[t[101]][t[102]][t[103]][t[104]] + n2[t[105]][t[106]][t[107]][t[108]] + n3[t[109]][t[110]][t[111]][t[112]])
+	writeu16(buf, o + 14, n0[t[113]][t[114]][t[115]][t[116]] + n1[t[117]][t[118]][t[119]][t[120]] + n2[t[121]][t[122]][t[123]][t[124]] + n3[t[125]][t[126]][t[127]][t[128]])
+	writeu16(buf, o + 16, n0[t[129]][t[130]][t[131]][t[132]] + n1[t[133]][t[134]][t[135]][t[136]] + n2[t[137]][t[138]][t[139]][t[140]] + n3[t[141]][t[142]][t[143]][t[144]])
+	writeu16(buf, o + 18, n0[t[145]][t[146]][t[147]][t[148]] + n1[t[149]][t[150]][t[151]][t[152]] + n2[t[153]][t[154]][t[155]][t[156]] + n3[t[157]][t[158]][t[159]][t[160]])
+	writeu16(buf, o + 20, n0[t[161]][t[162]][t[163]][t[164]] + n1[t[165]][t[166]][t[167]][t[168]] + n2[t[169]][t[170]][t[171]][t[172]] + n3[t[173]][t[174]][t[175]][t[176]])
+	writeu16(buf, o + 22, n0[t[177]][t[178]][t[179]][t[180]] + n1[t[181]][t[182]][t[183]][t[184]] + n2[t[185]][t[186]][t[187]][t[188]] + n3[t[189]][t[190]][t[191]][t[192]])
+	writeu16(buf, o + 24, n0[t[193]][t[194]][t[195]][t[196]] + n1[t[197]][t[198]][t[199]][t[200]] + n2[t[201]][t[202]][t[203]][t[204]] + n3[t[205]][t[206]][t[207]][t[208]])
+	writeu16(buf, o + 26, n0[t[209]][t[210]][t[211]][t[212]] + n1[t[213]][t[214]][t[215]][t[216]] + n2[t[217]][t[218]][t[219]][t[220]] + n3[t[221]][t[222]][t[223]][t[224]])
+	writeu16(buf, o + 28, n0[t[225]][t[226]][t[227]][t[228]] + n1[t[229]][t[230]][t[231]][t[232]] + n2[t[233]][t[234]][t[235]][t[236]] + n3[t[237]][t[238]][t[239]][t[240]])
+	writeu16(buf, o + 30, n0[t[241]][t[242]][t[243]][t[244]] + n1[t[245]][t[246]][t[247]][t[248]] + n2[t[249]][t[250]][t[251]][t[252]] + n3[t[253]][t[254]][t[255]][t[256]])
+end
+
+-- Encodes 1..31 whole bytes from t[1..rem*8], using LOP_GETTABLEN on 4-byte groups.
+local function writeBoolSmall(buf: buffer, o: number, t: { any }, rem: number, n0: any, n1: any, n2: any, n3: any)
+	if rem >= 4 then
+		writeu16(buf, o, n0[t[1]][t[2]][t[3]][t[4]] + n1[t[5]][t[6]][t[7]][t[8]] + n2[t[9]][t[10]][t[11]][t[12]] + n3[t[13]][t[14]][t[15]][t[16]])
+		writeu16(buf, o + 2, n0[t[17]][t[18]][t[19]][t[20]] + n1[t[21]][t[22]][t[23]][t[24]] + n2[t[25]][t[26]][t[27]][t[28]] + n3[t[29]][t[30]][t[31]][t[32]])
+		if rem >= 8 then
+			writeu16(buf, o + 4, n0[t[33]][t[34]][t[35]][t[36]] + n1[t[37]][t[38]][t[39]][t[40]] + n2[t[41]][t[42]][t[43]][t[44]] + n3[t[45]][t[46]][t[47]][t[48]])
+			writeu16(buf, o + 6, n0[t[49]][t[50]][t[51]][t[52]] + n1[t[53]][t[54]][t[55]][t[56]] + n2[t[57]][t[58]][t[59]][t[60]] + n3[t[61]][t[62]][t[63]][t[64]])
+			if rem >= 12 then
+				writeu16(buf, o + 8, n0[t[65]][t[66]][t[67]][t[68]] + n1[t[69]][t[70]][t[71]][t[72]] + n2[t[73]][t[74]][t[75]][t[76]] + n3[t[77]][t[78]][t[79]][t[80]])
+				writeu16(buf, o + 10, n0[t[81]][t[82]][t[83]][t[84]] + n1[t[85]][t[86]][t[87]][t[88]] + n2[t[89]][t[90]][t[91]][t[92]] + n3[t[93]][t[94]][t[95]][t[96]])
+				if rem >= 16 then
+					writeu16(buf, o + 12, n0[t[97]][t[98]][t[99]][t[100]] + n1[t[101]][t[102]][t[103]][t[104]] + n2[t[105]][t[106]][t[107]][t[108]] + n3[t[109]][t[110]][t[111]][t[112]])
+					writeu16(buf, o + 14, n0[t[113]][t[114]][t[115]][t[116]] + n1[t[117]][t[118]][t[119]][t[120]] + n2[t[121]][t[122]][t[123]][t[124]] + n3[t[125]][t[126]][t[127]][t[128]])
+					if rem >= 20 then
+						writeu16(buf, o + 16, n0[t[129]][t[130]][t[131]][t[132]] + n1[t[133]][t[134]][t[135]][t[136]] + n2[t[137]][t[138]][t[139]][t[140]] + n3[t[141]][t[142]][t[143]][t[144]])
+						writeu16(buf, o + 18, n0[t[145]][t[146]][t[147]][t[148]] + n1[t[149]][t[150]][t[151]][t[152]] + n2[t[153]][t[154]][t[155]][t[156]] + n3[t[157]][t[158]][t[159]][t[160]])
+						if rem >= 24 then
+							writeu16(buf, o + 20, n0[t[161]][t[162]][t[163]][t[164]] + n1[t[165]][t[166]][t[167]][t[168]] + n2[t[169]][t[170]][t[171]][t[172]] + n3[t[173]][t[174]][t[175]][t[176]])
+							writeu16(buf, o + 22, n0[t[177]][t[178]][t[179]][t[180]] + n1[t[181]][t[182]][t[183]][t[184]] + n2[t[185]][t[186]][t[187]][t[188]] + n3[t[189]][t[190]][t[191]][t[192]])
+							if rem >= 28 then
+								writeu16(buf, o + 24, n0[t[193]][t[194]][t[195]][t[196]] + n1[t[197]][t[198]][t[199]][t[200]] + n2[t[201]][t[202]][t[203]][t[204]] + n3[t[205]][t[206]][t[207]][t[208]])
+								writeu16(buf, o + 26, n0[t[209]][t[210]][t[211]][t[212]] + n1[t[213]][t[214]][t[215]][t[216]] + n2[t[217]][t[218]][t[219]][t[220]] + n3[t[221]][t[222]][t[223]][t[224]])
+							end
+						end
+					end
+				end
+			end
+		end
 	end
-	if count % 2 == 1 then
-		writeu8(
-			buf,
-			o,
-			n0[val[i]][val[i + 1]][val[i + 2]][val[i + 3]]
-				+ n1[val[i + 4]][val[i + 5]][val[i + 6]][val[i + 7]]
-		)
+	local tail = rem % 4
+	if tail > 0 then
+		local done = rem - tail
+		local to = o + done
+		local i = done * 8 + 1
+		if tail >= 2 then
+			writeu16(
+				buf,
+				to,
+				n0[t[i]][t[i + 1]][t[i + 2]][t[i + 3]]
+					+ n1[t[i + 4]][t[i + 5]][t[i + 6]][t[i + 7]]
+					+ n2[t[i + 8]][t[i + 9]][t[i + 10]][t[i + 11]]
+					+ n3[t[i + 12]][t[i + 13]][t[i + 14]][t[i + 15]]
+			)
+			to += 2
+			i += 16
+			tail -= 2
+		end
+		if tail == 1 then
+			writeu8(buf, to, n0[t[i]][t[i + 1]][t[i + 2]][t[i + 3]] + n1[t[i + 4]][t[i + 5]][t[i + 6]][t[i + 7]])
+		end
+	end
+end
+
+-- Encodes `count` whole bytes via 4-bit L1-resident nibble trees and 256-bool GETTABLEN chunks.
+local function writeBoolBytesByTree(
+	buf: buffer,
+	o: number,
+	val: { any },
+	count: number,
+	n0: any,
+	n1: any,
+	n2: any,
+	n3: any,
+	scratch: { any }
+)
+	if count >= 32 then
+		writeBool256(buf, o, val, n0, n1, n2, n3)
+		o += 32
+		local rem = count - 32
+		local i = 257
+		while rem >= 32 do
+			tableMove(val, i, i + 255, 1, scratch)
+			writeBool256(buf, o, scratch, n0, n1, n2, n3)
+			o += 32
+			i += 256
+			rem -= 32
+		end
+		if rem > 0 then
+			tableMove(val, i, i + rem * 8 - 1, 1, scratch)
+			writeBoolSmall(buf, o, scratch, rem, n0, n1, n2, n3)
+		end
+	elseif count > 0 then
+		writeBoolSmall(buf, o, val, count, n0, n1, n2, n3)
 	end
 end
 
@@ -388,8 +485,9 @@ end
 local function compileBoolArray(maxArrayLen: number, useRows: boolean, useTree: boolean)
 	local t12: { boolean }? = nil
 	local n0, n1, n2, n3: any = nil, nil, nil, nil
+	local scratch: { any } = nil :: any
 
-	local function encode(buf: buffer, off: number, val: any): number
+	local function encodeTree(buf: buffer, off: number, val: any): number
 		if type(val) ~= "table" then
 			error(`Celer: expected table for array, got {typeof(val)}`)
 		end
@@ -400,19 +498,13 @@ local function compileBoolArray(maxArrayLen: number, useRows: boolean, useTree: 
 		writeu16(buf, off, n)
 		local o = off + 2
 		local fullBytes = rshift(n, 3)
-		if useTree then
+		if fullBytes > 0 then
 			if n0 == nil then
-				n0, n1, n2, n3 = getBoolNibs()
+				n0, n1, n2, n3, scratch = getBoolNibs()
 			end
-			-- A failed tree lookup (not a boolean, or a buffer that has to grow) is
-			-- redone by the branching loop, which raises the right error.
-			if not pcall(writeBoolBytesByTree, buf, o, val, fullBytes, n0, n1, n2, n3) then
-				writeBoolBytesBranching(buf, o, val, fullBytes)
-			end
-		else
-			writeBoolBytesBranching(buf, o, val, fullBytes)
+			writeBoolBytesByTree(buf, o, val, fullBytes, n0, n1, n2, n3, scratch)
+			o += fullBytes
 		end
-		o += fullBytes
 		local idx = fullBytes * 8 + 1
 		local rem = n - idx + 1
 		if rem > 0 then
@@ -423,7 +515,42 @@ local function compileBoolArray(maxArrayLen: number, useRows: boolean, useTree: 
 				if v == true then
 					byte += bit
 				elseif v ~= false then
-					error(`Celer: expected boolean in boolean array, got {typeof(v)}`)
+					failBool(v)
+				end
+				bit *= 2
+			end
+			writeu8(buf, o, byte)
+			o += 1
+		end
+		return o
+	end
+
+	local function encodeBranch(buf: buffer, off: number, val: any): number
+		if type(val) ~= "table" then
+			error(`Celer: expected table for array, got {typeof(val)}`)
+		end
+		local n = #val
+		if n > maxArrayLen then
+			error(`Celer: array length {n} exceeds limit {maxArrayLen}`)
+		end
+		writeu16(buf, off, n)
+		local o = off + 2
+		local fullBytes = rshift(n, 3)
+		if fullBytes > 0 then
+			writeBoolBytesBranching(buf, o, val, fullBytes)
+			o += fullBytes
+		end
+		local idx = fullBytes * 8 + 1
+		local rem = n - idx + 1
+		if rem > 0 then
+			local byte = 0
+			local bit = 1
+			for i = idx, n do
+				local v = val[i]
+				if v == true then
+					byte += bit
+				elseif v ~= false then
+					failBool(v)
 				end
 				bit *= 2
 			end
@@ -455,9 +582,37 @@ local function compileBoolArray(maxArrayLen: number, useRows: boolean, useTree: 
 			flat = getBoolFlat12()
 			t12 = flat
 		end
-		local out = tableCreate(count)
+		local tm = tableMove
+		local out: { boolean } = tableCreate(count)
 		local dst = 1
-		local blocks6 = count // 48
+		-- Overlapping 4 x readu32 reads 96 bits (12 bytes) per step while staying within nextOff.
+		local blocks12 = if byteCount >= 13 then (byteCount - 1) // 12 else 0
+		for _ = 1, blocks12 do
+			local w0 = readu32(buf, o)
+			local w1 = readu32(buf, o + 3)
+			local w2 = readu32(buf, o + 6)
+			local w3 = readu32(buf, o + 9)
+			local p0 = extract(w0, 0, 12) * 12
+			local p1 = extract(w0, 12, 12) * 12
+			local p2 = extract(w1, 0, 12) * 12
+			local p3 = extract(w1, 12, 12) * 12
+			local p4 = extract(w2, 0, 12) * 12
+			local p5 = extract(w2, 12, 12) * 12
+			local p6 = extract(w3, 0, 12) * 12
+			local p7 = extract(w3, 12, 12) * 12
+			tm(flat, p0 + 1, p0 + 12, dst, out)
+			tm(flat, p1 + 1, p1 + 12, dst + 12, out)
+			tm(flat, p2 + 1, p2 + 12, dst + 24, out)
+			tm(flat, p3 + 1, p3 + 12, dst + 36, out)
+			tm(flat, p4 + 1, p4 + 12, dst + 48, out)
+			tm(flat, p5 + 1, p5 + 12, dst + 60, out)
+			tm(flat, p6 + 1, p6 + 12, dst + 72, out)
+			tm(flat, p7 + 1, p7 + 12, dst + 84, out)
+			o += 12
+			dst += 96
+		end
+		local rem = count - dst + 1
+		local blocks6 = rem // 48
 		for _ = 1, blocks6 do
 			local lo = readu32(buf, o)
 			local hi = readu16(buf, o + 4)
@@ -465,21 +620,21 @@ local function compileBoolArray(maxArrayLen: number, useRows: boolean, useTree: 
 			local p1 = extract(lo, 12, 12) * 12
 			local p2 = (rshift(lo, 24) + band(hi, 15) * 256) * 12
 			local p3 = rshift(hi, 4) * 12
-			tableMove(flat, p0 + 1, p0 + 12, dst, out)
-			tableMove(flat, p1 + 1, p1 + 12, dst + 12, out)
-			tableMove(flat, p2 + 1, p2 + 12, dst + 24, out)
-			tableMove(flat, p3 + 1, p3 + 12, dst + 36, out)
+			tm(flat, p0 + 1, p0 + 12, dst, out)
+			tm(flat, p1 + 1, p1 + 12, dst + 12, out)
+			tm(flat, p2 + 1, p2 + 12, dst + 24, out)
+			tm(flat, p3 + 1, p3 + 12, dst + 36, out)
 			o += 6
 			dst += 48
 		end
-		local rem = count - dst + 1
+		rem -= blocks6 * 48
 		if rem >= 24 then
 			local lo = readu16(buf, o)
 			local hi = readu8(buf, o + 2)
 			local p0 = band(lo, 4095) * 12
 			local p1 = (rshift(lo, 12) + hi * 16) * 12
-			tableMove(flat, p0 + 1, p0 + 12, dst, out)
-			tableMove(flat, p1 + 1, p1 + 12, dst + 12, out)
+			tm(flat, p0 + 1, p0 + 12, dst, out)
+			tm(flat, p1 + 1, p1 + 12, dst + 12, out)
 			o += 3
 			dst += 24
 			rem -= 24
@@ -487,18 +642,18 @@ local function compileBoolArray(maxArrayLen: number, useRows: boolean, useTree: 
 		if rem >= 12 then
 			local w = readu16(buf, o)
 			local p0 = band(w, 4095) * 12
-			tableMove(flat, p0 + 1, p0 + 12, dst, out)
+			tm(flat, p0 + 1, p0 + 12, dst, out)
 			dst += 12
 			rem -= 12
 			if rem > 0 then
 				local v = if rem > 4 then (rshift(w, 12) + readu8(buf, o + 2) * 16) else rshift(w, 12)
 				local p1 = v * 12
-				tableMove(flat, p1 + 1, p1 + rem, dst, out)
+				tm(flat, p1 + 1, p1 + rem, dst, out)
 			end
 		elseif rem > 0 then
 			local v = if rem <= 8 then readu8(buf, o) else band(readu16(buf, o), 4095)
 			local p = v * 12
-			tableMove(flat, p + 1, p + rem, dst, out)
+			tm(flat, p + 1, p + rem, dst, out)
 		end
 		return out, nextOff
 	end
@@ -517,9 +672,47 @@ local function compileBoolArray(maxArrayLen: number, useRows: boolean, useTree: 
 		if nextOff > limit then
 			error("Celer: buffer underrun")
 		end
-		local out = tableCreate(count)
-		local fullBytes = rshift(count, 3)
+		local out: { boolean } = tableCreate(count)
+		local fullWords = rshift(count, 5)
 		local dst = 1
+		for _ = 1, fullWords do
+			local w = readu32(buf, o)
+			out[dst] = btest(w, 1)
+			out[dst + 1] = btest(w, 2)
+			out[dst + 2] = btest(w, 4)
+			out[dst + 3] = btest(w, 8)
+			out[dst + 4] = btest(w, 16)
+			out[dst + 5] = btest(w, 32)
+			out[dst + 6] = btest(w, 64)
+			out[dst + 7] = btest(w, 128)
+			out[dst + 8] = btest(w, 256)
+			out[dst + 9] = btest(w, 512)
+			out[dst + 10] = btest(w, 1024)
+			out[dst + 11] = btest(w, 2048)
+			out[dst + 12] = btest(w, 4096)
+			out[dst + 13] = btest(w, 8192)
+			out[dst + 14] = btest(w, 16384)
+			out[dst + 15] = btest(w, 32768)
+			out[dst + 16] = btest(w, 65536)
+			out[dst + 17] = btest(w, 131072)
+			out[dst + 18] = btest(w, 262144)
+			out[dst + 19] = btest(w, 524288)
+			out[dst + 20] = btest(w, 1048576)
+			out[dst + 21] = btest(w, 2097152)
+			out[dst + 22] = btest(w, 4194304)
+			out[dst + 23] = btest(w, 8388608)
+			out[dst + 24] = btest(w, 16777216)
+			out[dst + 25] = btest(w, 33554432)
+			out[dst + 26] = btest(w, 67108864)
+			out[dst + 27] = btest(w, 134217728)
+			out[dst + 28] = btest(w, 268435456)
+			out[dst + 29] = btest(w, 536870912)
+			out[dst + 30] = btest(w, 1073741824)
+			out[dst + 31] = btest(w, 2147483648)
+			o += 4
+			dst += 32
+		end
+		local fullBytes = rshift(count - dst + 1, 3)
 		for _ = 1, fullBytes do
 			local b = readu8(buf, o)
 			out[dst] = btest(b, 1)
@@ -559,7 +752,7 @@ local function compileBoolArray(maxArrayLen: number, useRows: boolean, useTree: 
 			end
 			return nil
 		end,
-		encode = encode,
+		encode = if useTree then encodeTree else encodeBranch,
 		decode = if useRows then decodeRows else decodeBtest,
 	}
 end

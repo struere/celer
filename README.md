@@ -4,7 +4,7 @@ Celer is a runtime-schema networking library for Roblox: events and functions
 declared with Luau schemas, batched into one buffer per frame, with codecs
 built once per event when it is registered.
 
-Release: [v0.1.1](https://gitlab.com/adiont/iterum/celer/-/releases/v0.1.1) · [Docs & benchmarks](https://celer-03641a.gitlab.io/)
+Release: [v0.1.2](https://gitlab.com/adiont/iterum/celer/-/releases/v0.1.2) · [Docs & benchmarks](https://celer-03641a.gitlab.io/)
 
 ## Install
 
@@ -109,7 +109,10 @@ bytes per message client allocation) and Booleans (+4 median / +7.2 mean, near
 the 240 frame cap), and draws Vectors at the cap. At 4× `Vectors` load (1,000
 messages a frame, below the 240 FPS ceiling, 10 Studio runs), Celer `0.1.1` leads
 at **127** FPS (`124.4` mean) vs QuickNet² `116`, Courier `114`, Celer `0.1.0`
-`112`, and QuickNet `107`. Courier still leads Entities by 5.5 because its
+`112`, and QuickNet `107`. At 4× `Booleans` load (1,000 messages a frame, below
+the 240 FPS ceiling, 10 Studio runs), Celer `0.1.2` leads at **86** FPS (`84.3`
+mean) vs Celer `0.1.1` `81`, QuickNet² `74`, Courier `74`, and QuickNet `54`.
+Courier still leads Entities by 5.5 because its
 generated code writes literal field names into bytecode; Celer beats QuickNet²
 by 6.5 and the receive modes below go past that floor. Every run and the
 measurements behind this are in [docs/DESIGN.md](docs/DESIGN.md#studio-results).
@@ -122,12 +125,12 @@ fields, 250 messages a frame, `@native` ms per frame from the Lune benchmark):
 
 | Schema | ms/frame | What the listener gets |
 | --- | ---: | --- |
-| `{ Entity }` | 3.8 | a new array of new tables |
+| `{ Entity }` | 3.9 | a new array of new tables |
 | `Data.refilled({ Entity })` | 2.3 | the same tables, refilled: copy what you keep |
-| `Data.columns(Entity)` | 2.3 | one array per field (a different wire format) |
+| `Data.columns(Entity)` | 2.5 | one array per field (a different wire format) |
 | `Data.view(Entity)` | 1.0 | a read-only view of the buffer, decoded on `get` |
 
-Reading one field of every element through a view costs 2.7 ms in total.
+Reading one field of every element through a view costs 2.8 ms in total.
 
 ## Docs
 

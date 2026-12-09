@@ -250,24 +250,24 @@ pinned to the performance cores. The data is in
 
 |Test|Bytes/msg|Interpreted ms/frame (P10-P90)|FPS|Alloc KB/frame|`@native` ms/frame (P10-P90)|FPS|Alloc KB/frame|
 |---|---:|---:|---:|---:|---:|---:|---:|
-|Booleans|127|8.99 (8.68-9.66)|111|4,000|2.01 (1.79-2.30)|498|4,000|
-|Entities|602|6.81 (6.54-7.46)|147|8,000|3.78 (3.60-4.20)|264|8,000|
-|Strings|3267|5.48 (5.20-6.00)|182|1,200|5.20 (4.78-5.70)|192|1,200|
-|Numbers|1002|3.47 (3.18-3.85)|288|4,000|3.11 (2.88-3.44)|321|4,000|
-|Dict|1955|10.27 (9.72-10.74)|97|2,000|5.68 (5.38-6.13)|176|2,000|
-|Vectors|1202|3.26 (3.07-3.60)|307|400|0.37 (0.30-0.54)|2698|400|
+|Booleans|127|7.68 (7.31-8.32)|130|4,000|1.99 (1.80-2.32)|504|4,000|
+|Entities|602|6.87 (6.62-7.44)|146|8,000|3.89 (3.61-4.45)|257|8,000|
+|Strings|3267|5.47 (5.14-5.98)|183|1,200|4.92 (4.65-5.37)|203|1,200|
+|Numbers|1002|3.40 (3.20-3.76)|294|4,000|3.01 (2.69-3.37)|332|4,000|
+|Dict|1955|10.45 (10.03-11.34)|96|2,050|5.78 (5.51-6.15)|173|2,000|
+|Vectors|1202|3.27 (3.11-3.62)|306|400|0.38 (0.30-0.57)|2639|400|
 
 |Receive mode|Bytes/msg|Interpreted ms/frame (P10-P90)|FPS|Alloc KB/frame|`@native` ms/frame (P10-P90)|FPS|Alloc KB/frame|
 |---|---:|---:|---:|---:|---:|---:|---:|
-|`{Entity}`|602|6.77 (6.57-7.35)|148|8,000|3.78 (3.54-4.11)|264|8,000|
-|`Data.refilled({Entity})`|602|7.61 (7.38-8.00)|131|0|2.26 (2.18-2.44)|444|0|
-|`Data.view(Entity)`|602|3.10 (3.00-3.33)|323|74|1.04 (0.98-1.14)|963|74|
-|`Data.view(Entity)` + `get("x")`|602|8.12 (7.89-8.63)|123|74|2.75 (2.63-2.91)|364|74|
-|`Data.columns(Entity)`|602|3.08 (2.83-3.50)|325|2,500|2.33 (2.08-2.62)|429|2,500|
+|`{Entity}`|602|6.78 (6.58-7.26)|148|8,000|3.89 (3.62-4.40)|257|8,000|
+|`Data.refilled({Entity})`|602|7.56 (7.34-7.95)|132|0|2.25 (2.18-2.38)|444|0|
+|`Data.view(Entity)`|602|3.11 (3.00-3.36)|322|74|1.05 (0.99-1.15)|954|74|
+|`Data.view(Entity)` + `get("x")`|602|8.13 (7.89-8.62)|123|74|2.76 (2.66-2.98)|362|74|
+|`Data.columns(Entity)`|602|3.25 (3.07-3.69)|308|2,500|2.48 (2.19-2.75)|403|2,500|
 
 |Event|Bytes/msg|Interpreted ms/frame (P10-P90)|FPS|Alloc KB/frame|`@native` ms/frame (P10-P90)|FPS|Alloc KB/frame|
 |---|---:|---:|---:|---:|---:|---:|---:|
-|5 x `NumberU8`|5|0.36 (0.35-0.39)|2812|0|0.08 (0.08-0.09)|11858|0|
+|5 x `NumberU8`|5|0.36 (0.35-0.40)|2804|0|0.08 (0.08-0.09)|12000|0|
 
 Load-time probe picks for these runs: interpreted uses the string paths for u8
 and string arrays, LUT encode and `string.byte` decode for six-u8 structs, loop
@@ -562,6 +562,36 @@ Shipped wins (`36c3ad4`, `2d53e2b`, `8d62bbf`):
   7 samples, warming `boolRows.decode` before timing, and raising `useRowsBool`
   to `0.90` achieved **12/12** Edit probe stability across all 10 flags and
   **0/10** misfires in the final 10-run Studio proof.
+- **Booleans (`compileBoolArray`, `writeBoolBytesByTree`, `src/Codecs/init.luau`)**:
+  replaced `writeBoolBytesByTree`'s index-arithmetic loop with 256-bool
+  `GETTABLEN` chunks (`t[1]..t[256]`, reading `val` directly for the first 32
+  bytes and copying subsequent chunks via one `table.move` into lazy
+  `BOOL_SCRATCH256`) plus an `__index`-raising `BOOL_FAIL_MT` metatable across
+  the 60 nibble-tree nodes (removing the per-message `pcall` while clearing
+  scratch on error and letting buffer OOB propagate); switched `decodeRows` to
+  overlapping `4 × readu32` (96-bit) `BOOL_FLAT12` blocks (`blocks12`) and
+  `decodeBtest` to `readu32` 32-bit word unrolls (`fullWords`) with typed `out:
+  { boolean }`; and updated the bool load probe to rotate across all 32 random
+  buffers with alternating round order (12/12 Studio Edit `rows=true`,
+  `tree=true`; Lune `@native` `false`/`false`; Lune interpreted `true`/`true`).
+  In Studio's VM on 1,000 × 1,000 random payloads (10 interleaved rounds),
+  compiled encode dropped **-12.0%** median (`9.709 -> 8.543 ms`, mean `-11.1%`
+  `9.761 -> 8.680 ms`) and compiled decode dropped **-11.1%** median (`16.645
+  -> 14.800 ms`, mean `-8.2%` `16.654 -> 15.287 ms`; zero-GC decode `-7.9%`
+  `3.423 -> 3.154 ms` across 16 rounds). In a 10-run 4× `Booleans` Studio proof
+  (`FiresPerFrame = 1000`, `4` rounds, `127 B/msg` and `0.0%` loss): `Celer`
+  reached **86.0** median / **84.30** mean FPS (`[74..89]`, SD `4.88`), beating
+  `Celer v0.1.1` (**81.0** / `78.30`, paired `+5.5` med / `+6.00` mean, 95% CI
+  `[+0.90, +11.40]`), `QuickNet²` (**74.0** / `73.20`, `128 B/msg`, paired
+  `+12.0` med / `+11.10` mean, 95% CI `[+7.30, +14.10]`), `Courier` (**74.0** /
+  `71.20`, paired `+13.5` med / `+13.10` mean, 95% CI `[+8.80, +17.30]`), and
+  `QuickNet` (**54.0** / `53.80`, `128 B/msg`, paired `+32.0` med / `+30.50`
+  mean, 95% CI `[+27.30, +33.30]`). In the 11-round P-core (`0x5555`) Lune bench
+  (`250` msgs/fr, `baseline.csv`): interpreted `Booleans` dropped **-14.59%**
+  (`8.990 -> 7.678 ms`, `111.2 -> 130.2 FPS`, encode **-25.98%** `5.766 ->
+  4.268 ms`) and `@native Booleans` dropped **-1.05%** (`2.007 -> 1.986 ms`,
+  `498.2 -> 503.5 FPS`, decode `1.607 -> 1.589 ms`; an earlier `--suite core`
+  run measured `7.572` / `1.928 ms`).
 
 Rejected and failed experiments (Studio VM / Lune measurements):
 
@@ -608,7 +638,28 @@ Rejected and failed experiments (Studio VM / Lune measurements):
   - 16-slot struct template: `med 5.732 / min 1.969 ms` vs 8-slot `med 4.614 /
     min 1.632 ms`.
 - **Booleans**:
-  - `BOOL_FLAT10`, `BOOL_FLAT8`, and `btest`: covered in "Booleans" above.
+  - `BOOL_FLAT10`, `BOOL_FLAT8`, and forced `btest` in Studio VM: covered in
+    "Booleans" above.
+  - Studio VM encode alternatives (`1,000 × 1,000` random arrays, 10 interleaved
+    rounds): `table.unpack` 16/32 (`med 10.963` / `10.005–10.038 ms`), 2-bit
+    trees (`med 11.375 ms`), 5/6-bit trees (`med 11.532` / `8.247 ms`), weight
+    tables `W0..W15` (`med 10.777`–`12.954 ms`), and 8-bit trees (`tree8_u16`
+    `med 8.739 ms`, `gettablen256_tree8` `8.612 ms`) all lost to `GETTABLEN`
+    256-bool chunking with 4-bit nibble trees (`6.844 ms` med).
+  - Studio VM decode alternatives (`1,000 × 1,000` zero-GC / alloc): `FLAT13`
+    (`zero-GC 3.518` / `alloc 9.722 ms`), `FLAT14` (`3.656` / `10.278 ms`),
+    `FLAT15` (`9.930` / `13.295 ms`), `FLAT16` (`9.594` / `14.619 ms`), `ROWS12`
+    (`4.532` / `9.975 ms`), `buffer.readbits` (`5.553` / `10.523 ms`), and
+    overlapping `readu16` (`4.520 ms` zero-GC) were slower or built larger GC
+    tables than `BOOL_FLAT12` overlapping `4 × readu32` (`3.154 ms` zero-GC).
+  - Lune `@native` (`250 × 1,000`, 11–21 interleaved rounds): `btest` is already
+    allocation-bound rather than branch-bound (`table.create(1000)` alone is
+    `2.671 ms` vs `2.613 ms` zero-buffer and `2.814 ms` random-buffer `btest`,
+    while zero-GC `btest` compute is only `0.320 -> 0.247 ms` with `readu32`);
+    numeric LUT `TF = {false, true}` + `extract` (`med 3.819 ms`), `FLAT8`
+    inline (`2.972 ms`) / `table.move` (`4.268 ms`), `BOOL_FLAT12` (`3.338 ms`),
+    and `writeu32` branching encode (`2.241 ms` vs `writeu8` `1.551 ms`) were
+    all slower.
 - **Vectors & Queue/Protocol**:
   - `string.unpack("fff" × 10)` decode (`2.306` vs `1.424 ms` mean for unroll-4
     literal `Vector3.new`) and `string.pack("fff" × 10)` encode (`1.289` vs

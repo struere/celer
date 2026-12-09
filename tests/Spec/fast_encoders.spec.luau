@@ -82,11 +82,11 @@ for _, side in sides do
 		end
 	end
 
-	-- boolean arrays, whole bytes and the remainder (across 6-byte / 12-bit block boundaries)
+	-- boolean arrays, whole bytes and the remainder (across 4/8/12-byte blocks and 256-bool GETTABLEN chunks)
 	local bools = compile(side, function(D)
 		return { D.Boolean }
 	end)
-	for _, count in { 0, 1, 7, 8, 9, 11, 12, 13, 16, 17, 23, 24, 25, 39, 40, 41, 47, 48, 49, 64, 67, 1000, 1001 } do
+	for _, count in { 0, 1, 7, 8, 9, 11, 12, 13, 15, 16, 17, 23, 24, 25, 31, 32, 33, 39, 40, 41, 47, 48, 49, 63, 64, 65, 95, 96, 97, 103, 104, 105, 191, 192, 193, 248, 255, 256, 257, 264, 511, 512, 513, 767, 768, 769, 959, 960, 961, 999, 1000, 1001, 1008, 1025 } do
 		local list = table.create(count)
 		for i = 1, count do
 			list[i] = (i * 7) % 3 == 0
@@ -97,14 +97,24 @@ for _, side in sides do
 			assert(back[i] == list[i], `bools {count} at {i}`)
 		end
 	end
-	for _, at in { 1, 8, 12, 17, 20, 25, 48, 49, 64 } do
-		for _, wrong in { 1, "true", {} } do
-			local list: { any } = table.create(65, true)
+	for _, at in { 1, 8, 12, 16, 17, 20, 25, 32, 48, 49, 64, 255, 256, 257, 300, 512, 513, 769, 992, 999, 1000 } do
+		for _, wrong in { 1, 0, "true", {}, 0 / 0 } do
+			local list: { any } = table.create(1000, true)
 			list[at] = wrong
 			expectError(bools, list, "expected boolean", `bools, {type(wrong)} at {at}`)
 		end
 	end
-	expectGrowSignal(bools, table.create(800, true), 16, "boolean array")
+	-- Prime BOOL_SCRATCH256 with a valid 1000-bool encode before checking nil holes
+	-- across chunk and tail boundaries.
+	assert(#decoded(bools, bytes(bools, table.create(1000, true))) == 1000, "prime bool scratch")
+	for _, holeAt in { 1, 16, 256, 257, 300, 512, 769, 990, 999 } do
+		local hole: { any } = table.create(1000, true)
+		hole[holeAt] = nil
+		expectError(bools, hole, "expected boolean", `bools nil hole at {holeAt}`)
+	end
+	for _, size in { 16, 40, 100 } do
+		expectGrowSignal(bools, table.create(1000, true), size, `boolean array {size}`)
+	end
 
 	-- u8 arrays: the 8-at-a-time lookup encoder with its tail, and 4096-byte decode slices
 	local nums = compile(side, function(D)
@@ -163,7 +173,7 @@ for _, side in sides do
 	expectGrowSignal(vecs, table.create(100, Vector3.new(1, 2, 3)), 100, "vector array")
 end
 
--- Both boolean encoders and decoders interop across 12-bit/6-byte boundaries.
+-- Both boolean encoders and decoders interop across block and chunk boundaries.
 do
 	local rowsEnc = load("string", "tree", "rows")
 	local btestEnc = load("loop", "branch", "btest")
@@ -174,7 +184,7 @@ do
 		return { D.Boolean }
 	end)
 	local seed = 7
-	for _, count in { 0, 1, 8, 9, 12, 13, 16, 23, 24, 25, 40, 47, 48, 49, 999, 1000, 1008 } do
+	for _, count in { 0, 1, 7, 8, 9, 11, 12, 13, 15, 16, 17, 23, 24, 25, 31, 32, 33, 39, 40, 41, 47, 48, 49, 63, 64, 65, 95, 96, 97, 103, 104, 105, 191, 192, 193, 248, 255, 256, 257, 264, 511, 512, 513, 767, 768, 769, 959, 960, 961, 999, 1000, 1001, 1008, 1025 } do
 		local list = table.create(count)
 		for i = 1, count do
 			seed = (seed * 1103515245 + 12345) % 2147483648

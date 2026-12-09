@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.1.2 - 2026-12-08
+
+- Optimized `{ Data.Boolean }` arrays across Studio VM, Lune interpreted, and `--!native` (`src/Codecs/Collections.luau`, `src/Codecs/init.luau`):
+  - Replaced `writeBoolBytesByTree`'s index-arithmetic loop with 256-bool `GETTABLEN` chunks (reading `val` directly for the first 32 bytes and copying subsequent chunks once into lazy `BOOL_SCRATCH256`) and added an `__index`-raising `BOOL_FAIL_MT` metatable across the 60 nibble-tree nodes so invalid elements and `nil` holes error without a per-message `pcall` while buffer OOB still propagates cleanly.
+  - Upgraded `decodeRows` to overlapping `4 × readu32` (96-bit) `BOOL_FLAT12` blocks and `decodeBtest` to `readu32` 32-bit word unrolls (`fullWords`) with typed `out: { boolean }`.
+  - Updated the load-time bool probes to rotate across all 32 random buffers and alternate round order.
+  - Measured results: Studio VM compiled codec (`1,000 × 1,000`) encode `-12.0%` median (`9.709 -> 8.543 ms`), decode `-11.1%` median (`16.645 -> 14.800 ms`); 10-run 4× `Booleans` Studio stress test (`1,000` msgs/fr, `0.0%` loss) improved to **86.0** median / **84.30** mean FPS vs Celer `0.1.1` (`81.0` / `78.30`, 95% CI `[+0.90, +11.40]`), QuickNet² (`74.0`), Courier (`74.0`), and QuickNet (`54.0`); 11-round P-core Lune baseline improved interpreted `Booleans` by `-14.59%` (`8.990 -> 7.678 ms`, encode `-25.98%` `5.766 -> 4.268 ms`, `130.2 FPS`) and `--!native` `Booleans` by `-1.05%` (`2.007 -> 1.986 ms`, `503.5 FPS`; earlier `--suite core` run measured `7.572` / `1.928 ms`).
+
 ## 0.1.1 - 2026-12-08
 
 - Added a load-probed `ipairs` + `acc += v` fast-path encoder for `{ Data.Vector3F32 }` arrays (`useIpairsForVec3Encode`), picking the `ipairs` path in interpreted Studio (`12/12` loads) while keeping the typed unroll-4 encoder for `--!native` (`0.371 ms`, `2,698 FPS` in Lune; interpreted `Vectors` `-4.68%` `3.419 -> 3.259 ms`, encode `-7.70%`). In a 10-run 4× `Vectors` Studio stress test (`1,000` msgs/frame, below the 240 FPS ceiling), Celer improved from `112.0` (`v0.1.0`) to **127.0 FPS** (`124.40` mean), beating QuickNet² (`116.0`), Courier (`114.0`), and QuickNet (`107.0`).

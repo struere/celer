@@ -251,10 +251,13 @@ local function runLoadProbe()
 	end)
 
 	-- 5. bool decode and encode probes over many different random arrays:
-	-- repeating one pattern lets branch prediction lie.
+	-- repeating one pattern lets branch prediction lie, and alternating order
+	-- avoids first-pass cache/GC bias.
 	local boolRows = Collections.compileArray(boolPrim, cfg, strHints, Structs)
 	local boolBtest = Collections.compileArray(boolPrim, cfg, loopHints, Structs)
 	local boolSamples = table.create(32)
+	local boolBufs = table.create(32)
+	local boolLimits = table.create(32)
 	local seed = 12345
 	for s = 1, 32 do
 		local sample = table.create(1000)
@@ -263,31 +266,79 @@ local function runLoadProbe()
 			sample[i] = seed >= 1073741824
 		end
 		boolSamples[s] = sample
+		local b = buffer.create(256)
+		boolLimits[s] = boolRows.encode(b, 0, sample, {})
+		boolBufs[s] = b
 	end
-	local boolLimit = boolRows.encode(probeBuf, 0, boolSamples[1], {})
-	boolRows.decode(probeBuf, 0, boolLimit)
-	local dtBoolRows, dtBoolBtest = timePair(20, function()
-		boolRows.decode(probeBuf, 0, boolLimit)
-	end, function()
-		boolBtest.decode(probeBuf, 0, boolLimit)
-	end)
+	boolRows.decode(boolBufs[1], 0, boolLimits[1])
+	boolBtest.decode(boolBufs[1], 0, boolLimits[1])
+	local dtBoolRows, dtBoolBtest = math.huge, math.huge
+	for round = 0, 7 do
+		local tRows, tBtest
+		if round % 2 == 1 then
+			local t0 = clock()
+			for s = 1, 32 do
+				boolRows.decode(boolBufs[s], 0, boolLimits[s])
+			end
+			local t1 = clock()
+			for s = 1, 32 do
+				boolBtest.decode(boolBufs[s], 0, boolLimits[s])
+			end
+			local t2 = clock()
+			tRows = t1 - t0
+			tBtest = t2 - t1
+		else
+			local t0 = clock()
+			for s = 1, 32 do
+				boolBtest.decode(boolBufs[s], 0, boolLimits[s])
+			end
+			local t1 = clock()
+			for s = 1, 32 do
+				boolRows.decode(boolBufs[s], 0, boolLimits[s])
+			end
+			local t2 = clock()
+			tBtest = t1 - t0
+			tRows = t2 - t1
+		end
+		if round > 0 then
+			dtBoolRows = math.min(dtBoolRows, tRows)
+			dtBoolBtest = math.min(dtBoolBtest, tBtest)
+		end
+	end
 
 	-- 6. bool encode probe across all 32 random arrays: a whole pass per
 	-- measurement, best of seven, after one warm-up pass.
 	local dtBoolTree, dtBoolBranch = math.huge, math.huge
 	for round = 0, 7 do
-		local t0 = clock()
-		for s = 1, 32 do
-			boolRows.encode(probeBuf, 0, boolSamples[s], {})
+		local tTree, tBranch
+		if round % 2 == 1 then
+			local t0 = clock()
+			for s = 1, 32 do
+				boolRows.encode(probeBuf, 0, boolSamples[s], {})
+			end
+			local t1 = clock()
+			for s = 1, 32 do
+				boolBtest.encode(probeBuf, 0, boolSamples[s], {})
+			end
+			local t2 = clock()
+			tTree = t1 - t0
+			tBranch = t2 - t1
+		else
+			local t0 = clock()
+			for s = 1, 32 do
+				boolBtest.encode(probeBuf, 0, boolSamples[s], {})
+			end
+			local t1 = clock()
+			for s = 1, 32 do
+				boolRows.encode(probeBuf, 0, boolSamples[s], {})
+			end
+			local t2 = clock()
+			tBranch = t1 - t0
+			tTree = t2 - t1
 		end
-		local t1 = clock()
-		for s = 1, 32 do
-			boolBtest.encode(probeBuf, 0, boolSamples[s], {})
-		end
-		local t2 = clock()
 		if round > 0 then
-			dtBoolTree = math.min(dtBoolTree, t1 - t0)
-			dtBoolBranch = math.min(dtBoolBranch, t2 - t1)
+			dtBoolTree = math.min(dtBoolTree, tTree)
+			dtBoolBranch = math.min(dtBoolBranch, tBranch)
 		end
 	end
 

@@ -183,22 +183,41 @@ def studio_results(readme: str) -> tuple:
     return results, "\n".join(table)
 
 
-def heavy_vectors_chart() -> str:
-    entries = [
-        ("Celer 0.1.1", 127, 124.4, 116, 130, "s1"),
-        ("QuickNet²", 116, 117.6, 110, 128, "muted"),
-        ("Courier", 114, 115.0, 108, 122, "muted"),
-        ("Celer 0.1.0", 112, 114.0, 104, 120, "muted"),
-        ("QuickNet", 107, 106.1, 98, 114, "muted"),
+def heavy_stress_charts() -> str:
+    workloads = [
+        (
+            "Vectors (1,000 msgs/frame)",
+            127,
+            [
+                ("Celer 0.1.1", 127, 124.4, 116, 130, "s1"),
+                ("QuickNet²", 116, 117.6, 110, 128, "muted"),
+                ("Courier", 114, 115.0, 108, 122, "muted"),
+                ("Celer 0.1.0", 112, 114.0, 104, 120, "muted"),
+                ("QuickNet", 107, 106.1, 98, 114, "muted"),
+            ],
+        ),
+        (
+            "Booleans (1,000 msgs/frame)",
+            86,
+            [
+                ("Celer 0.1.2", 86, 84.3, 74, 89, "s1"),
+                ("Celer 0.1.1", 81, 78.3, 60, 87, "muted"),
+                ("QuickNet²", 74, 73.2, 68, 77, "muted"),
+                ("Courier", 74, 71.2, 63, 75, "muted"),
+                ("QuickNet", 54, 53.8, 48, 57, "muted"),
+            ],
+        ),
     ]
-    scale = 127
-    bars = []
-    for label, med, mean, mn, mx, series in entries:
-        tip = f"{label}, 4× Vectors (1,000 msgs/frame): median {med} FPS, mean {mean:.1f} ({mn}–{mx} across 10 runs)"
-        bars.append(bar_row(label, med, scale, series, f"{med}", tip))
+    groups = []
+    for title, scale, entries in workloads:
+        bars = []
+        for label, med, mean, mn, mx, series in entries:
+            tip = f"{label}, {title}: median {med} FPS, mean {mean:.1f} ({mn}–{mx} across 10 runs)"
+            bars.append(bar_row(label, med, scale, series, f"{med}", tip))
+        groups.append(group(title, bars))
     return chart(
-        [group("Vectors (1,000 msgs/frame)", bars)],
-        "Uncapped 4× Vectors throughput in Roblox Studio, median FPS over 10 runs",
+        groups,
+        "Uncapped 4× Vectors and Booleans throughput in Roblox Studio, median FPS over 10 runs",
         grid=True,
     )
 
@@ -330,7 +349,10 @@ Numbers (+4 FPS, with 0 vs 1,024 bytes per message client allocation) and
 Booleans (+4 median / +7.2 mean, near the 240 frame cap), and draws Vectors at
 the cap. At 4× `Vectors` load (1,000 messages a frame, dropping below the 240
 ceiling, 10 Studio runs), Celer `0.1.1` leads at **127** FPS (`124.4` mean) vs
-QuickNet² `116`, Courier `114`, Celer `0.1.0` `112`, and QuickNet `107`. Courier
+QuickNet² `116`, Courier `114`, Celer `0.1.0` `112`, and QuickNet `107`. At 4×
+`Booleans` load (1,000 messages a frame, below the 240 ceiling, 10 Studio runs),
+Celer `0.1.2` leads at **86** FPS (`84.3` mean) vs Celer `0.1.1` `81`, QuickNet²
+`74`, Courier `74`, and QuickNet `54`. Courier
 still leads Entities by 5.5 because its generated code writes literal field names
 into bytecode; Celer beats QuickNet² by 6.5 and the receive modes below go past
 that floor.
@@ -343,7 +365,7 @@ is in [docs/DESIGN.md]({REPO}/-/blob/main/docs/DESIGN.md#studio-results).
 
 {studio_table}
 
-{heavy_vectors_chart()}
+{heavy_stress_charts()}
 
 ## Current build, under Lune
 
