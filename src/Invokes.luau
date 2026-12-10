@@ -19,6 +19,52 @@ local taskSpawn = if type(task) == "table" and type(task.spawn) == "function" th
 local taskDelay = if type(task) == "table" and type(task.delay) == "function" then task.delay else nil
 local taskCancel = if type(task) == "table" and type(task.cancel) == "function" then task.cancel else nil
 
+-- How a pending invoke ended. Set on the entry before its thread resumes, so
+-- Invoke* keeps returning the bare results (nothing on failure) while
+-- TryInvoke* can tell the cases apart.
+local STATUS_SUCCESS = 1
+local STATUS_TIMEOUT = 2
+local STATUS_PLAYER_LEFT = 3
+local STATUS_REMOTE_FAILED = 4
+
+local FAILURES = {
+	[STATUS_TIMEOUT] = table.freeze({ Success = false, Reason = "Timeout" }),
+	[STATUS_PLAYER_LEFT] = table.freeze({ Success = false, Reason = "PlayerLeft" }),
+	[STATUS_REMOTE_FAILED] = table.freeze({ Success = false, Reason = "RemoteFailed" }),
+}
+
+local SuccessMethods = {}
+SuccessMethods.__index = SuccessMethods
+
+function SuccessMethods.Unpack(self: any): ...any
+	return table.unpack(self, 1, self.Count)
+end
+
+local function makeSuccess(...: any): any
+	local result = table.pack(...)
+	result.Count = result.n
+	result.n = nil
+	result.Success = true
+	return table.freeze(setmetatable(result, SuccessMethods))
+end
+
+-- Ends a pending invoke: removes it from its map, stops its timer, records why
+-- and resumes the caller with the results (if any).
+local function settleEntry(pendingMap: { [number]: any }, reqId: number, entry: any, status: number, ...: any)
+	if pendingMap[reqId] == entry then
+		pendingMap[reqId] = nil
+	end
+	if entry.status ~= nil then
+		return
+	end
+	entry.status = status
+	if entry.timer ~= nil and taskCancel ~= nil then
+		pcall(taskCancel, entry.timer)
+	end
+	entry.timer = nil
+	taskSpawn(entry.thread, ...)
+end
+
 local function noopEncode(_buf: buffer, off: number): number
 	return off
 end
@@ -62,13 +108,6 @@ local function allocReqId(pendingMap: { [number]: any }, cursor: number): (numbe
 	error("Celer: maximum concurrent pending invokes (32767) exceeded")
 end
 
-local function cancelEntryTimer(entry: any)
-	if entry.timer ~= nil and taskCancel ~= nil then
-		pcall(taskCancel, entry.timer)
-		entry.timer = nil
-	end
-end
-
 function Invokes.initRuntime(runtime: any)
 	runtime._pendingServerInvokes = {}
 	runtime._serverReqCursors = {}
@@ -81,10 +120,27 @@ function Invokes.onPlayerRemoving(runtime: any, player: any)
 	runtime._pendingServerInvokes[player] = nil
 	runtime._serverReqCursors[player] = nil
 	if pendingMap ~= nil then
-		for _, entry in pendingMap do
-			cancelEntryTimer(entry)
-			taskSpawn(entry.thread)
+		for reqId, entry in pendingMap do
+			settleEntry(pendingMap, reqId, entry, STATUS_PLAYER_LEFT)
 		end
+	end
+end
+
+-- Fails every invoke waiting on `ev` (used when the client refuses the event:
+-- its replies can no longer be decoded).
+function Invokes.failEvent(runtime: any, ev: any)
+	if runtime.isServer or ev._id == nil then
+		return
+	end
+	local pendingMap = runtime._pendingClientInvokes
+	local matched = {}
+	for reqId, entry in pendingMap do
+		if entry.eventId == ev._id then
+			matched[reqId] = entry
+		end
+	end
+	for reqId, entry in matched do
+		settleEntry(pendingMap, reqId, entry, STATUS_REMOTE_FAILED)
 	end
 end
 
@@ -102,9 +158,7 @@ function Invokes.handleFailureSentinel(runtime: any, player: any, buf: buffer, o
 		if pendingMap ~= nil then
 			local entry = pendingMap[reqId]
 			if entry ~= nil then
-				pendingMap[reqId] = nil
-				cancelEntryTimer(entry)
-				taskSpawn(entry.thread)
+				settleEntry(pendingMap, reqId, entry, STATUS_REMOTE_FAILED)
 			end
 		end
 	end
@@ -171,9 +225,7 @@ local function completePendingReply(
 	end
 	local entry = pendingMap[reqId]
 	if entry ~= nil and entry.eventId == ev._id then
-		pendingMap[reqId] = nil
-		cancelEntryTimer(entry)
-		taskSpawn(entry.thread, ...)
+		settleEntry(pendingMap, reqId, entry, STATUS_SUCCESS, ...)
 	end
 end
 
@@ -283,14 +335,16 @@ function Invokes.makeDispatch(runtime: any, ev: any)
 	end
 end
 
-local function performInvoke(runtime: any, ev: any, player: any, ...: any)
+-- Sends the request and registers the pending entry; the caller then yields.
+-- Returns nil when the target player has already left (nothing is sent).
+local function beginInvoke(runtime: any, ev: any, player: any, ...: any): any
 	local isServer = runtime.isServer
 	if isServer then
 		if player == nil then
 			error("Celer: InvokeClient expected a Player, got nil")
 		end
 		if isPlayerRemoved(runtime, player) then
-			return
+			return nil
 		end
 	end
 
@@ -327,21 +381,43 @@ local function performInvoke(runtime: any, ev: any, player: any, ...: any)
 		thread = coroutine.running(),
 		eventId = ev._id,
 		timer = nil :: any,
+		status = nil :: number?,
 	}
 	pendingMap[reqId] = entry
 
 	local timeout = ev._responseTimeout or Config.DefaultResponseTimeout
 	if taskDelay ~= nil then
 		entry.timer = taskDelay(timeout, function()
+			entry.timer = nil
 			if pendingMap[reqId] == entry then
-				pendingMap[reqId] = nil
-				entry.timer = nil
-				taskSpawn(entry.thread)
+				settleEntry(pendingMap, reqId, entry, STATUS_TIMEOUT)
 			end
 		end)
 	end
+	return entry
+end
 
+local function performInvoke(runtime: any, ev: any, player: any, ...: any)
+	if beginInvoke(runtime, ev, player, ...) == nil then
+		return
+	end
 	return coroutine.yield()
+end
+
+local function finishTry(entry: any, ...: any): any
+	local status = entry.status
+	if status == STATUS_SUCCESS then
+		return makeSuccess(...)
+	end
+	return FAILURES[status] or FAILURES[STATUS_REMOTE_FAILED]
+end
+
+local function performTryInvoke(runtime: any, ev: any, player: any, ...: any): any
+	local entry = beginInvoke(runtime, ev, player, ...)
+	if entry == nil then
+		return FAILURES[STATUS_PLAYER_LEFT]
+	end
+	return finishTry(entry, coroutine.yield())
 end
 
 function Invokes.attachMethods(runtime: any, ev: any)
@@ -373,6 +449,9 @@ function Invokes.attachMethods(runtime: any, ev: any)
 				return performInvoke(runtime, self, player, ...)
 			end
 		end
+		ev.TryInvokeClient = function(self: any, player: any, ...: any)
+			return performTryInvoke(runtime, self, player, ...)
+		end
 		return
 	end
 
@@ -398,6 +477,9 @@ function Invokes.attachMethods(runtime: any, ev: any)
 		ev.InvokeServer = function(self: any, ...: any)
 			return performInvoke(runtime, self, nil, ...)
 		end
+	end
+	ev.TryInvokeServer = function(self: any, ...: any)
+		return performTryInvoke(runtime, self, nil, ...)
 	end
 end
 

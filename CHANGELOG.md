@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Added per-channel client startup queue limits and an optional `ClientRegisterTimeout`. A client can retry a timed-out registration. Pending registrations validate their modifiers once their server ID arrives. Held calls no longer age while a listener yields during their delivery, a listener that never resumes no longer stalls calls behind it that could run (it keeps the rest of its packet while those still wait on a registration), and a yielding listener no longer keeps later traffic queued once nothing is waiting on a registration.
+- Added `TryInvokeServer` and `TryInvokeClient` for callers that need to distinguish a successful empty or nil reply from a timeout, a departing player, or a remote failure.
+- Fixed listener dispatch when callbacks connect, disconnect, yield, or fire the signal recursively. A disconnected listener can no longer cause unrelated listeners to miss a call.
+- Added `Data.VarUInt32` and ZigZag `Data.VarInt32` for 1–5 byte integers and `Data.flags(...names)` for 1–32 named booleans.
+- Fixed `Data.literal` schema hashes that could match for different options, such as `literal("a", "b")` and `literal("a,string:b")`. Options are now quoted in the canonical form, so the hash of every schema containing `Data.literal` changes: update server and client together.
+- Added fixed wire fixtures checked against v0.1.2, automated positive and negative public API type checks, and a single local and CI command that tests source and minified code and inspects both built models.
+- Benchmark comparisons now validate each input and identify missing or added workloads. A missing baseline workload fails the regression gate.
+
 - Expanded the multi-library benchmark suite in `celer-bench` from 4 to all 19 libraries (`BlinkBlox v1.6.3`, `Blink v0.18.9`, `Zap v0.6.29`, `NetRayCompile v0.2.1`, `NetRayChecked v0.2.1`, `ByteNet 92addc1`, `Packet 1.7.0`, `Warp 1.1.0-pre8`, `Satset v0.6.0`, `Roblox`, `BitNet f16394b`, `Lync 3dbcbd3`, `PakNet v0.9.0`, `Squash v5.0.0`, `VoidSentryUltimate V1.2.0` alongside `Celer`, `Courier`, `QuickNet`, and `QuickNet²`), with traffic caps lifted for 0% loss and rebuilt `bench-courier.rbxl`.
 - Upgraded `tools/studio/bench.py` with `--libs` presets (`all`, `blinkblox`, `core`, or custom lists), `--csv` export, place availability checks, dynamic timeouts, and `Lost`/`unsupported`/`(wrong data)` reporting.
 - Added a clean-room headless `luneblox` comparative runner (`celer-bench/headless/RobloxEnv.luau` and `compare.luau`), recorded full 19-library P-core measurements in `benchmarks/results/rivals.csv` and `docs/DESIGN.md`, and updated `docs/BENCHMARKING.md`, `README.md`, and the site benchmark charts (`tools/site/build.py`, `tools/site/bench.css`).

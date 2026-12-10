@@ -1,17 +1,25 @@
 # Type checks
 
-`valid.luau` must type-check cleanly and every marked line of `invalid.luau`
-must be reported. Needs [luau-lsp](https://github.com/JohnnyMorganz/luau-lsp),
-Rojo and Roblox's `globalTypes.d.luau`:
+`valid.luau` must type-check cleanly, and `invalid.luau` must report errors on
+exactly the lines marked `-- error:`, no more and no fewer. A type error in
+`src/` fails both.
 
-Run from this folder (sourcemap paths are relative to it), with the definitions
-file from the same release as your `luau-lsp`:
+Run from the repository root:
 
 ```sh
-cd tests/Types
-rojo sourcemap typecheck.project.json -o ../../build/sourcemap.json
-luau-lsp analyze --sourcemap=../../build/sourcemap.json --definitions=globalTypes.d.luau valid.luau
-luau-lsp analyze --sourcemap=../../build/sourcemap.json --definitions=globalTypes.d.luau invalid.luau
+rokit install
+lune run tools/typecheck.luau
 ```
 
-Last run with luau-lsp 1.70.1.
+The script needs [luau-lsp](https://github.com/JohnnyMorganz/luau-lsp) and Argon
+at the versions pinned in `rokit.toml` (set `LUAU_LSP` to use a luau-lsp outside
+the PATH). Rojo is not needed. On the first run it downloads Roblox's
+`globalTypes.d.luau` from the same luau-lsp release into `build/typecheck/` and
+checks its SHA-256.
+
+It exits 0 on success, 1 when a fixture does not match, and 2 when it could not
+run. `lune run tools/verify.luau`, the release check CI runs, includes it.
+
+When updating luau-lsp, change the version in `rokit.toml` and
+`.gitlab-ci.yml`, the definitions hash in `tools/typecheck.luau` and the archive
+hash in `.gitlab-ci.yml`.

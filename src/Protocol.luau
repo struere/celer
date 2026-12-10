@@ -26,6 +26,7 @@ local errorHandler = Signal._errorHandler
 local warnFn = Signal._warnFn
 
 local clock = os.clock
+local taskSpawn = if type(task) == "table" and type(task.spawn) == "function" then task.spawn else coroutine.resume :: any
 local taskDefer = if type(task) == "table" and type(task.defer) == "function" then task.defer else nil
 local taskDelay = if type(task) == "table" and type(task.delay) == "function" then task.delay else nil
 local taskCancel = if type(task) == "table" and type(task.cancel) == "function" then task.cancel else nil
@@ -413,6 +414,98 @@ local function makeClientFire(runtime: any, ev: any)
 end
 
 local scheduleEarlyExpiry: (runtime: any) -> ()
+local scheduleClientDrain: (runtime: any) -> ()
+
+-- Client early-call holding. Each channel keeps its held packets in arrival
+-- order (`seq`, stamped when the packet is received), with a packet and a
+-- retained-byte budget. Only the head can be in flight (being drained); it is
+-- never reordered, evicted for budget, or counted twice. Every removal goes
+-- through `removeEarlyAt` so the byte count stays exact.
+
+local EARLY_DEFAULTS = {
+	MaxEarlyReliablePackets = 512,
+	MaxEarlyReliableBytes = 4194304,
+	MaxEarlyUnreliablePackets = 256,
+	MaxEarlyUnreliableBytes = 262144,
+}
+
+-- A budget must be a finite, non-negative number; anything else falls back to
+-- the default so a bad Config value cannot make the queue unbounded.
+local function earlyBudget(key: string): number
+	local value = (Config :: any)[key]
+	if type(value) == "number" and value >= 0 and value < math.huge then
+		return math.floor(value)
+	end
+	return EARLY_DEFAULTS[key]
+end
+
+local function earlyLimits(isUnreliable: boolean): (number, number)
+	if isUnreliable then
+		return earlyBudget("MaxEarlyUnreliablePackets"), earlyBudget("MaxEarlyUnreliableBytes")
+	end
+	return earlyBudget("MaxEarlyReliablePackets"), earlyBudget("MaxEarlyReliableBytes")
+end
+
+local function newEarlyState(queue: { any })
+	return {
+		queue = queue,
+		bytes = 0, -- buffer bytes retained by `queue`
+		draining = false,
+		drainToken = 0,
+		seq = 0, -- last arrival number handed out
+		dropped = 0, -- packets refused for budget
+		warned = false,
+		-- Seconds this channel has spent with a held packet draining, and when
+		-- the current drain began (nil when none is). See `heldAge`.
+		pausedTotal = 0,
+		pauseStart = nil :: number?,
+	}
+end
+
+local function earlyState(runtime: any, isUnreliable: boolean): any
+	return if isUnreliable then runtime._earlyUnrelState else runtime._earlyRelState
+end
+
+local function removeEarlyAt(st: any, index: number)
+	local entry = table.remove(st.queue, index)
+	if entry ~= nil then
+		st.bytes -= entry.bytes
+		entry.buf = nil
+		entry.instances = nil
+	end
+	if #st.queue == 0 then
+		st.bytes = 0
+	end
+end
+
+-- Packets left the queue by draining or expiry (not for budget): warn again
+-- next time it overflows.
+local function noteEarlyProgress(st: any)
+	if #st.queue == 0 then
+		st.warned = false
+	end
+end
+
+-- Held packets age while they wait for a registration. While a held packet
+-- drains, its listeners may yield; time spent waiting on them does not count,
+-- up to one more MaxEarlyQueueSeconds, so every held packet still expires.
+local function pausedClock(st: any, now: number): number
+	local since = st.pauseStart
+	return if since ~= nil then st.pausedTotal + (now - since) else st.pausedTotal
+end
+
+local function heldAge(st: any, entry: any, now: number): number
+	local credit = math.min(pausedClock(st, now) - entry.pausedAt, Config.MaxEarlyQueueSeconds)
+	return (now - entry.receivedAt) - credit
+end
+
+local function endEarlyPause(st: any, now: number)
+	local since = st.pauseStart
+	if since ~= nil then
+		st.pausedTotal += now - since
+		st.pauseStart = nil
+	end
+end
 
 local function holdEarlyPacket(
 	runtime: any,
@@ -421,17 +514,62 @@ local function holdEarlyPacket(
 	callStartOffset: number,
 	remainingCalls: number,
 	instances: { any }?,
-	receivedAt: number?
+	receivedAt: number?,
+	seq: number
 )
-	local eq = if isUnreliable then runtime._earlyUnreliable else runtime._earlyReliable
-	eq[#eq + 1] = {
+	local st = earlyState(runtime, isUnreliable)
+	local eq = st.queue
+	local size = bufLen(buf)
+	local entry = {
 		buf = buf,
 		offset = callStartOffset,
 		remainingCalls = remainingCalls,
 		instances = instances,
 		receivedAt = receivedAt or clock(),
+		seq = seq,
+		bytes = size,
+		pausedAt = 0, -- the channel's paused clock when held
+		inFlight = false,
+		detached = false,
 	}
-	scheduleEarlyExpiry(runtime)
+	entry.pausedAt = pausedClock(st, entry.receivedAt)
+	-- The rest of a packet whose dispatch yielded can be held after later
+	-- packets were; put it back in arrival order, but never before the head
+	-- being drained.
+	local pos = #eq + 1
+	while pos > 1 do
+		local prev = eq[pos - 1]
+		if prev.seq < seq or prev.inFlight then
+			break
+		end
+		pos -= 1
+	end
+	table.insert(eq, pos, entry)
+	st.bytes += size
+
+	-- Over budget: drop the newest packets until this one fits, or until this
+	-- one is dropped itself (packets accepted earlier are not evicted for it).
+	local maxPackets, maxBytes = earlyLimits(isUnreliable)
+	while #eq > maxPackets or st.bytes > maxBytes do
+		local last = eq[#eq]
+		if last == nil or last.inFlight then
+			break
+		end
+		removeEarlyAt(st, #eq)
+		st.dropped += 1
+		if not st.warned then
+			st.warned = true
+			warnFn(
+				`Celer: early-call queue for the {if isUnreliable then "unreliable" else "reliable"} channel is full ({maxPackets} packets, {maxBytes} bytes); dropping newer packets until it drains`
+			)
+		end
+		if last == entry then
+			break
+		end
+	end
+	if #eq > 0 then
+		scheduleEarlyExpiry(runtime)
+	end
 end
 
 -- Pooled batch-dispatch state: avoids per-run closure allocation while staying safe across yields and re-entrancy.
@@ -847,7 +985,8 @@ local function dispatchLoop(
 	startOffset: number,
 	callCount: number,
 	limit: number,
-	instances: { any }?
+	instances: { any }?,
+	cancel: any?
 ): (number?, number?)
 	local eventsById = runtime._eventsById
 	local isServer = runtime.isServer
@@ -855,6 +994,11 @@ local function dispatchLoop(
 	local remaining = callCount
 
 	while remaining > 0 do
+		-- A held packet whose listener yielded past its expiry is dropped: stop at
+		-- the next call boundary so it cannot run behind later packets.
+		if cancel ~= nil and cancel.detached then
+			return nil, nil
+		end
 		local callStart = offset
 		if offset + 1 > limit then
 			error("Celer: packet call header underrun")
@@ -898,7 +1042,18 @@ local function dispatchLoop(
 				error("Celer: invalid event run count")
 			end
 			remaining -= runCount
-			offset = ev._dispatchBatch(player, buf, offset, limit, instances, runCount)
+			if cancel == nil then
+				offset = ev._dispatchBatch(player, buf, offset, limit, instances, runCount)
+			else
+				-- Draining a held packet: one call at a time, so an expiry during a
+				-- yielding listener stops the rest of the run too.
+				for _ = 1, runCount do
+					if cancel.detached then
+						return nil, nil
+					end
+					offset = ev._dispatchBatch(player, buf, offset, limit, instances, 1)
+				end
+			end
 		end
 	end
 
@@ -914,7 +1069,9 @@ local function dispatchCalls(
 	callCount: number,
 	limit: number,
 	instances: { any }?,
-	isEarlyDrain: boolean
+	isEarlyDrain: boolean,
+	seq: number,
+	cancel: any?
 ): (number?, number?)
 	local ok, heldOffset, heldRemaining = pcall(
 		dispatchLoop,
@@ -925,7 +1082,8 @@ local function dispatchCalls(
 		startOffset,
 		callCount,
 		limit,
-		instances
+		instances,
+		cancel
 	)
 	if not ok then
 		-- Wire/decode error: drop remainder of packet silently.
@@ -933,20 +1091,39 @@ local function dispatchCalls(
 	end
 
 	if heldOffset ~= nil and heldRemaining ~= nil and not isEarlyDrain then
-		holdEarlyPacket(runtime, isUnreliable, buf, heldOffset, heldRemaining, instances, clock())
+		holdEarlyPacket(runtime, isUnreliable, buf, heldOffset, heldRemaining, instances, clock(), seq)
 	end
 	return heldOffset, heldRemaining
 end
 
+-- Runs held packets in order until one stops at an unregistered event again.
+-- A listener may yield (or register, or receive more packets) mid-drain: the
+-- head stays in the queue marked in flight and other drains wait for it. New
+-- packets queue behind it only if something else is held (see receivePacket).
 local function drainChannelEarly(runtime: any, isUnreliable: boolean)
-	local eq = if isUnreliable then runtime._earlyUnreliable else runtime._earlyReliable
+	local st = earlyState(runtime, isUnreliable)
+	if st.draining then
+		return
+	end
+	st.draining = true
+	local token = st.drainToken + 1
+	st.drainToken = token
+	local eq = st.queue
 	while #eq > 0 do
 		local entry = eq[1]
-		if (clock() - entry.receivedAt) >= Config.MaxEarlyQueueSeconds then
-			table.remove(eq, 1)
+		local now = clock()
+		if heldAge(st, entry, now) >= Config.MaxEarlyQueueSeconds then
+			removeEarlyAt(st, 1)
 			continue
 		end
-		local limit = bufLen(entry.buf)
+		entry.inFlight = true
+		st.pauseStart = now
+		-- A listener may yield from here on, possibly inside the expiry timer's
+		-- own callback: keep a timer armed so this head is detached if it never
+		-- comes back.
+		if runtime._expiryThread == nil then
+			scheduleEarlyExpiry(runtime)
+		end
 		local heldOff, heldRem = dispatchCalls(
 			runtime,
 			isUnreliable,
@@ -954,28 +1131,95 @@ local function drainChannelEarly(runtime: any, isUnreliable: boolean)
 			entry.buf,
 			entry.offset,
 			entry.remainingCalls,
-			limit,
+			bufLen(entry.buf),
 			entry.instances,
-			true
+			true,
+			entry.seq,
+			entry
 		)
+		entry.inFlight = false
+		if entry.detached or st.drainToken ~= token then
+			-- Expired while a listener yielded; whoever detached it ended the
+			-- pause and owns the queue now.
+			return
+		end
+		endEarlyPause(st, clock())
 		if heldOff ~= nil and heldRem ~= nil then
 			entry.offset = heldOff
 			entry.remainingCalls = heldRem
-			return
+			break
 		end
-		table.remove(eq, 1)
+		local index = table.find(eq, entry)
+		if index ~= nil then
+			removeEarlyAt(st, index)
+		end
 	end
+	st.draining = false
+	noteEarlyProgress(st)
 end
 
+-- Whether a held packet would stop at once on an event that is not registered
+-- yet. A truncated one counts as runnable: dispatching it drops it.
+local function earlyBlocked(runtime: any, entry: any): boolean
+	local buf = entry.buf
+	local offset = entry.offset
+	if offset + 1 > bufLen(buf) then
+		return false
+	end
+	local eventId = readu8(buf, offset)
+	return eventId ~= 0 and runtime._eventsById[eventId] == nil
+end
+
+-- Drops expired packets from the front of both queues and returns the time
+-- until the next one expires. A head still in flight after a whole window
+-- (its listener yielded that long) is detached when the packet behind it
+-- could run, so it is not stalled by a listener that never resumes; the rest
+-- of the head's packet is dropped. Otherwise (alone, or followed by a packet
+-- still waiting on a registration) it holds nothing up and is left to
+-- finish, and the packet behind it ages on its own. A registration re-runs
+-- this through scheduleClientDrain.
 local function earliestExpiryDelay(runtime: any): number?
 	local now = clock()
 	local maxAge = Config.MaxEarlyQueueSeconds
 	local minRem: number? = nil
-	for _, eq in { runtime._earlyReliable, runtime._earlyUnreliable } do
+	for _, isUnreliable in { false, true } do
+		local st = earlyState(runtime, isUnreliable)
+		local eq = st.queue
+		local removed = false
 		while #eq > 0 do
-			local age = now - eq[1].receivedAt
+			local head = eq[1]
+			if head.inFlight then
+				local behind = eq[2]
+				if behind == nil then
+					break
+				end
+				if earlyBlocked(runtime, behind) then
+					local age = heldAge(st, behind, now)
+					if age >= maxAge then
+						removeEarlyAt(st, 2)
+						removed = true
+						continue
+					end
+					local rem = maxAge - age
+					if minRem == nil or rem < minRem then
+						minRem = rem
+					end
+					break
+				end
+			end
+			local age = if head.inFlight then now - (st.pauseStart or now) else heldAge(st, head, now)
 			if age >= maxAge then
-				table.remove(eq, 1)
+				if head.inFlight then
+					head.detached = true
+					endEarlyPause(st, now)
+					st.draining = false
+					st.drainToken += 1
+					if scheduleClientDrain ~= nil then
+						scheduleClientDrain(runtime)
+					end
+				end
+				removeEarlyAt(st, 1)
+				removed = true
 			else
 				local rem = maxAge - age
 				if minRem == nil or rem < minRem then
@@ -983,6 +1227,9 @@ local function earliestExpiryDelay(runtime: any): number?
 				end
 				break
 			end
+		end
+		if removed then
+			noteEarlyProgress(st)
 		end
 	end
 	return minRem
@@ -1013,8 +1260,9 @@ end
 
 -- A client event whose definition does not match the server's. It keeps its id,
 -- so packets that reach it are dropped instead of being held as early calls (or
--- decoded with the wrong schema), and using it raises the same message.
-local function refuse(ev: any, message: string)
+-- decoded with the wrong schema), and using it raises the same message. Invokes
+-- already waiting on it end as remote failures: no reply to them can be decoded.
+local function refuse(runtime: any, ev: any, message: string)
 	ev._validatedMods = true
 	ev._dispatch = function()
 		error(message, 0)
@@ -1027,9 +1275,13 @@ local function refuse(ev: any, message: string)
 	end
 	ev.FireServer = reject
 	ev.InvokeServer = reject
+	ev.TryInvokeServer = reject
+	ev.Response = reject
+	ev.Unreliable = reject
+	Invokes.failEvent(runtime, ev)
 end
 
-local function scheduleClientDrain(runtime: any)
+scheduleClientDrain = function(runtime: any)
 	if runtime._drainScheduled or taskDefer == nil then
 		return
 	end
@@ -1038,7 +1290,9 @@ local function scheduleClientDrain(runtime: any)
 		runtime._drainScheduled = false
 		-- Validate chained modifiers (:Unreliable / :Response) against server attributes.
 		local mismatches: { string } = {}
-		for _, ev in runtime._eventsByName do
+		-- A name is reserved while register() awaits its ID. Only resolved
+		-- registrations have had a chance to chain their modifiers.
+		for _, ev in runtime._eventsById do
 			if not ev._validatedMods then
 				ev._validatedMods = true
 				local uAttr = runtime._reliable:GetAttribute("U_" .. ev._escaped)
@@ -1054,7 +1308,7 @@ local function scheduleClientDrain(runtime: any)
 					message = `Celer: response schema mismatch for '{ev._name}' (server {tostring(rAttr)}, client {ev._respHash})`
 				end
 				if message ~= nil then
-					refuse(ev, message)
+					refuse(runtime, ev, message)
 					mismatches[#mismatches + 1] = message
 				end
 			end
@@ -1097,16 +1351,23 @@ local function receivePacket(runtime: any, isUnreliable: boolean, player: any, b
 		if runtime._hbConn == nil then
 			ensureHeartbeat(runtime)
 		end
-		dispatchCalls(runtime, isUnreliable, player, buf, 2, callCount, len, instList, false)
+		dispatchCalls(runtime, isUnreliable, player, buf, 2, callCount, len, instList, false, 0, nil)
 		return
 	end
 
-	local eq = if isUnreliable then runtime._earlyUnreliable else runtime._earlyReliable
-	if #eq > 0 then
-		holdEarlyPacket(runtime, isUnreliable, buf, 2, callCount, instList, clock())
+	local st = earlyState(runtime, isUnreliable)
+	local seq = st.seq + 1
+	st.seq = seq
+	-- Hold it behind packets waiting on a registration. A held packet that is
+	-- only running (its listener yielded mid-drain) does not hold up new ones,
+	-- just as a direct dispatch whose listener yields does not.
+	local eq = st.queue
+	local n = #eq
+	if n > 1 or (n == 1 and not eq[1].inFlight) then
+		holdEarlyPacket(runtime, isUnreliable, buf, 2, callCount, instList, clock(), seq)
 		return
 	end
-	dispatchCalls(runtime, isUnreliable, nil, buf, 2, callCount, len, instList, false)
+	dispatchCalls(runtime, isUnreliable, nil, buf, 2, callCount, len, instList, false, seq, nil)
 end
 
 function Protocol.createRuntime(gameObj: any, remoteParent: any?)
@@ -1192,6 +1453,8 @@ function Protocol.createRuntime(gameObj: any, remoteParent: any?)
 			else nil,
 	}
 
+	runtime._earlyRelState = newEarlyState(runtime._earlyReliable)
+	runtime._earlyUnrelState = newEarlyState(runtime._earlyUnreliable)
 	Invokes.initRuntime(runtime)
 
 	if isServer then
@@ -1313,6 +1576,61 @@ ensureHeartbeat = function(runtime: any)
 	end)
 end
 
+-- Waits for the server to publish an event's id. With Config.ClientRegisterTimeout
+-- set, gives up after that many seconds; the attribute listener and the timer
+-- are gone either way.
+local function waitForEventId(rel: any, idAttr: string, name: string): any
+	local timeout = Config.ClientRegisterTimeout
+	if timeout ~= nil and (type(timeout) ~= "number" or timeout ~= timeout or timeout <= 0) then
+		error("Celer: Config.ClientRegisterTimeout must be a positive number of seconds or nil", 0)
+	end
+	local changed = rel:GetAttributeChangedSignal(idAttr)
+	if timeout == nil or timeout == math.huge or taskDelay == nil then
+		local id = rel:GetAttribute(idAttr)
+		while id == nil do
+			changed:Wait()
+			id = rel:GetAttribute(idAttr)
+		end
+		return id
+	end
+
+	local thread = coroutine.running()
+	local settled = false
+	local conn: any = nil
+	local timer: any = nil
+	-- The caller's thread may have been cancelled while it waited.
+	local function resume(found: boolean)
+		if coroutine.status(thread) == "suspended" then
+			taskSpawn(thread, found)
+		end
+	end
+	conn = changed:Connect(function()
+		if settled or rel:GetAttribute(idAttr) == nil then
+			return
+		end
+		settled = true
+		conn:Disconnect()
+		if timer ~= nil and taskCancel ~= nil then
+			pcall(taskCancel, timer)
+		end
+		timer = nil
+		resume(true)
+	end)
+	timer = taskDelay(timeout, function()
+		timer = nil
+		if settled then
+			return
+		end
+		settled = true
+		conn:Disconnect()
+		resume(false)
+	end)
+	if coroutine.yield() then
+		return rel:GetAttribute(idAttr)
+	end
+	error(`Celer: timed out after {timeout} seconds waiting for the server to register '{name}'`, 0)
+end
+
 function Protocol.register(runtime: any, name: string, ...: any)
 	if type(name) ~= "string" or #name == 0 then
 		error("Celer: event name must be a non-empty string")
@@ -1406,7 +1724,7 @@ function Protocol.register(runtime: any, name: string, ...: any)
 			local rAttr = runtime._reliable:GetAttribute("R_" .. self._escaped)
 			if rAttr ~= nil and rAttr ~= respHash then
 				local message = `Celer: response schema mismatch for '{self._name}' (server {tostring(rAttr)}, client {respHash})`
-				refuse(self, message)
+				refuse(runtime, self, message)
 				scheduleClientDrain(runtime)
 				error(message)
 			end
@@ -1449,9 +1767,14 @@ function Protocol.register(runtime: any, name: string, ...: any)
 	local rel = runtime._reliable
 	local idAttr = "I_" .. escaped
 	local id = rel:GetAttribute(idAttr)
-	while id == nil do
-		rel:GetAttributeChangedSignal(idAttr):Wait()
-		id = rel:GetAttribute(idAttr)
+	if id == nil then
+		local ok, result = pcall(waitForEventId, rel, idAttr, name)
+		if not ok then
+			-- Leave nothing behind, so the same name can be registered again.
+			runtime._eventsByName[name] = nil
+			error(result, 0)
+		end
+		id = result
 	end
 	if type(id) ~= "number" or id < 1 or id > 255 or id ~= math.floor(id) then
 		runtime._eventsByName[name] = nil
@@ -1461,7 +1784,7 @@ function Protocol.register(runtime: any, name: string, ...: any)
 	if serverHash ~= argsHash then
 		local message = `Celer: schema mismatch for event '{name}' (server {tostring(serverHash)}, client {argsHash})`
 		runtime._eventsByName[name] = nil
-		refuse(ev, message)
+		refuse(runtime, ev, message)
 		runtime._eventsById[id] = ev
 		scheduleClientDrain(runtime)
 		error(message)

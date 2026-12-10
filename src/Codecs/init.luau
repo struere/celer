@@ -9,6 +9,7 @@ local Quantized = require(script.Quantized)
 local Structs = require(script.Structs)
 local Collections = require(script.Collections)
 local ReceiveModes = require(script.ReceiveModes)
+local Compact = require(script.Compact)
 
 local clock = os.clock
 
@@ -471,6 +472,8 @@ function Codecs.compile(schema: any, config: any, hints: any): any
 			return Primitives.compileOptional(Codecs.compile(schema.inner, config, hints))
 		elseif a == "literal" then
 			return Primitives.compileLiteral(schema.values)
+		elseif a == "flags" then
+			return Compact.compileFlags(schema.names)
 		elseif a == "fixed" then
 			return Quantized.compileFixed(schema.min, schema.max, schema.bits)
 		elseif a == "bstr" then
@@ -558,6 +561,10 @@ function Codecs.compile(schema: any, config: any, hints: any): any
 		local rbxCodec = Roblox.get(a)
 		if rbxCodec ~= nil then
 			return rbxCodec
+		end
+		local compact = Compact.get(a)
+		if compact ~= nil then
+			return compact
 		end
 		local qCodec = Quantized.get(a)
 		if qCodec ~= nil then

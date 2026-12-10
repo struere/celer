@@ -43,14 +43,39 @@ export type Event<A...> = {
 	Unreliable: (self: Event<A...>) -> Event<A...>,
 }
 
+-- Why a TryInvoke failed: no reply in time, the invoked player left (server
+-- only), or the other side could not answer (callback error or missing,
+-- unencodable result, event refused for a schema mismatch).
+export type InvokeFailure = "Timeout" | "PlayerLeft" | "RemoteFailed"
+
+-- A TryInvoke that got a reply. `Count` is the number of results (fixed by the
+-- Response schema, nils included); `Unpack` returns them.
+export type InvokeSuccess<R...> = {
+	Success: true,
+	Count: number,
+	Unpack: (self: InvokeSuccess<R...>) -> R...,
+}
+
+export type InvokeFailed = {
+	Success: false,
+	Reason: InvokeFailure,
+}
+
+-- Check `Success` before using the results:
+--	local result = Ask:TryInvokeServer("hi")
+--	if result.Success then print(result:Unpack()) else warn(result.Reason) end
+export type InvokeResult<R...> = InvokeSuccess<R...> | InvokeFailed
+
 export type Function<A..., R...> = {
 	-- server
 	OnServerInvoke: ((player: Player, A...) -> R...)?,
 	InvokeClient: (self: Function<A..., R...>, player: Player, A...) -> R...,
+	TryInvokeClient: (self: Function<A..., R...>, player: Player, A...) -> InvokeResult<R...>,
 	SetRateLimit: (self: Function<A..., R...>, maxCalls: number?, windowSeconds: number?) -> Function<A..., R...>,
 	-- client
 	OnClientInvoke: ((A...) -> R...)?,
 	InvokeServer: (self: Function<A..., R...>, A...) -> R...,
+	TryInvokeServer: (self: Function<A..., R...>, A...) -> InvokeResult<R...>,
 	-- both
 	SetResponseTimeout: (self: Function<A..., R...>, seconds: number) -> Function<A..., R...>,
 }
@@ -65,6 +90,8 @@ export type Data = {
 	NumberI8: Schema,
 	NumberI16: Schema,
 	NumberI32: Schema,
+	VarUInt32: Schema,
+	VarInt32: Schema,
 	NumberF16: Schema,
 	NumberF32: Schema,
 	NumberF64: Schema,
@@ -93,6 +120,7 @@ export type Data = {
 	Axes: Schema,
 	optional: (inner: Schema) -> Schema,
 	literal: (...any) -> Schema,
+	flags: (...string) -> Schema,
 	fixed: (min: number, max: number, bits: number?) -> Schema,
 	string: (maxLength: number) -> Schema,
 	buffer: (maxLength: number) -> Schema,

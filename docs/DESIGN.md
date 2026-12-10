@@ -71,9 +71,12 @@ More types come after milestone 1.
   write runs past the end (Luau raises "buffer access out of bounds"), grow
   and retry the call. A failed encode leaves the queue as it was (offset and
   Instance list rolled back).
-- **Frames.** A send is a u16 call count, then per call a u8 event id, a u16
-  request id for functions, and the arguments. Reliable packets split at the
-  configured maximum; unreliable packets at 900 bytes (Roblox drops
+- **Frames.** A send starts with a little-endian u16 call count. A run of
+  1–255 consecutive calls to the same event shares a u8 event id and a u8
+  run length, followed by each call's arguments. A function call or reply
+  starts its own record with a u8 event id and a u16 request header.
+  Reliable packets split at the configured maximum, unreliable packets at
+  900 bytes (Roblox drops
   UnreliableRemoteEvent payloads over 1000).
 - **Packet reuse.** Remotes serialize their arguments when fired, so the
   packet buffer is reused when the next one is the same size. Release large
@@ -89,7 +92,18 @@ More types come after milestone 1.
 - **Early calls.** A client can receive calls for an event it has not
   registered yet (register may yield on the id). Hold the packet from that
   call on, keep later packets behind it, and resume one `task.defer` after the
-  next registration; drop after 10 seconds. Servers drop unknown ids at once.
+  next registration. Each channel has a packet and buffer-byte budget. When
+  either fills, newer arrivals are dropped first. Held packets expire after
+  10 seconds of waiting for a registration by default. While a held packet
+  drains, the channel's expiry clock stops (for at most one more window per
+  packet), so a listener that yields costs no one a call. New packets queue
+  only behind packets still waiting on a registration: once the one left is
+  just running, traffic dispatches directly again, as it does whenever a
+  listener yields. A listener still blocking after a full window is
+  detached once the packet behind it could run: the rest of its packet is
+  dropped and the queue drains. While that packet itself still waits on a
+  registration, the listener is left to finish and the packet expires on its
+  own. Servers drop unknown ids at once.
 - **Where the remotes live.** `ReplicatedStorage.CelerRemotes` for the one
   shared copy. A copy with the `CelerLocalRemotes` attribute keeps the folder
   inside its own ModuleScript, for packages that are cloned.

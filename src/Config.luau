@@ -11,6 +11,14 @@ export type Config = {
 	MaxUnreliablePacketSize: number,
 	MaxCallsPerFrame: number,
 	MaxEarlyQueueSeconds: number,
+	-- Client early-call budgets, each applied to its own channel. Packets past
+	-- either budget are dropped, newest first.
+	MaxEarlyReliablePackets: number,
+	MaxEarlyReliableBytes: number,
+	MaxEarlyUnreliablePackets: number,
+	MaxEarlyUnreliableBytes: number,
+	-- Seconds a client register waits for the server's event id; nil waits forever.
+	ClientRegisterTimeout: number?,
 	DefaultResponseTimeout: number,
 	InitialQueueCapacity: number,
 	LargeBufferThreshold: number,
@@ -32,6 +40,11 @@ local Config: Config = {
 	MaxUnreliablePacketSize = 900,
 	MaxCallsPerFrame = 1024,
 	MaxEarlyQueueSeconds = 10,
+	MaxEarlyReliablePackets = 512,
+	MaxEarlyReliableBytes = 4194304,
+	MaxEarlyUnreliablePackets = 256,
+	MaxEarlyUnreliableBytes = 262144,
+	ClientRegisterTimeout = nil,
 	DefaultResponseTimeout = 10,
 	InitialQueueCapacity = 256,
 	LargeBufferThreshold = 4096,

@@ -45,6 +45,8 @@ local PRIMITIVE_TAGS: { [string]: string } = {
 	Vector3F16 = "v3f16",
 	Vector2F16 = "v2f16",
 	CFrameF16 = "cff16",
+	VarUInt32 = "varu32",
+	VarInt32 = "vari32",
 }
 
 for name, tag in PRIMITIVE_TAGS do
@@ -144,6 +146,31 @@ function Data.literal(...: any): any
 	return table.freeze({
 		[SCHEMA_KEY] = "literal",
 		values = table.freeze(values),
+	})
+end
+
+-- Named booleans sent as packed bits; the order of the names is the wire order.
+function Data.flags(...: string): any
+	local count = select("#", ...)
+	if count == 0 or count > 32 then
+		error("Celer: Data.flags requires 1..32 names")
+	end
+	local names = table.create(count)
+	local seen: { [string]: boolean } = {}
+	for i = 1, count do
+		local name: any = select(i, ...)
+		if type(name) ~= "string" or name == "" then
+			error("Celer: Data.flags names must be non-empty strings")
+		end
+		if seen[name] then
+			error(`Celer: duplicate name '{name}' in Data.flags`)
+		end
+		seen[name] = true
+		names[i] = name
+	end
+	return table.freeze({
+		[SCHEMA_KEY] = "flags",
+		names = table.freeze(names),
 	})
 end
 
@@ -360,6 +387,8 @@ local function canonicalizeInto(schema: any, parts: { string }, depth: number, m
 			canonicalizeInto(schema.inner, parts, depth + 1, maxDepth)
 			parts[#parts + 1] = ")"
 		elseif a == "literal" then
+			-- Each option as its type and its quoted text, so no option can
+			-- look like a separator or another option; in wire order.
 			parts[#parts + 1] = "lit("
 			local values = schema.values
 			for i = 1, #values do
@@ -367,9 +396,20 @@ local function canonicalizeInto(schema: any, parts: { string }, depth: number, m
 					parts[#parts + 1] = ","
 				end
 				local v = values[i]
-				parts[#parts + 1] = type(v)
+				parts[#parts + 1] = typeof(v)
 				parts[#parts + 1] = ":"
-				parts[#parts + 1] = tostring(v)
+				parts[#parts + 1] = string.format("%q", tostring(v))
+			end
+			parts[#parts + 1] = ")"
+		elseif a == "flags" then
+			-- Quoted, so no name can look like a separator; in wire order.
+			parts[#parts + 1] = "flags("
+			local names = schema.names
+			for i = 1, #names do
+				if i > 1 then
+					parts[#parts + 1] = ","
+				end
+				parts[#parts + 1] = string.format("%q", names[i])
 			end
 			parts[#parts + 1] = ")"
 		elseif a == "fixed" then

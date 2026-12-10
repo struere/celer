@@ -131,4 +131,28 @@ do
 	assert(#got == 1 and got[1] == 9, "held call must still be delivered")
 end
 
+-- An unrelated registration can drain while this event is still waiting for
+-- its ID. The modifier check belongs after that ID arrives.
+do
+	local pair = FakeNetwork.createPair()
+	local s, c, net = pair.server, pair.client, pair.net
+	c.Config.ClientRegisterTimeout = 5
+	local late
+	net.task.spawn(function()
+		late = c:register("LateFunction")
+	end)
+	s:register("Ready")
+	c:register("Ready")
+	net.flushDeferred()
+	assert(late == nil)
+	s:register("LateFunction"):Response(s.Data.NumberU8)
+	expectError(net.flushDeferred, "'LateFunction' has Response on the server", "delayed event ID")
+	expectError(function()
+		late:FireServer()
+	end, "'LateFunction' has Response on the server", "delayed event handle")
+	expectError(function()
+		late:Response(c.Data.NumberU8)
+	end, "'LateFunction' has Response on the server", "refused handle stays refused")
+end
+
 print("schema_mismatch.spec: all schema mismatch tests passed")

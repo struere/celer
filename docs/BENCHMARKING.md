@@ -89,6 +89,11 @@ lune run benchmarks/compare.luau benchmarks/results/baseline.csv build/new.csv
 `--suite core|receive|fivearg`, `--mode interpreted|native`, and `--rounds N`
 narrow or shorten a run.
 
+Compare files from the same workloads when checking a change. With
+`--fail-on-regression`, a missing baseline workload or a slower median beyond
+`--threshold` makes the command fail. Use `--check-stability` to require the
+same workload set in both files and flag changes in either direction.
+
 ---
 
 # Headless multi-library benchmark (LuneBlox)

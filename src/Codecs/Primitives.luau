@@ -338,10 +338,10 @@ local function makeVector3Codec(useVecBuiltin: boolean): Codec
 		hasInstance = false,
 		encode = function(buf: buffer, off: number, val: any): number
 			if type(val) == "vector" then
-				local v: vector = val
-				writef32(buf, off, v.X)
-				writef32(buf, off + 4, v.Y)
-				writef32(buf, off + 8, v.Z)
+				local v: vector = val :: any
+				writef32(buf, off, v.x)
+				writef32(buf, off + 4, v.y)
+				writef32(buf, off + 8, v.z)
 				return off + 12
 			end
 			if typeof(val) ~= "Vector3" then

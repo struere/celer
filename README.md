@@ -166,7 +166,7 @@ Reading one field of every element through a view costs 2.8 ms in total.
 
 ## Tooling
 
-[Rokit](https://github.com/rojo-rbx/rokit) pins Lune, Darklua and Argon in
+[Rokit](https://github.com/rojo-rbx/rokit) pins Lune, Darklua, Argon and luau-lsp in
 `rokit.toml`:
 
 ```sh
@@ -175,11 +175,16 @@ rokit install
 
 ## Testing
 
-Specs run under Lune from the repository root:
+Run the release checks from the repository root on Windows, macOS, or Linux
+with the pinned Rokit tools:
 
 ```sh
-find tests -type f -name '*.spec.luau' | sort | xargs -n 1 lune run
+lune run tools/verify.luau
 ```
+
+This checks the public types, runs the specs against source and minified
+modules, and verifies both built models. To run just the public API type
+fixtures, use `lune run tools/typecheck.luau`.
 
 ## Documentation site
 

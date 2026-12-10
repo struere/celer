@@ -106,10 +106,10 @@ local CODECS = {
 		hasInstance = false,
 		encode = function(buf: buffer, off: number, val: any): number
 			if type(val) == "vector" then
-				local v: vector = val
-				writeu16(buf, off, packF16(v.X))
-				writeu16(buf, off + 2, packF16(v.Y))
-				writeu16(buf, off + 4, packF16(v.Z))
+				local v: vector = val :: any
+				writeu16(buf, off, packF16(v.x))
+				writeu16(buf, off + 2, packF16(v.y))
+				writeu16(buf, off + 4, packF16(v.z))
 				return off + 6
 			end
 			if typeof(val) ~= "Vector3" then

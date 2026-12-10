@@ -49,6 +49,11 @@ leaves out its `:Unreliable()`, gets an error naming the event. That event then
 ignores incoming calls and raises when fired or invoked. Adding `:Unreliable()`
 that the server does not have raises at that call.
 
+Set `Celer.Config.ClientRegisterTimeout` on the client to give each
+`register` call a deadline in seconds while waiting for the server's event
+ID. The default is `nil`, which waits indefinitely. When the deadline
+expires, the error names the event and the client can register it again.
+
 ## Events
 
 Calls are queued and sent once per frame, in order, as one packet per
@@ -81,6 +86,8 @@ local Ask = Celer:register("Ask", Data.String):Response(Data.Boolean)
 | --- | --- | --- |
 | `fn:InvokeServer(...)` | client | Call the server and yield for the results. |
 | `fn:InvokeClient(player, ...)` | server | Call one client and yield for the results. Only that player can answer. |
+| `fn:TryInvokeServer(...)` | client | Yield for a result with a `Success` field. |
+| `fn:TryInvokeClient(player, ...)` | server | Same result, for a call to one player. |
 | `fn.OnServerInvoke = function(player, ...) end` | server | The server's handler. It may yield. |
 | `fn.OnClientInvoke = function(...) end` | client | The client's handler. |
 | `fn:SetResponseTimeout(seconds)` | both | How long this side waits for answers (default 10). |
@@ -90,6 +97,26 @@ An invoke returns **nothing** when the handler is missing or raises, the results
 do not fit the response schemas, the call is rate limited, the wait times out, or
 the player leaves. Check for `nil` if `nil` is not a valid result. Functions are
 always reliable.
+
+Use the `TryInvoke` methods when an empty response or a `nil` result is
+valid. On success, `Count` includes nils and `:Unpack()` returns the values
+in schema order.
+
+```lua
+local result = Ask:TryInvokeServer("hi")
+if result.Success then
+    local answer = result:Unpack()
+    print(answer)
+else
+    warn(result.Reason)
+end
+```
+
+`Reason` is `"Timeout"` if the caller's deadline elapsed, `"PlayerLeft"`
+if the target of a server-to-client invoke departed, or `"RemoteFailed"`
+if the peer signalled failure. A missing handler, handler error, rate limit,
+and unencodable response share that last reason. A local argument that fails
+to encode still raises at the call site.
 
 ## Listeners
 
@@ -105,6 +132,11 @@ always reliable.
 `Connect`, `ConnectAsync` and `Once` return a connection with `Disconnect()` and
 `Connected`.
 
+Each dispatch visits the listeners connected when that dispatch began.
+Disconnecting a listener before its turn skips it. A listener added inside
+a callback can receive the next call, including a nested fire. These rules
+also apply when an inline callback yields.
+
 **A call that arrives while its event has no listener is discarded**, unlike a
 RemoteEvent, which queues it. Connect before yielding. (Calls for an event the
 client has not registered yet are held; see
@@ -112,8 +144,9 @@ client has not registered yet are held; see
 
 ## Schemas
 
-Sizes are bytes on the wire for one value. Each call also costs 1 byte for its
-event id (3 for a function call or reply), and each packet 2 for the call count.
+Sizes are bytes on the wire for one value. Each packet starts with a 2-byte
+call count. Up to 255 consecutive calls to the same event share a 2-byte
+header. A function request or reply has its own 3-byte header.
 
 ### Numbers
 
@@ -124,6 +157,8 @@ zero.
 | --- | ---: | --- |
 | `Data.NumberU8` / `U16` / `U32` | 1 / 2 / 4 | 0 to 255 / 65,535 / 4,294,967,295 |
 | `Data.NumberI8` / `I16` / `I32` | 1 / 2 / 4 | -128 to 127 / -32,768 to 32,767 / -2^31 to 2^31-1 |
+| `Data.VarUInt32` | 1–5 | 0 to 4,294,967,295. Values 0–127 fit in one byte. |
+| `Data.VarInt32` | 1–5 | -2^31 to 2^31-1. ZigZag encoding puts -64 through 63 in one byte. |
 | `Data.NumberF16` | 2 | about 3 significant digits; magnitudes past 65,504 become infinity |
 | `Data.NumberF32` | 4 | about 7 significant digits |
 | `Data.NumberF64` | 8 | any Luau number |
@@ -141,6 +176,12 @@ zero.
 | `Data.EnumItem` | 2 + enum name + item name | Any enum. Use `Data.literal` to send a few known items in 1 byte. |
 | `Data.literal(...)` | 1 (2 past 256 options) | Exactly one of the listed values. |
 | `Data.optional(T)` | 1, plus `T` when present | |
+| `Data.flags(...names)` | 1 byte per 8 names, rounded up | Packs 1–32 unique, nonempty names in declaration order. Both peers must use the same order. |
+
+For example, `Data.flags("jump", "sprint", "crouch")` encodes
+`{ sprint = true }` in one byte. It decodes to
+`{ jump = false, sprint = true, crouch = false }`. Sending an unknown
+field or a non-boolean value raises.
 
 ### Roblox datatypes
 
@@ -234,7 +275,10 @@ when `register` runs. Both sides should use the same values.
 | `MaxUnreliablePacketSize` | 900 bytes | **Split**, the same way (Roblox drops unreliable payloads over 1,000 bytes). |
 | `MaxInstancesPerPacket` | 256 | **Split.** A single call with more raises. |
 | `MaxCallsPerFrame` | 1,024 | **Dropped, server side.** Counted per player per server frame. A packet that would pass the limit is dropped whole, without a warning. |
-| `MaxEarlyQueueSeconds` | 10 s | Calls held on a client for an event it has not registered are dropped. |
+| `MaxEarlyQueueSeconds` | 10 s | Calls held on a client for an event it has not registered are dropped. Later packets wait behind them, in order. Time spent waiting on a listener that yields while held calls run counts for at most one more window. If a listener has yielded for this long and the packet behind it could run, the rest of the listener's packet is dropped so the queue can drain. |
+| `MaxEarlyReliablePackets` / `MaxEarlyReliableBytes` | 512 packets / 4 MiB | Limits the client's reliable registration backlog. When either budget fills, newer packets are dropped first. A partially consumed packet counts at its full buffer size. |
+| `MaxEarlyUnreliablePackets` / `MaxEarlyUnreliableBytes` | 256 packets / 256 KiB | Same policy for the independent unreliable backlog. |
+| `ClientRegisterTimeout` | `nil` | Optional deadline in seconds for a client waiting for an event ID. |
 | `DefaultResponseTimeout` | 10 s | The invoke returns nothing. `SetResponseTimeout` overrides it. |
 | `MaxSchemaDepth` | 32 | `register` raises. |
 

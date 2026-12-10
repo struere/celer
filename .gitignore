@@ -15,3 +15,6 @@
 
 # Python
 __pycache__/
+
+# Local agent instructions
+/GEMINI.md

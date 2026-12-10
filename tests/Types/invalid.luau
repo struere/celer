@@ -14,6 +14,15 @@ local function wrong(player: Player)
 	local text: string = Ask:InvokeServer("hi") -- error: response type
 	Ask:InvokeServer(5) -- error: argument type
 	local _nope = Data.NumberU9 -- error: unknown schema
+	Data.flags("jump", 1) -- error: flag names must be strings
+	Ask:TryInvokeClient(player, 5) -- error: argument type
+	local result = Ask:TryInvokeServer("hi")
+	if result.Success then
+		local bad: string = result:Unpack() -- error: response type
+		print(bad)
+	else
+		result:Unpack() -- error: failed invokes have no results
+	end
 	print(text, player)
 end
 
