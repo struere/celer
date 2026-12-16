@@ -245,17 +245,20 @@ fixtures, use `lune run tools/typecheck.luau`.
 
 ## Documentation site
 
-CI publishes the docs and benchmark charts to GitLab Pages from `main`. To build
-it locally (Python 3), then open `public/index.html`:
+CI builds and publishes the Astro Starlight documentation site and interactive
+benchmark explorers to GitLab Pages from `main`. To build or preview it locally
+(Node 22+), then open `public/index.html` (or use the dev server):
 
 ```sh
-pip install -r tools/site/requirements.txt
-python tools/site/build.py
-mkdocs build --strict -f tools/site/mkdocs.yml
+cd tools/site
+npm ci
+npm run build   # syncs docs, builds static public/, and checks every link/anchor
+npm run dev     # local dev preview
 ```
 
-The pages come from this README, `docs/`, `CHANGELOG.md` and
-`benchmarks/results/baseline.csv`.
+The pages and chart datasets come from this README, `docs/`,
+`examples/player-state/`, `CHANGELOG.md`, and
+`benchmarks/results/{baseline,rivals}.csv`.
 
 ## License
 

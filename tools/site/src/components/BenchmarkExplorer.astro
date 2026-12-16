@@ -1,0 +1,1200 @@
+---
+import type { BaselineRow, BenchMode, BenchmarksData, RivalRow } from '../lib/types';
+
+interface Props {
+	data: BenchmarksData;
+	section?: 'lune' | 'rivals' | 'all';
+}
+
+const { data, section = 'all' } = Astro.props;
+const showLune = section !== 'rivals';
+const showRivals = section !== 'lune';
+
+const MODE_LABEL: Record<BenchMode, string> = { native: '@native', interpreted: 'Interpreted' };
+const modes: BenchMode[] = ['native', 'interpreted'];
+const tests = data.workloads.map((w) => w.name);
+const describe = new Map(data.workloads.map((w) => [w.name, w.description]));
+const whole = (n: number) => Math.round(n).toLocaleString('en-US');
+
+/** Workload descriptions may use Markdown backticks. */
+const parts = (text: string) => text.split('`').map((value, i) => ({ value, code: i % 2 === 1 }));
+const plain = (text: string) => text.replaceAll('`', '');
+
+/* ------------------------------------------------------------ Celer alone */
+
+function base(suite: BaselineRow['suite'], mode: BenchMode, test: string): BaselineRow {
+	const found = data.baseline.find((r) => r.suite === suite && r.mode === mode && r.test === test);
+	if (!found) throw new Error(`baseline has no ${suite}/${mode}/${test} row`);
+	return found;
+}
+
+const TICKS = 5;
+const coreRows = showLune ? tests.flatMap((t) => modes.map((m) => base('core', m, t))) : [];
+const largest = Math.max(1, ...coreRows.map((r) => Math.max(r.median_ms, r.encode_ms + r.decode_ms)));
+const step = [0.2, 0.5, 1, 2, 5, 10, 20, 50].find((s) => s * TICKS >= largest) ?? Math.ceil(largest / TICKS);
+const ticks = Array.from({ length: TICKS + 1 }, (_, i) => Number((i * step).toFixed(1)));
+const share = (value: number, scale: number) => `--w:${((value / scale) * 100).toFixed(2)}%`;
+
+interface Detail {
+	title: string;
+	note: string;
+	values: [label: string, value: string][];
+}
+
+const luneDetail = (r: BaselineRow): Detail => ({
+	title: `${r.test}, ${MODE_LABEL[r.mode]}`,
+	note: plain(describe.get(r.test) ?? ''),
+	values: [
+		['Median', `${r.median_ms.toFixed(3)} ms`],
+		['Encode', `${r.encode_ms.toFixed(3)} ms`],
+		['Decode', `${r.decode_ms.toFixed(3)} ms`],
+		['P10–P90', `${r.p10_ms.toFixed(2)}–${r.p90_ms.toFixed(2)}`],
+		['FPS', whole(r.fps)],
+		['Bytes/msg', whole(r.bytes_per_msg)],
+		['Allocated', `${whole(r.alloc_kb_per_frame)} KB`],
+	],
+});
+const firstDetail = coreRows[0] && luneDetail(coreRows[0]);
+const fiveArgs = showLune ? modes.map((m) => base('fivearg', m, 'FiveArgs')) : [];
+const luneTable = [...coreRows, ...fiveArgs];
+const luneColumns = ['Test', 'Mode', 'Median', 'P10–P90', 'Encode', 'Decode', 'FPS', 'Bytes/msg', 'Alloc KB'];
+
+/* -------------------------------------------------------- other libraries */
+
+/** fire, flush, decode, total, total P99, FPS, bytes, zstd bytes. The script below reads the same order. */
+type Figures = [number, number, number, number, number, number, number, number];
+const figures = (r: RivalRow): Figures => [
+	r.fire_ms,
+	r.flush_ms,
+	r.decode_ms,
+	r.total_ms,
+	r.total_p99,
+	r.fps,
+	r.bytes_per_msg,
+	r.zstd_bytes_per_msg,
+];
+const TOTAL = 3;
+const TOP = 8;
+
+const libraries = data.rivals.libraries.filter((l) => l.id !== 'Roblox');
+const nameOf = new Map(libraries.map((l) => [l.id, l.displayName]));
+const rivalFigures: Record<string, Record<string, Record<string, Figures>>> = {};
+if (showRivals) {
+	for (const m of modes) {
+		const byTest: Record<string, Record<string, Figures>> = {};
+		for (const t of tests) byTest[t] = {};
+		rivalFigures[m] = byTest;
+	}
+	for (const r of data.rivals.rows) {
+		const target = rivalFigures[r.mode]?.[r.test];
+		if (r.status === 'ok' && nameOf.has(r.lib) && target) target[r.lib] = figures(r);
+	}
+}
+
+const ms = (n: number) => (n < 0.1 ? n.toFixed(3) : n.toFixed(2));
+
+/** The first view: @native, every workload, total time, against the best other library. */
+const panels = !showRivals
+	? []
+	: tests.map((test) => {
+			const cells = rivalFigures.native?.[test] ?? {};
+			const total = (id: string) => cells[id]?.[TOTAL] ?? 0;
+			const own = cells.Celer;
+			if (!own || !rivalFigures.interpreted?.[test]?.Celer) {
+				throw new Error(`rivals needs a Celer row for ${test} in both modes`);
+			}
+			const ranked = libraries.filter((l) => cells[l.id]).sort((a, b) => total(a.id) - total(b.id));
+			const missing = libraries.filter((l) => !cells[l.id]);
+			const rival = ranked.find((l) => l.id !== 'Celer');
+			if (!rival) throw new Error(`rivals has nothing to compare Celer with on ${test}`);
+			const shown = new Set([...ranked.slice(0, TOP).map((l) => l.id), 'Celer', rival.id]);
+			const scale = Math.max(...[...shown].map(total));
+			const ratio = total(rival.id) / own[TOTAL];
+			const factor = Math.max(ratio, 1 / ratio).toFixed(2);
+			const verdict =
+				factor === '1.00' ? 'Even' : `${ratio > 1 ? 'Celer' : rival.displayName} ${factor}× faster`;
+			const ahead = factor !== '1.00' && ratio > 1;
+			return { test, cells, own, ranked, missing, rival, shown, scale, verdict, ahead, other: total(rival.id) };
+		});
+
+const rivalDetail = (test: string, f: Figures): Detail => ({
+	title: 'Celer',
+	note: `${test}, @native`,
+	values: [
+		['Fire', `${ms(f[0])} ms`],
+		['Flush', `${ms(f[1])} ms`],
+		['Decode', `${ms(f[2])} ms`],
+		['Total', `${ms(f[3])} ms`],
+		['P99', `${ms(f[4])} ms`],
+		['Bytes/msg', whole(f[6])],
+		['zstd', whole(f[7])],
+		['Against Celer', '1.00×'],
+	],
+});
+const firstPanel = panels[0];
+const firstRival = firstPanel && rivalDetail(firstPanel.test, firstPanel.own);
+
+const payload = {
+	tests,
+	lune: Object.fromEntries(coreRows.map((r) => [`${r.mode}/${r.test}`, luneDetail(r)])),
+	libraries: showRivals ? libraries.map((l) => [l.id, l.displayName]) : [],
+	rivals: rivalFigures,
+};
+const json = JSON.stringify(payload).replace(/</g, '\\u003c');
+---
+
+<div class="cx explorer not-content" data-bench-explorer>
+	{
+		firstDetail && (
+			<div class="cx-frame" data-lune data-mode="native">
+				<div class="cx-bar-top">
+					<div class="cx-control">
+						<span class="cx-control-label">Luau mode</span>
+						<div class="cx-seg" role="group" aria-label="Luau mode">
+							<button type="button" data-lune-mode="native" aria-pressed="true">
+								@native (server)
+							</button>
+							<button type="button" data-lune-mode="interpreted" aria-pressed="false">
+								Interpreted (client)
+							</button>
+							<button type="button" data-lune-mode="both" aria-pressed="false">
+								Compare both
+							</button>
+						</div>
+					</div>
+				</div>
+				<figure class="cx-body">
+					<figcaption class="caption">
+						<span class="cx-title">Milliseconds per frame, Celer v{data.version}</span>
+						<span class="cx-note">
+							Median, lower is better. All workloads and both modes share one scale.
+						</span>
+						<span class="cx-legend">
+							<span>
+								<i class="cx-c1" />
+								Encode
+							</span>
+							<span>
+								<i class="cx-c2" />
+								Decode
+							</span>
+						</span>
+					</figcaption>
+					<div class="cx-rows" role="group" aria-label="Workloads">
+						{coreRows.map((r, i) => (
+							<button
+								type="button"
+								class="cx-row"
+								data-row={`${r.mode}/${r.test}`}
+								data-in={r.mode}
+								aria-pressed={i === 0 ? 'true' : 'false'}
+							>
+								<span class="cx-name">
+									<span class="test">{r.test}</span>
+									<span class="mode">{MODE_LABEL[r.mode]}</span>
+								</span>
+								<span class="cx-track">
+									<span class="cx-fill cx-c1" style={share(r.encode_ms, step * TICKS)} />
+									<span class="cx-fill cx-c2" style={share(r.decode_ms, step * TICKS)} />
+								</span>
+								<span class="cx-value">{r.median_ms.toFixed(2)} ms</span>
+								<span class="sr-only">
+									encode {r.encode_ms.toFixed(3)}, decode {r.decode_ms.toFixed(3)}, {whole(r.fps)}
+									frames per second, {whole(r.alloc_kb_per_frame)} KB allocated
+								</span>
+							</button>
+						))}
+					</div>
+					<div class="cx-axis" aria-hidden="true">
+						<span>
+							{ticks.map((t) => (
+								<span>{t}</span>
+							))}
+						</span>
+					</div>
+				</figure>
+				<div class="cx-readout" data-readout>
+					<div>
+						<p class="cx-readout-name" data-title>
+							{firstDetail.title}
+						</p>
+						<p class="cx-note" data-note>
+							{firstDetail.note}
+						</p>
+					</div>
+					<dl>
+						{firstDetail.values.map(([label, value]) => (
+							<div>
+								<dt>{label}</dt>
+								<dd>{value}</dd>
+							</div>
+						))}
+					</dl>
+				</div>
+				<div class="five">
+					<div>
+						<p class="cx-title">FiveArgs</p>
+						<p class="cx-note">
+							250 calls of an event with five <code>NumberU8</code> arguments, 5 bytes each. Too
+							quick to draw on the scale above.
+						</p>
+					</div>
+					{fiveArgs.map((r) => (
+						<dl>
+							<dt>{MODE_LABEL[r.mode]}</dt>
+							<dd>
+								<strong>{r.median_ms.toFixed(3)} ms</strong>
+							</dd>
+							<dd>{whole(r.fps)} FPS</dd>
+							<dd>{whole(r.alloc_kb_per_frame)} KB allocated</dd>
+						</dl>
+					))}
+				</div>
+				<div class="cx-body table">
+					<div class="cx-scroll" tabindex="0" role="region" aria-label="All Lune results">
+						<table data-sortable>
+							<caption>250 messages a frame, times in milliseconds</caption>
+							<thead>
+								<tr>
+									{luneColumns.map((label) => (
+										<th scope="col">
+											<button type="button">{label}</button>
+										</th>
+									))}
+								</tr>
+							</thead>
+							<tbody>
+								{luneTable.map((r) => (
+									<tr data-in={r.mode}>
+										<th scope="row">{r.test}</th>
+										<td>{MODE_LABEL[r.mode]}</td>
+										<td data-v={r.median_ms}>{r.median_ms.toFixed(3)}</td>
+										<td data-v={r.p10_ms}>
+											{r.p10_ms.toFixed(3)}–{r.p90_ms.toFixed(3)}
+										</td>
+										{[r.encode_ms, r.decode_ms].map((n) => (
+											<td data-v={n}>{n.toFixed(3)}</td>
+										))}
+										{[r.fps, r.bytes_per_msg, r.alloc_kb_per_frame].map((n) => (
+											<td data-v={n}>{whole(n)}</td>
+										))}
+									</tr>
+								))}
+							</tbody>
+						</table>
+					</div>
+				</div>
+			</div>
+		)
+	}
+
+	{
+		firstRival && (
+			<div class="cx-frame" data-rivals data-metric="total" data-workload="all">
+				<div class="cx-bar-top">
+					<div class="cx-control">
+						<span class="cx-control-label">Luau mode</span>
+						<div class="cx-seg" role="group" aria-label="Luau mode">
+							<button type="button" data-rival-mode="native" aria-pressed="true">
+								@native
+							</button>
+							<button type="button" data-rival-mode="interpreted" aria-pressed="false">
+								Interpreted
+							</button>
+						</div>
+					</div>
+					<label class="cx-control">
+						<span class="cx-control-label">Workload</span>
+						<select class="cx-select" data-control="workload" autocomplete="off">
+							<option value="all" selected>
+								All {tests.length} workloads
+							</option>
+							{tests.map((t) => (
+								<option value={t}>{t}</option>
+							))}
+						</select>
+					</label>
+					<label class="cx-control">
+						<span class="cx-control-label">Measure</span>
+						<select class="cx-select" data-control="metric" autocomplete="off">
+							<option value="total" selected>
+								Total ms/frame
+							</option>
+							<option value="phases">Phase breakdown (Fire / Flush / Decode)</option>
+							<option value="p99">Total P99 ms</option>
+							<option value="bytes">Bytes/msg</option>
+							<option value="zstd">zstd Bytes/msg</option>
+						</select>
+					</label>
+					<label class="cx-control">
+						<span class="cx-control-label">Compare Celer with</span>
+						<select class="cx-select" data-control="compare" autocomplete="off">
+							<option value="best" selected>
+								Best other library
+							</option>
+							{libraries
+								.filter((l) => l.id !== 'Celer')
+								.map((l) => (
+									<option value={l.id}>{l.displayName}</option>
+								))}
+						</select>
+					</label>
+					<div class="cx-control">
+						<span class="cx-control-label">Show values as</span>
+						<div class="cx-seg" role="group" aria-label="Show values as">
+							<button type="button" data-unit="measured" aria-pressed="true">
+								Measured
+							</button>
+							<button type="button" data-unit="ratio" aria-pressed="false">
+								× vs Celer
+							</button>
+						</div>
+					</div>
+				</div>
+
+				<div class="versus">
+					{panels.map((p) => (
+						<div data-versus-test={p.test} data-ahead={p.ahead ? '' : undefined}>
+							<p class="cx-note">{p.test}</p>
+							<p class="verdict" data-verdict>
+								{p.verdict}
+							</p>
+							<p class="cx-note" data-sides>
+								{`Celer ${ms(p.own[TOTAL])}, ${p.rival.displayName} ${ms(p.other)} ms`}
+							</p>
+						</div>
+					))}
+				</div>
+
+				<div class="cx-body">
+					<div class="caption">
+						<p class="cx-title" data-heading>
+							Total milliseconds per frame, @native
+						</p>
+						<p class="cx-note" data-explain>
+							{`Lower is better. Each workload has its own scale. Showing the best ${TOP} of ${libraries.length}; choose one workload to see them all.`}
+						</p>
+						<div class="cx-legend" data-legend="plain">
+							<span>
+								<i class="cx-c1" />
+								Celer
+							</span>
+							<span>
+								<i class="cx-compare" />
+								Compared library
+							</span>
+							<span>
+								<i class="cx-rest" />
+								Others
+							</span>
+						</div>
+						<div class="cx-legend" data-legend="phases">
+							<span>
+								<i class="cx-c1" />
+								Fire
+							</span>
+							<span>
+								<i class="cx-c3" />
+								Flush
+							</span>
+							<span>
+								<i class="cx-c2" />
+								Decode
+							</span>
+						</div>
+					</div>
+					<div class="panels">
+						{panels.map((p) => (
+							<figure data-panel={p.test}>
+								<figcaption>
+									<span class="cx-title">{p.test}</span>
+									<span class="cx-note">
+										{parts(describe.get(p.test) ?? '').map((s) =>
+											s.code ? <code>{s.value}</code> : s.value
+										)}
+									</span>
+								</figcaption>
+								<div class="cx-rows" role="group" aria-label={`${p.test}, best first`}>
+									{[...p.ranked, ...p.missing].map((l, i) => {
+										const value = p.cells[l.id]?.[TOTAL];
+										const chosen = p === firstPanel && l.id === 'Celer';
+										return (
+											<button
+												type="button"
+												class="cx-row"
+												data-lib={l.id}
+												data-celer={l.id === 'Celer' ? '' : undefined}
+												data-compare={l.id === p.rival.id ? '' : undefined}
+												hidden={!p.shown.has(l.id)}
+												tabindex={i === 0 ? 0 : -1}
+												aria-pressed={chosen ? 'true' : 'false'}
+											>
+												<span class="cx-name">
+													<span class="rank" data-rank>
+														{value === undefined ? '' : i + 1}
+													</span>
+													<span>{l.displayName}</span>
+												</span>
+												<span class="cx-track">
+													<span
+														class="cx-fill only"
+														data-fill
+														style={share(value ?? 0, p.scale)}
+													/>
+													<span class="cx-fill cx-c3" data-fill />
+													<span class="cx-fill cx-c2" data-fill />
+												</span>
+												<span class="cx-value" data-value>
+													{value === undefined ? '–' : ms(value)}
+												</span>
+											</button>
+										);
+									})}
+								</div>
+								<p class="cx-note missing" data-missing hidden={p.missing.length === 0}>
+									{p.missing.length > 0 &&
+										`Not supported by ${p.missing.map((l) => l.displayName).join(', ')}.`}
+								</p>
+							</figure>
+						))}
+					</div>
+				</div>
+
+				<div class="cx-readout sticky" data-readout>
+					<div>
+						<p class="cx-readout-name" data-title>
+							{firstRival.title}
+						</p>
+						<p class="cx-note" data-note>
+							{firstRival.note}
+						</p>
+					</div>
+					<dl>
+						{firstRival.values.map(([label, value]) => (
+							<div>
+								<dt>{label}</dt>
+								<dd>{value}</dd>
+							</div>
+						))}
+					</dl>
+				</div>
+
+				<div class="cx-body table">
+					<div
+						class="cx-scroll"
+						tabindex="0"
+						role="region"
+						aria-label="Results for every library"
+					>
+						<table data-sortable data-rival-table>
+							<caption>Total milliseconds per frame, @native</caption>
+							<thead>
+								<tr>
+									{['Library', ...tests].map((label) => (
+										<th scope="col">
+											<button type="button">{label}</button>
+										</th>
+									))}
+								</tr>
+							</thead>
+							<tbody>
+								{libraries.map((l) => (
+									<tr data-celer={l.id === 'Celer' ? '' : undefined}>
+										<th scope="row">{l.displayName}</th>
+										{panels.map((p) => {
+											const value = p.cells[l.id]?.[TOTAL];
+											return value === undefined ? (
+												<td>–</td>
+											) : (
+												<td data-v={value}>{ms(value)}</td>
+											);
+										})}
+									</tr>
+								))}
+							</tbody>
+						</table>
+					</div>
+					<p class="cx-note after">
+						Medians across {data.rivals.rounds} rounds of {data.rivals.frames} frames, 250 messages a
+						frame. {data.rivals.totalLibs} libraries were run and {data.rivals.serializedCount} are
+						compared. Plain Roblox remotes are left out: outside the engine, <code>FireServer</code>
+						does not serialize its arguments, so its time cannot be compared.
+					</p>
+				</div>
+				<p class="sr-only" role="status" data-status />
+			</div>
+		)
+	}
+	<script is:inline type="application/json" data-payload set:html={json} />
+</div>
+
+<style>
+	.explorer {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		gap: 2rem;
+	}
+
+	.caption {
+		display: grid;
+		gap: 0.25rem;
+		margin-bottom: 0.875rem;
+	}
+
+	.caption .cx-legend {
+		margin-top: 0.375rem;
+	}
+
+	.table {
+		border-top: 1px solid var(--celer-border);
+	}
+
+	p.after {
+		margin-top: 0.75rem;
+	}
+
+	/* ---- Celer alone: the mode picks which rows and table lines are shown */
+
+	[data-lune][data-mode='native'] [data-in='interpreted'],
+	[data-lune][data-mode='interpreted'] [data-in='native'],
+	[data-lune]:not([data-mode='both']) .mode {
+		display: none;
+	}
+
+	[data-lune][data-mode='both'] {
+		--cx-label: 11rem;
+	}
+
+	[data-lune][data-mode='both'] .cx-row[data-in='interpreted'] .test {
+		visibility: hidden;
+	}
+
+	[data-lune][data-mode='both'] .cx-row[data-in='native']:not(:first-child) {
+		margin-top: 0.5rem;
+	}
+
+	[data-lune] .cx-name {
+		display: grid;
+		grid-template-columns: 5rem minmax(0, 1fr);
+		align-items: baseline;
+	}
+
+	.mode {
+		color: var(--celer-muted);
+		font-size: var(--sl-text-xs);
+	}
+
+	[data-lune] :is(th, td):nth-child(2) {
+		text-align: start;
+	}
+
+	.five {
+		display: grid;
+		grid-template-columns: minmax(0, 2fr) repeat(2, minmax(0, 1fr));
+		gap: 1rem 1.5rem;
+		border-top: 1px solid var(--celer-border);
+		padding: 1rem;
+	}
+
+	.five dl {
+		border-inline-start: 1px solid var(--celer-border);
+		padding-inline-start: 1rem;
+	}
+
+	.five :is(dt, dd) {
+		color: var(--celer-muted);
+		font-size: var(--sl-text-xs);
+	}
+
+	.five strong {
+		color: var(--celer-ink);
+		font-size: 1.125rem;
+		font-weight: 600;
+	}
+
+	/* ---- other libraries */
+
+	.versus {
+		display: grid;
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+		border-bottom: 1px solid var(--celer-border);
+		gap: 1px;
+		background: var(--celer-border);
+	}
+
+	.versus > div {
+		background: var(--celer-surface);
+		padding: 0.625rem 1rem;
+	}
+
+	.versus > div[hidden] {
+		display: none;
+	}
+
+	[data-rivals]:not([data-workload='all']) .versus {
+		grid-template-columns: minmax(0, 1fr);
+	}
+
+	.verdict {
+		color: var(--celer-ink);
+		font-weight: 600;
+	}
+
+	/* A cobalt square marks the workloads where Celer is ahead. */
+	.versus > div[data-ahead] .verdict::before {
+		content: '';
+		display: inline-block;
+		width: 0.5rem;
+		height: 0.5rem;
+		margin-inline-end: 0.4375rem;
+		background: var(--celer-cobalt);
+		border-radius: 1px;
+	}
+
+	[data-metric='phases'] [data-legend='plain'],
+	[data-rivals]:not([data-metric='phases']) [data-legend='phases'] {
+		display: none;
+	}
+
+	.panels {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 1.5rem 2rem;
+		--cx-label: 9.75rem;
+		--cx-value: 3.25rem;
+	}
+
+	.panels figure[hidden],
+	.panels .cx-row[hidden] {
+		display: none;
+	}
+
+	.panels figcaption {
+		display: grid;
+		margin-bottom: 0.375rem;
+	}
+
+	[data-rivals]:not([data-workload='all']) .panels {
+		grid-template-columns: minmax(0, 1fr);
+		--cx-label: 11rem;
+		--cx-value: 4rem;
+	}
+
+	.panels .cx-row {
+		min-height: 1.5rem;
+		gap: 0 0.5rem;
+		padding-inline: 0.25rem;
+		font-size: var(--sl-text-xs);
+	}
+
+	.panels .cx-track {
+		background-image: none;
+	}
+
+	.panels .cx-name {
+		display: grid;
+		grid-template-columns: 1.125rem minmax(0, 1fr);
+		gap: 0.5rem;
+	}
+
+	.panels .cx-row:is([data-celer], [data-compare]) :is(.cx-name, .cx-value) {
+		color: var(--celer-ink);
+		font-weight: 600;
+	}
+
+	.panels .cx-row .rank {
+		color: var(--celer-muted);
+		font-weight: 400;
+		text-align: end;
+	}
+
+	/* One measure: a single bar, coloured by library. Phases: three parts, coloured by phase. */
+	.panels .cx-fill:first-child {
+		background-color: var(--celer-cobalt);
+	}
+
+	.panels .cx-fill.only {
+		background-color: var(--celer-bar-rest);
+		mask: none;
+		border-radius: 0 2px 2px 0;
+	}
+
+	.panels [data-compare] .cx-fill.only {
+		background-color: var(--celer-bar-compare);
+	}
+
+	.panels [data-celer] .cx-fill.only {
+		background-color: var(--celer-cobalt);
+	}
+
+	p.missing {
+		margin-top: 0.375rem;
+		padding-inline-start: 0.25rem;
+	}
+
+	p.missing[hidden] {
+		display: none;
+	}
+
+	/* The panels are tall, so the chosen row's numbers stay in view. */
+	.sticky {
+		position: sticky;
+		bottom: 0;
+		z-index: 1;
+		border-radius: 0;
+	}
+
+	@container (max-width: 38rem) {
+		.panels {
+			grid-template-columns: minmax(0, 1fr);
+		}
+	}
+
+	@container (max-width: 34rem) {
+		.versus {
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+		}
+
+		.versus > div {
+			padding-inline: 0.75rem;
+		}
+
+		.five {
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+		}
+
+		.five > div {
+			grid-column: 1 / -1;
+		}
+
+		.five div + dl {
+			border-inline-start: 0;
+			padding-inline-start: 0;
+		}
+
+		[data-lune][data-mode='both'] :is(.cx-row, .cx-axis) {
+			--cx-label: 5.25rem;
+		}
+
+		[data-lune][data-mode='both'] .cx-row {
+			padding-block: 0.1875rem;
+		}
+
+		[data-lune] .cx-name {
+			grid-template-columns: minmax(0, 1fr);
+		}
+
+		[data-lune][data-mode='both'] .cx-row[data-in='interpreted'] .test {
+			display: none;
+		}
+
+		[data-rivals] .panels .cx-row {
+			--cx-label: 9rem;
+			--cx-value: 3.25rem;
+			min-height: 1.75rem;
+		}
+
+		.sticky {
+			padding: 0.5rem 0.75rem;
+		}
+
+		.sticky > div {
+			display: flex;
+			flex-wrap: wrap;
+			gap: 0 0.5rem;
+			align-items: baseline;
+		}
+
+		.sticky dl {
+			grid-template-columns: repeat(4, minmax(0, 1fr));
+			gap: 0.25rem 0.5rem;
+			font-size: var(--sl-text-xs);
+		}
+	}
+</style>
+
+<script>
+	/** fire, flush, decode, total, total P99, FPS, bytes, zstd bytes. */
+	type Figures = [number, number, number, number, number, number, number, number];
+
+	interface Detail {
+		title: string;
+		note: string;
+		values: [label: string, value: string][];
+	}
+
+	interface Payload {
+		tests: string[];
+		lune: Record<string, Detail>;
+		libraries: [id: string, name: string][];
+		rivals: Record<string, Record<string, Record<string, Figures>>>;
+	}
+
+	interface Metric {
+		index: number;
+		title: string;
+		unit: string;
+		better: string;
+	}
+
+	const TOTAL: Metric = { index: 3, title: 'Total milliseconds per frame', unit: ' ms', better: 'faster' };
+	const METRICS: Record<string, Metric> = {
+		total: TOTAL,
+		phases: { ...TOTAL, title: 'Fire, flush and decode milliseconds per frame' },
+		p99: { ...TOTAL, index: 4, title: 'Total milliseconds per frame, 99th percentile' },
+		bytes: { index: 6, title: 'Bytes per message', unit: ' bytes', better: 'smaller' },
+		zstd: { index: 7, title: 'Bytes per message after zstd', unit: ' bytes', better: 'smaller' },
+	};
+	const TOP = 8;
+
+	const whole = (n: number) => Math.round(n).toLocaleString('en-US');
+	const ms = (n: number) => (n < 0.1 ? n.toFixed(3) : n.toFixed(2));
+	const setText = (target: Element | null | undefined, text: string) => {
+		if (target) target.textContent = text;
+	};
+
+	function press(buttons: HTMLElement[], isOn: (button: HTMLElement) => boolean) {
+		for (const button of buttons) button.setAttribute('aria-pressed', String(isOn(button)));
+	}
+
+	function showDetail(root: HTMLElement, title: string, note: string, values: string[]) {
+		const readout = root.querySelector('[data-readout]');
+		setText(readout?.querySelector('[data-title]'), title);
+		setText(readout?.querySelector('[data-note]'), note);
+		readout?.querySelectorAll('dd').forEach((target, i) => setText(target, values[i] ?? ''));
+	}
+
+	/** Hover, focus and tap all choose a row; the last one stays chosen. */
+	function onChoose(container: HTMLElement, choose: (row: HTMLElement) => void) {
+		const handle = (event: Event) => {
+			if (!(event.target instanceof Element)) return;
+			const row = event.target.closest<HTMLElement>('button.cx-row');
+			if (row && row.getAttribute('aria-pressed') !== 'true') choose(row);
+		};
+		for (const type of ['pointerover', 'focusin', 'click']) container.addEventListener(type, handle);
+	}
+
+	/** Sort a table by the pressed column; a second press reverses it. Missing values stay last. */
+	function makeSortable(table: HTMLTableElement) {
+		table.tHead?.addEventListener('click', (event) => {
+			if (!(event.target instanceof Element)) return;
+			const heading = event.target.closest('button')?.closest('th');
+			const body = table.tBodies[0];
+			if (!heading || !body) return;
+			const direction = heading.getAttribute('aria-sort') === 'ascending' ? -1 : 1;
+			for (const other of heading.parentElement?.children ?? []) other.removeAttribute('aria-sort');
+			heading.setAttribute('aria-sort', direction === 1 ? 'ascending' : 'descending');
+			const lines = [...body.rows].map((line) => {
+				const cell = line.cells[heading.cellIndex];
+				const text = cell?.textContent?.trim() ?? '';
+				return { line, text, value: Number(cell?.dataset.v ?? NaN), missing: text === '–' };
+			});
+			lines.sort((a, b) => {
+				if (a.missing || b.missing) return Number(a.missing) - Number(b.missing);
+				const order = Number.isNaN(a.value) ? a.text.localeCompare(b.text) : a.value - b.value;
+				return direction * order;
+			});
+			body.append(...lines.map((entry) => entry.line));
+		});
+	}
+
+	function setupLune(root: HTMLElement, payload: Payload) {
+		const buttons = [...root.querySelectorAll<HTMLElement>('[data-lune-mode]')];
+		const rows = [...root.querySelectorAll<HTMLElement>('[data-row]')];
+
+		function choose(row: HTMLElement) {
+			const detail = payload.lune[row.dataset.row ?? ''];
+			if (!detail) return;
+			press(rows, (other) => other === row);
+			showDetail(root, detail.title, detail.note, detail.values.map(([, value]) => value));
+		}
+
+		onChoose(root, choose);
+		for (const button of buttons) {
+			button.addEventListener('click', () => {
+				const mode = button.dataset.luneMode ?? 'native';
+				root.dataset.mode = mode;
+				press(buttons, (other) => other === button);
+				// Keep the same workload chosen when its row is swapped for the other mode's.
+				const current = rows.find((row) => row.getAttribute('aria-pressed') === 'true');
+				if (mode === 'both' || !current || current.dataset.in === mode) return;
+				const test = current.dataset.row?.split('/')[1];
+				const twin = rows.find((row) => row.dataset.row === `${mode}/${test}`);
+				if (twin) choose(twin);
+			});
+		}
+	}
+
+	function setupRivals(root: HTMLElement, payload: Payload) {
+		const names = new Map(payload.libraries);
+		const ids = payload.libraries.map(([id]) => id);
+		const state = {
+			mode: 'native',
+			workload: 'all',
+			metric: 'total',
+			compare: 'best',
+			unit: 'measured',
+			test: payload.tests[0] ?? '',
+			lib: 'Celer',
+		};
+		const panels = [...root.querySelectorAll<HTMLElement>('[data-panel]')];
+		const modeButtons = [...root.querySelectorAll<HTMLElement>('[data-rival-mode]')];
+		const unitButtons = [...root.querySelectorAll<HTMLElement>('[data-unit]')];
+		const table = root.querySelector<HTMLTableElement>('[data-rival-table]');
+
+		const nameOf = (id: string) => names.get(id) ?? id;
+		const modeName = () => (state.mode === 'native' ? '@native' : 'interpreted');
+		const metric = () => METRICS[state.metric] ?? TOTAL;
+		const read = (f: Figures) => f[metric().index] ?? 0;
+		const format = (n: number) => (metric().index >= 6 ? whole(n) : ms(n));
+
+		function ranking(test: string) {
+			const cells = new Map(Object.entries(payload.rivals[state.mode]?.[test] ?? {}));
+			const value = (id: string) => {
+				const f = cells.get(id);
+				return f ? read(f) : NaN;
+			};
+			const ranked = ids.filter((id) => cells.has(id)).sort((a, b) => value(a) - value(b));
+			const missing = ids.filter((id) => !cells.has(id));
+			const best = ranked.find((id) => id !== 'Celer');
+			const rival = state.compare === 'best' ? best : ranked.find((id) => id === state.compare);
+			return { cells, value, ranked, missing, rival };
+		}
+
+		function drawPanel(panel: HTMLElement) {
+			const test = panel.dataset.panel ?? '';
+			panel.hidden = state.workload !== 'all' && state.workload !== test;
+			if (panel.hidden) return;
+			const { cells, value, ranked, missing, rival } = ranking(test);
+			const shown = new Set(
+				state.workload === 'all' ? [...ranked.slice(0, TOP), 'Celer', ...(rival ? [rival] : [])] : ranked
+			);
+			const phases = state.metric === 'phases';
+			const widths = (id: string): number[] => {
+				const f = cells.get(id);
+				if (!f) return [0, 0, 0];
+				return phases ? [f[0], f[1], f[2]] : [read(f), 0, 0];
+			};
+			const scale = Math.max(...[...shown].map((id) => widths(id).reduce((sum, n) => sum + n, 0)));
+
+			const list = panel.querySelector('.cx-rows');
+			const rows = new Map(
+				[...panel.querySelectorAll<HTMLElement>('[data-lib]')].map((row) => [row.dataset.lib, row])
+			);
+			[...ranked, ...missing].forEach((id, i) => {
+				const row = rows.get(id);
+				if (!row || !list) return;
+				const inPlace = list.children[i] ?? null;
+				if (inPlace !== row) list.insertBefore(row, inPlace);
+				row.hidden = !shown.has(id);
+				row.tabIndex = i === 0 ? 0 : -1;
+				row.toggleAttribute('data-compare', id === rival);
+				if (!cells.has(id)) return;
+				const lengths = widths(id);
+				row.querySelectorAll<HTMLElement>('[data-fill]').forEach((fill, part) => {
+					fill.style.setProperty('--w', `${(((lengths[part] ?? 0) / scale) * 100).toFixed(2)}%`);
+					if (part === 0) fill.classList.toggle('only', !phases);
+				});
+				setText(row.querySelector('[data-rank]'), String(i + 1));
+				setText(
+					row.querySelector('[data-value]'),
+					state.unit === 'ratio' ? `${(value(id) / value('Celer')).toFixed(2)}×` : format(value(id))
+				);
+			});
+			const note = panel.querySelector<HTMLElement>('[data-missing]');
+			if (note) {
+				note.hidden = missing.length === 0;
+				note.textContent = missing.length ? `Not supported by ${missing.map(nameOf).join(', ')}.` : '';
+			}
+		}
+
+		function drawVersus(): string[] {
+			const summary: string[] = [];
+			for (const box of root.querySelectorAll<HTMLElement>('[data-versus-test]')) {
+				const test = box.dataset.versusTest ?? '';
+				box.hidden = state.workload !== 'all' && state.workload !== test;
+				const { value, rival } = ranking(test);
+				const own = value('Celer');
+				let verdict = `Not supported by ${nameOf(state.compare)}`;
+				let sides = `Celer ${format(own)}${metric().unit}`;
+				let ahead = false;
+				if (rival) {
+					const ratio = value(rival) / own;
+					const factor = Math.max(ratio, 1 / ratio).toFixed(2);
+					verdict =
+						factor === '1.00'
+							? 'Even'
+							: `${ratio > 1 ? 'Celer' : nameOf(rival)} ${factor}× ${metric().better}`;
+					sides = `Celer ${format(own)}, ${nameOf(rival)} ${format(value(rival))}${metric().unit}`;
+					ahead = factor !== '1.00' && ratio > 1;
+				}
+				box.toggleAttribute('data-ahead', ahead);
+				setText(box.querySelector('[data-verdict]'), verdict);
+				setText(box.querySelector('[data-sides]'), sides);
+				if (!box.hidden) summary.push(`${test}: ${verdict}`);
+			}
+			return summary;
+		}
+
+		function drawTable() {
+			const head = table?.tHead?.rows[0];
+			const body = table?.tBodies[0];
+			if (!table || !head || !body) return;
+			const all = state.workload === 'all';
+			const columns = all
+				? payload.tests
+				: ['Fire', 'Flush', 'Decode', 'Total', 'P99', 'FPS', 'Bytes/msg', 'zstd bytes'];
+			setText(
+				table.caption,
+				all ? `${metric().title}, ${modeName()}` : `${state.workload}, ${modeName()}, times in milliseconds`
+			);
+			const sorted = all ? -1 : metric().index + 1;
+			head.replaceChildren(
+				...['Library', ...columns].map((label, i) => {
+					const cell = document.createElement('th');
+					const button = document.createElement('button');
+					cell.scope = 'col';
+					button.type = 'button';
+					button.textContent = label;
+					if (i === sorted) cell.setAttribute('aria-sort', 'ascending');
+					cell.append(button);
+					return cell;
+				})
+			);
+			const tests = new Map(payload.tests.map((test) => [test, ranking(test)]));
+			const one = tests.get(state.workload);
+			const order = one ? [...one.ranked, ...one.missing] : ids;
+			body.replaceChildren(
+				...order.map((id) => {
+					const line = document.createElement('tr');
+					const name = document.createElement('th');
+					name.scope = 'row';
+					name.textContent = nameOf(id);
+					line.append(name);
+					line.toggleAttribute('data-celer', id === 'Celer');
+					columns.forEach((column, i) => {
+						const cell = line.insertCell();
+						const f = (one ?? tests.get(column))?.cells.get(id);
+						const n = f && (all ? read(f) : f[i]);
+						if (n === undefined) {
+							cell.textContent = '–';
+							return;
+						}
+						cell.dataset.v = String(n);
+						cell.textContent = all ? format(n) : i < 5 ? ms(n) : whole(n);
+					});
+					return line;
+				})
+			);
+		}
+
+		function drawReadout() {
+			press(
+				[...root.querySelectorAll<HTMLElement>('[data-lib]')],
+				(row) =>
+					row.dataset.lib === state.lib &&
+					row.closest<HTMLElement>('[data-panel]')?.dataset.panel === state.test
+			);
+			const { cells, value } = ranking(state.test);
+			const f = cells.get(state.lib);
+			if (!f) return;
+			showDetail(root, nameOf(state.lib), `${state.test}, ${modeName()}`, [
+				...f.slice(0, 5).map((n) => `${ms(n)} ms`),
+				whole(f[6]),
+				whole(f[7]),
+				`${(value(state.lib) / value('Celer')).toFixed(2)}×`,
+			]);
+		}
+
+		function draw() {
+			root.dataset.metric = state.metric;
+			root.dataset.workload = state.workload;
+			if (state.workload !== 'all') state.test = state.workload;
+			panels.forEach(drawPanel);
+			// A row the new view hides, or a library without this workload, cannot stay chosen.
+			const chosen = root.querySelector<HTMLElement>(`[data-panel="${state.test}"] [data-lib="${state.lib}"]`);
+			if (!chosen || chosen.hidden) state.lib = 'Celer';
+			press(modeButtons, (button) => button.dataset.rivalMode === state.mode);
+			press(unitButtons, (button) => button.dataset.unit === state.unit);
+			const summary = drawVersus();
+			drawTable();
+			drawReadout();
+
+			const title = `${metric().title}, ${modeName()}`;
+			const ratios = state.unit === 'ratio' ? ' Above 1× is worse than Celer.' : '';
+			setText(root.querySelector('[data-heading]'), title);
+			setText(
+				root.querySelector('[data-explain]'),
+				state.workload === 'all'
+					? `Lower is better.${ratios} Each workload has its own scale. Showing the best ${TOP} of ${ids.length}; choose one workload to see them all.`
+					: `Lower is better.${ratios} Showing every library that supports this workload.`
+			);
+			setText(root.querySelector('[data-status]'), `${title}. ${summary.join('. ')}.`);
+		}
+
+		for (const button of modeButtons) {
+			button.addEventListener('click', () => {
+				state.mode = button.dataset.rivalMode ?? 'native';
+				draw();
+			});
+		}
+		for (const button of unitButtons) {
+			button.addEventListener('click', () => {
+				state.unit = button.dataset.unit ?? 'measured';
+				draw();
+			});
+		}
+		for (const select of root.querySelectorAll<HTMLSelectElement>('select[data-control]')) {
+			select.addEventListener('input', () => {
+				const control = select.dataset.control;
+				if (control === 'workload' || control === 'metric' || control === 'compare') {
+					state[control] = select.value;
+					draw();
+				}
+			});
+		}
+
+		onChoose(root, (row) => {
+			state.test = row.closest<HTMLElement>('[data-panel]')?.dataset.panel ?? state.test;
+			state.lib = row.dataset.lib ?? state.lib;
+			drawReadout();
+		});
+
+		// Each panel is one tab stop; the arrow keys move between its rows.
+		root.addEventListener('keydown', (event) => {
+			if (!(event.target instanceof Element)) return;
+			const row = event.target.closest<HTMLElement>('[data-lib]');
+			if (!row?.parentElement) return;
+			const rows = [...row.parentElement.querySelectorAll<HTMLElement>('[data-lib]:not([hidden])')];
+			const at = rows.indexOf(row);
+			const moves: Record<string, number> = {
+				ArrowDown: at + 1,
+				ArrowUp: at - 1,
+				Home: 0,
+				End: rows.length - 1,
+			};
+			const target = rows[moves[event.key] ?? -1];
+			if (!target) return;
+			event.preventDefault();
+			for (const other of rows) other.tabIndex = other === target ? 0 : -1;
+			target.focus();
+		});
+	}
+
+	function init() {
+		for (const root of document.querySelectorAll<HTMLElement>('[data-bench-explorer]')) {
+			if (root.dataset.bound) continue;
+			root.dataset.bound = 'true';
+			const source = root.querySelector('script[data-payload]')?.textContent;
+			if (!source) continue;
+			const payload = JSON.parse(source) as Payload;
+			const lune = root.querySelector<HTMLElement>('[data-lune]');
+			const rivals = root.querySelector<HTMLElement>('[data-rivals]');
+			if (lune) setupLune(lune, payload);
+			if (rivals) setupRivals(rivals, payload);
+			root.querySelectorAll<HTMLTableElement>('table[data-sortable]').forEach(makeSortable);
+		}
+	}
+	init();
+	document.addEventListener('astro:page-load', init);
+</script>

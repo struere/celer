@@ -1,0 +1,94 @@
+---
+import { Code, FileTree, TabItem, Tabs } from '@astrojs/starlight/components';
+import type { ExampleFilesData } from '../lib/types';
+
+interface Props {
+	data: ExampleFilesData;
+}
+
+const { data } = Astro.props;
+
+/** Roles may use Markdown backticks. */
+const parts = (text: string) => text.split('`').map((value, i) => ({ value, code: i % 2 === 1 }));
+---
+
+<div class="example-files not-content">
+	<FileTree>
+		<ul>
+			<li>
+				examples/player-state/
+				<ul>
+					<li>
+						shared/
+						<ul>
+							<li>init.luau</li>
+							<li>Declarations.luau</li>
+							<li>Rules.luau</li>
+						</ul>
+					</li>
+					<li>
+						server/
+						<ul>
+							<li>init.server.luau</li>
+							<li>PlayerState.luau</li>
+						</ul>
+					</li>
+					<li>
+						client/
+						<ul>
+							<li>init.client.luau</li>
+							<li>PlayerView.luau</li>
+						</ul>
+					</li>
+					<li>
+						old-client/
+						<ul>
+							<li>Declarations.luau</li>
+						</ul>
+					</li>
+					<li>default.project.json</li>
+					<li>README.md</li>
+				</ul>
+			</li>
+		</ul>
+	</FileTree>
+	<div class="sources">
+		<Tabs>
+			{
+				data.files.map((file) => (
+					<TabItem label={file.label}>
+						<p class="role">
+							{parts(file.role).map((s) => (s.code ? <code>{s.value}</code> : s.value))}
+						</p>
+						<Code lang="luau" code={file.code} title={file.path} />
+					</TabItem>
+				))
+			}
+		</Tabs>
+	</div>
+</div>
+
+<style>
+	.example-files {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		gap: 1.5rem;
+		container-type: inline-size;
+	}
+
+	.sources {
+		min-width: 0;
+	}
+
+	.role {
+		margin: 0 0 0.75rem;
+		color: var(--celer-muted);
+		font-size: var(--sl-text-sm);
+	}
+
+	/* Long files scroll in place, so the next section stays within reach. */
+	.sources :global(pre) {
+		max-height: 34rem;
+		overflow: auto;
+	}
+</style>

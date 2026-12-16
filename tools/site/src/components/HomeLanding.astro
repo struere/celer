@@ -1,0 +1,871 @@
+---
+import { Code, TabItem, Tabs } from '@astrojs/starlight/components';
+import type { BaselineRow, BenchMode, BenchmarksData, QuickStartData } from '../lib/types';
+
+interface Props {
+	data: BenchmarksData;
+	quickstart: QuickStartData;
+}
+
+const { data, quickstart } = Astro.props;
+const releases = `${data.repoUrl}/-/releases`;
+
+function row(suite: BaselineRow['suite'], mode: BenchMode, test: string): BaselineRow {
+	const found = data.baseline.find((r) => r.suite === suite && r.mode === mode && r.test === test);
+	if (!found) throw new Error(`baseline has no ${suite}/${mode}/${test} row`);
+	return found;
+}
+
+const whole = (n: number) => Math.round(n).toLocaleString('en-US');
+
+const fiveArgs = row('fivearg', 'native', 'FiveArgs');
+const vectors = row('core', 'native', 'Vectors');
+const refilled = row('receive', 'native', 'Entities (refilled)');
+const readings = [
+	{ label: 'FiveArgs', value: `${fiveArgs.median_ms.toFixed(3)} ms`, detail: `${whole(fiveArgs.fps)} FPS` },
+	{ label: 'Vectors', value: `${vectors.median_ms.toFixed(3)} ms`, detail: `${whole(vectors.fps)} FPS` },
+	{
+		label: 'Entities (refilled)',
+		value: `${whole(refilled.alloc_kb_per_frame)} KB`,
+		detail: 'allocated a frame',
+	},
+];
+
+// The packet drawn under the hero is the Quick Start's own `Move` call. If that example
+// changes, the drawing goes away instead of describing something else.
+// Layout: docs/DESIGN.md, "Frames".
+const showPacket = quickstart.tabs.some((tab) =>
+	/register\("Move",\s*Data\.Vector3F32,\s*Data\.NumberU8\)/.test(tab.code)
+);
+const packet = [
+	{ name: 'Calls in packet', type: 'u16', bytes: 2, framing: true },
+	{ name: 'Event', type: 'u8', bytes: 1, framing: true },
+	{ name: 'Run', type: 'u8', bytes: 1, framing: true },
+	{ name: 'position.X', type: 'f32', bytes: 4, framing: false },
+	{ name: 'position.Y', type: 'f32', bytes: 4, framing: false },
+	{ name: 'position.Z', type: 'f32', bytes: 4, framing: false },
+	{ name: 'flags', type: 'u8', bytes: 1, framing: false },
+];
+const packetBytes = packet.reduce((sum, field) => sum + field.bytes, 0);
+const callBytes = packet.filter((f) => !f.framing).reduce((sum, field) => sum + field.bytes, 0);
+
+// Both modes share one scale, so switching shows the real difference.
+const TICKS = 5;
+const modes: BenchMode[] = ['native', 'interpreted'];
+const coreTests = data.workloads.map((w) => w.name);
+const largest = Math.max(
+	...modes.flatMap((m) => [
+		...coreTests.map((t) => row('core', m, t).median_ms),
+		...data.receiveModes.map((r) => row('receive', m, r.test).median_ms),
+	])
+);
+const step = [0.5, 1, 2, 5, 10, 20, 50].find((s) => s * TICKS >= largest) ?? Math.ceil(largest / TICKS);
+const scale = step * TICKS;
+const ticks = Array.from({ length: TICKS + 1 }, (_, i) => i * step);
+
+type Cell = [encode: number, decode: number, median: number, alloc: number];
+const cell = (r: BaselineRow): Cell => [r.encode_ms, r.decode_ms, r.median_ms, r.alloc_kb_per_frame];
+const payload = {
+	scale,
+	modes: Object.fromEntries(
+		modes.map((m) => [
+			m,
+			Object.fromEntries([
+				...coreTests.map((t) => [`core/${t}`, cell(row('core', m, t))]),
+				...data.receiveModes.map((r) => [`receive/${r.test}`, cell(row('receive', m, r.test))]),
+			]),
+		])
+	) as Record<BenchMode, Record<string, Cell>>,
+};
+const share = (ms: number) => `--w:${((ms / scale) * 100).toFixed(2)}%`;
+
+/** Two modes use the same schema, so the one that also reads fields says so. */
+const readsFields = (test: string) => test.includes('+get');
+
+const guides = [
+	{ href: '/getting-started/', title: 'Getting started', text: 'Install the model, declare events and send the first call.' },
+	{ href: '/example/', title: 'Player-state example', text: 'A small game with checked input, a public snapshot and a request that can fail.' },
+	{ href: '/api/', title: 'API reference', text: 'Every method, schema, receive mode, setting and limit.' },
+	{ href: '/schema-check/', title: 'Schema check', text: 'Find events a client and a server declare differently, before you run the game.' },
+	{ href: '/upgrading/', title: 'Upgrading', text: 'What to change when you move from an earlier version.' },
+	{ href: '/benchmarks/', title: 'Benchmarks', text: 'Timings in Roblox Studio and Lune, beside 18 other libraries.' },
+	{ href: '/design/', title: 'Design', text: 'How packets, queues and codecs work, and what was measured on the way.' },
+	{ href: '/changelog/', title: 'Changelog', text: 'What changed in each release.' },
+];
+---
+
+<div class="home" data-home-landing>
+	<section class="hero-grid not-content" aria-label="Introduction">
+		<div class="intro">
+			<a class="release" href={`${releases}/v${data.version}`}>Release v{data.version}</a>
+			{/* The page's h1 is Starlight's own title, kept for assistive technology. */}
+			<p class="name" aria-hidden="true">Celer</p>
+			<p class="summary">
+				Celer is a networking library for Roblox. You declare events and functions with Luau
+				schemas, and it sends each frame's calls together in one compact buffer.
+			</p>
+			<div class="actions">
+				<a class="action primary" href="/getting-started/">Get started</a>
+				<a class="action" href="/benchmarks/">Explore benchmarks</a>
+				<a class="action plain" href={releases}>Releases</a>
+			</div>
+			<dl class="readings">
+				{
+					readings.map((r) => (
+						<div>
+							<dt>{r.label}</dt>
+							<dd>
+								<strong>{r.value}</strong>
+								<span>{r.detail}</span>
+							</dd>
+						</div>
+					))
+				}
+			</dl>
+			<p class="conditions">
+				250 calls a frame, sent and received under Lune with <code>@native</code> code.
+			</p>
+		</div>
+
+		<div class="start">
+			<Tabs>
+				{
+					quickstart.tabs.map((tab) => (
+						<TabItem label={tab.label}>
+							<Code lang="luau" title={tab.title} code={tab.code} />
+						</TabItem>
+					))
+				}
+			</Tabs>
+			{quickstart.lead && <p class="lead">{quickstart.lead}</p>}
+		</div>
+
+		{
+			showPacket && (
+				<figure class="packet">
+					<figcaption>
+						<code>Net.Move:FireServer(position, flags)</code> takes {packetBytes} bytes as a packet
+						of its own. Each further <code>Move</code> in the same frame adds {callBytes}.
+					</figcaption>
+					<ol style={`--bytes:${packetBytes}`}>
+						{packet.map((field) => (
+							<li class:list={[{ framing: field.framing }]} style={`--n:${field.bytes}`}>
+								<span class="cells" aria-hidden="true">
+									{Array.from({ length: field.bytes }, () => (
+										<i />
+									))}
+								</span>
+								<span class="field">{field.name}</span>
+								<span class="type">
+									{field.type}
+									<span class="sr-only">
+										, {field.bytes} {field.bytes === 1 ? 'byte' : 'bytes'}
+									</span>
+								</span>
+							</li>
+						))}
+					</ol>
+				</figure>
+			)
+		}
+	</section>
+
+	<section class="rail not-content" aria-labelledby="home-capabilities">
+		<div class="rail-head">
+			<h2 id="home-capabilities">What Celer does for you</h2>
+		</div>
+		<div class="capabilities">
+			<div>
+				<h3>Builds codecs from your schemas</h3>
+				<p>
+					<code>Celer:register</code> makes an encoder and a decoder for each event when it is
+					registered, with no build step. Structs, maps, strings, Roblox types,
+					<code>Data.oneOf</code> and <code>Data.Any</code> are all schemas.
+				</p>
+			</div>
+			<div>
+				<h3>Receives large arrays cheaply</h3>
+				<p>
+					<a href="/api/#receive-modes">Receive modes</a> reuse tables, read the buffer directly or
+					split fields into columns. For struct-heavy events, generate codecs ahead of time and
+					assign <code>Config.CompiledCodecs</code>; the wire format stays the same.
+				</p>
+			</div>
+			<div>
+				<h3>Drops hostile packets early</h3>
+				<p>
+					Lengths are checked before anything is allocated, and one player cannot answer another's
+					invoke. <code>Config.MaxBytesPerFrame</code> limits what each player can send, and
+					<code>Celer:stats()</code> counts what was dropped.
+				</p>
+			</div>
+			<div>
+				<h3>Shows what each call costs</h3>
+				<p>
+					<a href="/api/#measuring-payloads"><code>Celer:measure</code></a> reports a call's bytes and
+					which fields take them. Types such as <code>ServerEvent</code> and
+					<code>ClientEvent</code> keep each side to the methods it can use.
+				</p>
+			</div>
+		</div>
+	</section>
+
+	<section class="rail not-content" aria-labelledby="home-frame" data-home-bench data-mode="native">
+		<div class="rail-head cx">
+			<h2 id="home-frame">Time per frame</h2>
+			<p>
+				250 messages sent, flushed, decoded and handed to a listener. Shorter is better, and both
+				modes use the same scale.
+			</p>
+			<div class="cx-control">
+				<span class="cx-control-label" id="home-mode-label">Luau mode</span>
+				<div class="cx-seg" role="group" aria-labelledby="home-mode-label">
+					<button type="button" data-set-mode="native" aria-pressed="true">@native</button>
+					<button type="button" data-set-mode="interpreted" aria-pressed="false">Interpreted</button>
+				</div>
+			</div>
+			<div class="cx-legend">
+				<span><i class="cx-c1"></i>Encode</span>
+				<span><i class="cx-c2"></i>Decode</span>
+			</div>
+			<p><a href="/benchmarks/">See all benchmarks</a></p>
+			<p class="sr-only" role="status" data-home-status></p>
+		</div>
+		<div class="snapshot cx">
+			<figure>
+				<figcaption class="cx-title">Six workloads</figcaption>
+				<div class="cx-rows">
+					<div class="cx-row column-names" aria-hidden="true">
+						<span></span><span></span><span class="cx-value">Time</span><span class="cx-value">Allocated</span>
+					</div>
+					{
+						coreTests.map((t) => {
+							const r = row('core', 'native', t);
+							return (
+								<div class="cx-row" data-key={`core/${t}`}>
+									<span class="cx-name">{t}</span>
+									<span class="cx-track">
+										<span class="cx-fill cx-c1" data-enc style={share(r.encode_ms)} />
+										<span class="cx-fill cx-c2" data-dec style={share(r.decode_ms)} />
+									</span>
+									<span class="cx-value">
+										<span data-median>{r.median_ms.toFixed(2)}</span> ms
+									</span>
+									<span class="cx-value">
+										<span data-alloc>{whole(r.alloc_kb_per_frame)}</span> KB
+									</span>
+								</div>
+							);
+						})
+					}
+				</div>
+				<div class="cx-axis" aria-hidden="true">
+					<span>{ticks.map((t) => <span>{t}</span>)}</span>
+				</div>
+			</figure>
+			<figure>
+				<figcaption class="cx-title">The same 100 entities, received five ways</figcaption>
+				<div class="cx-rows">
+					<div class="cx-row column-names" aria-hidden="true">
+						<span></span><span></span><span class="cx-value">Time</span><span class="cx-value">Allocated</span>
+					</div>
+					{
+						data.receiveModes.map((m) => {
+							const r = row('receive', 'native', m.test);
+							return (
+								<div class="cx-row" data-key={`receive/${m.test}`}>
+									<span class="cx-name"><code>{m.schema}{readsFields(m.test) && ' + get'}</code></span>
+									<span class="cx-track">
+										<span class="cx-fill cx-c1" data-enc style={share(r.encode_ms)} />
+										<span class="cx-fill cx-c2" data-dec style={share(r.decode_ms)} />
+									</span>
+									<span class="cx-value">
+										<span data-median>{r.median_ms.toFixed(2)}</span> ms
+									</span>
+									<span class="cx-value">
+										<span data-alloc>{whole(r.alloc_kb_per_frame)}</span> KB
+									</span>
+								</div>
+							);
+						})
+					}
+				</div>
+			</figure>
+		</div>
+		<script is:inline type="application/json" data-payload set:html={JSON.stringify(payload).replace(/</g, '\\u003c')} />
+	</section>
+
+	{
+		Astro.slots.has('whats-new') && (
+			<section class="rail" aria-labelledby="home-new">
+				<div class="rail-head not-content">
+					<h2 id="home-new">What's new in v{data.version}</h2>
+					<p>
+						<a href="/changelog/">Read the full changelog</a>
+					</p>
+				</div>
+				<div class="whats-new">
+					<slot name="whats-new" />
+				</div>
+			</section>
+		)
+	}
+
+	<section class="rail not-content" aria-labelledby="home-guides">
+		<div class="rail-head">
+			<h2 id="home-guides">Guides and reference</h2>
+		</div>
+		<ul class="guides">
+			{
+				guides.map((g) => (
+					<li>
+						<a href={g.href}>{g.title}</a>
+						<span>{g.text}</span>
+					</li>
+				))
+			}
+		</ul>
+	</section>
+</div>
+
+<style>
+	.home {
+		color: var(--celer-body);
+	}
+
+	.home :is(p, dl, dd, ol, ul, figure, h2, h3) {
+		margin: 0;
+	}
+
+	.home :is(section.not-content, .rail-head) a:not(.action, .release) {
+		color: var(--sl-color-text-accent);
+		text-decoration-thickness: 1px;
+		text-underline-offset: 0.2em;
+	}
+
+	.home :is(section.not-content, .rail-head) a:not(.action, .release):hover {
+		color: var(--celer-ink);
+	}
+
+	.home section.not-content :not(pre) > code {
+		font-size: 0.9em;
+		overflow-wrap: anywhere;
+	}
+
+	/* ---- hero */
+
+	.hero-grid {
+		display: grid;
+		grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+		gap: clamp(2.5rem, 4vw, 3.5rem) clamp(2rem, 4.5vw, 4.5rem);
+		padding-block: clamp(2.25rem, 5vw, 4rem) clamp(2.5rem, 5vw, 4rem);
+	}
+
+	.intro {
+		display: flex;
+		flex-direction: column;
+		align-items: flex-start;
+	}
+
+	.release {
+		border: 1px solid var(--celer-border);
+		border-radius: var(--celer-radius);
+		background: var(--celer-surface);
+		color: var(--celer-ink);
+		padding: 0.1875rem 0.625rem;
+		font-size: var(--sl-text-xs);
+		font-weight: 500;
+		text-decoration: none;
+	}
+
+	.release:hover {
+		border-color: var(--celer-cobalt);
+	}
+
+	.name {
+		color: var(--celer-ink);
+		font-size: clamp(2.4rem, 4.4vw, 3.6rem);
+		font-weight: 700;
+		letter-spacing: -0.035em;
+		line-height: 1;
+		margin-top: 1.5rem !important;
+	}
+
+	.summary {
+		font-size: var(--sl-text-lg);
+		line-height: 1.55;
+		margin-top: 1rem !important;
+		max-width: 27em;
+		text-wrap: pretty;
+	}
+
+	.actions {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.75rem;
+		margin-top: 1.75rem;
+	}
+
+	.action {
+		border: 1px solid var(--celer-border-strong);
+		border-radius: var(--celer-radius);
+		color: var(--celer-ink);
+		padding: 0.5625rem 1rem;
+		font-size: 0.9375rem;
+		font-weight: 500;
+		line-height: 1.3;
+		text-decoration: none;
+	}
+
+	.action:hover {
+		border-color: var(--celer-cobalt);
+		color: var(--celer-cobalt);
+	}
+
+	.action.primary {
+		border-color: var(--celer-cobalt);
+		background: var(--celer-cobalt);
+		color: var(--celer-on-cobalt);
+	}
+
+	.action.primary:hover {
+		border-color: var(--celer-cobalt-hover);
+		background: var(--celer-cobalt-hover);
+		color: var(--celer-on-cobalt);
+	}
+
+	.action.plain {
+		border-color: transparent;
+		padding-inline: 0.5rem;
+	}
+
+	.action.plain:hover {
+		text-decoration: underline;
+	}
+
+	.readings {
+		display: grid;
+		grid-template-columns: repeat(3, auto);
+		justify-content: space-between;
+		gap: 0.75rem 1.25rem;
+		width: 100%;
+		margin-top: auto !important;
+		padding-top: 2.25rem;
+	}
+
+	.readings > div + div {
+		border-inline-start: 1px solid var(--celer-border);
+		padding-inline-start: 1.25rem;
+	}
+
+	.readings dt,
+	.readings dd span {
+		color: var(--celer-muted);
+		font-size: var(--sl-text-xs);
+		line-height: 1.5;
+	}
+
+	.readings dd strong {
+		display: block;
+		color: var(--celer-ink);
+		font-size: 1.3125rem;
+		font-weight: 600;
+		letter-spacing: -0.01em;
+		line-height: 1.4;
+		white-space: nowrap;
+	}
+
+	.conditions {
+		color: var(--celer-muted);
+		font-size: var(--sl-text-xs);
+		margin-top: 0.75rem !important;
+	}
+
+	.start {
+		min-width: 0;
+	}
+
+	/* Keep the hero still while tabs of different lengths change. */
+	.start :global([role='tabpanel'] pre) {
+		min-height: 15.5rem;
+	}
+
+	.lead {
+		color: var(--celer-muted);
+		font-size: var(--sl-text-sm);
+		margin-top: 0.75rem !important;
+		max-width: 42rem;
+	}
+
+	/* ---- the packet, one cell a byte */
+
+	.packet {
+		grid-column: 1 / -1;
+	}
+
+	.packet figcaption {
+		font-size: var(--sl-text-sm);
+		margin-bottom: 0.875rem;
+	}
+
+	.packet ol {
+		display: grid;
+		grid-template-columns: repeat(var(--bytes), minmax(0, 1fr));
+		list-style: none;
+		padding: 0;
+	}
+
+	.packet li {
+		grid-column: span var(--n);
+		display: grid;
+		grid-template-rows: auto auto auto;
+		font-size: var(--sl-text-xs);
+		line-height: 1.4;
+		min-width: 0;
+		--mark: var(--celer-cobalt);
+		--wash: var(--celer-cobalt-wash);
+	}
+
+	.packet li.framing {
+		--mark: var(--celer-teal);
+		--wash: var(--celer-teal-wash);
+	}
+
+	.cells {
+		display: grid;
+		grid-template-columns: repeat(var(--n), minmax(0, 1fr));
+		height: 2.25rem;
+		border-inline-start: 2px solid var(--mark);
+		background: var(--wash);
+		margin-bottom: 0.4375rem;
+	}
+
+	.cells i + i {
+		border-inline-start: 1px solid var(--celer-ground);
+	}
+
+	.field {
+		color: var(--celer-ink);
+		font-weight: 500;
+	}
+
+	.type {
+		color: var(--celer-muted);
+	}
+
+	/* ---- sections: heading in the rail, content beside it */
+
+	.rail {
+		display: grid;
+		grid-template-columns: minmax(0, 3fr) minmax(0, 9fr);
+		gap: 2rem clamp(2rem, 4.5vw, 4.5rem);
+		border-top: 1px solid var(--celer-border);
+		padding-block: clamp(2.5rem, 5vw, 4rem);
+	}
+
+	.rail-head {
+		display: flex;
+		flex-direction: column;
+		align-items: flex-start;
+		gap: 1rem;
+		font-size: var(--sl-text-sm);
+		line-height: 1.55;
+	}
+
+	.rail-head h2 {
+		color: var(--celer-ink);
+		font-size: 1.5rem;
+		font-weight: 600;
+		letter-spacing: -0.018em;
+		line-height: 1.2;
+		text-wrap: balance;
+	}
+
+	.capabilities {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+
+	.capabilities > div {
+		padding: 1.75rem;
+	}
+
+	.capabilities > div:nth-child(odd) {
+		border-inline-end: 1px solid var(--celer-border);
+		padding-inline-start: 0;
+	}
+
+	.capabilities > div:nth-child(even) {
+		padding-inline-end: 0;
+	}
+
+	.capabilities > div:nth-child(-n + 2) {
+		border-bottom: 1px solid var(--celer-border);
+		padding-top: 0;
+	}
+
+	.capabilities > div:nth-child(n + 3) {
+		padding-bottom: 0;
+	}
+
+	.capabilities h3 {
+		color: var(--celer-ink);
+		font-size: 1.0625rem;
+		font-weight: 600;
+		line-height: 1.35;
+		margin-bottom: 0.5rem;
+	}
+
+	.capabilities p {
+		font-size: 0.9375rem;
+		line-height: 1.6;
+		max-width: 34rem;
+		text-wrap: pretty;
+	}
+
+	.rail-head.cx {
+		container-type: normal;
+	}
+
+	.snapshot {
+		display: grid;
+		gap: 2.5rem;
+	}
+
+	.snapshot figcaption {
+		margin-bottom: 0.5rem;
+	}
+
+	/* Both charts share one grid, so their bars start and end in the same place. */
+	.snapshot .cx-row,
+	.snapshot .cx-axis {
+		--cx-label: 12.5rem;
+		grid-template-columns: var(--cx-label) minmax(0, 1fr) var(--cx-value) 4.75rem;
+		padding-inline: 0;
+	}
+
+	.snapshot .column-names {
+		min-height: 1.5rem;
+	}
+
+	.column-names .cx-value {
+		color: var(--celer-muted);
+		font-size: var(--sl-text-xs);
+		font-weight: 400;
+	}
+
+	/* Narrow: the name sits above its bar, which then has room to be read. */
+	@container (max-width: 38rem) {
+		.snapshot .cx-row {
+			grid-template-columns: minmax(0, 1fr) 4rem 4.5rem;
+			row-gap: 0.125rem;
+			padding-block: 0.3125rem;
+		}
+
+		.snapshot .cx-row:not(.column-names) .cx-name {
+			grid-column: 1 / -1;
+		}
+
+		.snapshot .column-names > :first-child {
+			display: none;
+		}
+
+		.snapshot .cx-track {
+			min-height: 1.125rem;
+		}
+
+		.snapshot .cx-axis {
+			grid-template-columns: minmax(0, 1fr) 4rem 4.5rem;
+		}
+
+		.snapshot .cx-axis > span {
+			grid-column: 1;
+		}
+	}
+
+	.whats-new {
+		max-width: 72ch;
+		min-width: 0;
+		margin-top: 0;
+		font-size: 0.9375rem;
+	}
+
+	.whats-new :global(:is(h2, h3, h4)) {
+		font-size: 1.0625rem;
+	}
+
+	/* Release notes name something in code every few words; chips would drown the sentences. */
+	.whats-new :global(:not(pre) > code) {
+		background: transparent;
+		padding: 0;
+		color: var(--celer-ink);
+	}
+
+	.whats-new :global(:is(ul, ol)) {
+		padding-inline-start: 1.125rem;
+	}
+
+	.home .guides {
+		list-style: none;
+		padding: 0;
+	}
+
+	.guides li {
+		display: grid;
+		grid-template-columns: minmax(0, 13rem) minmax(0, 1fr);
+		gap: 0.125rem 1.5rem;
+		border-bottom: 1px solid var(--celer-border);
+		padding-block: 0.75rem;
+		font-size: 0.9375rem;
+	}
+
+	.guides li:first-child {
+		padding-top: 0;
+	}
+
+	.guides li:last-child {
+		border-bottom: 0;
+	}
+
+	.guides a {
+		font-weight: 500;
+	}
+
+	@media (max-width: 60rem) {
+		.hero-grid,
+		.rail {
+			grid-template-columns: minmax(0, 1fr);
+		}
+
+		.readings {
+			justify-content: start;
+		}
+
+		.start :global([role='tabpanel'] pre) {
+			min-height: 0;
+		}
+	}
+
+	/* Too narrow for names under the cells: list the fields, still one cell a byte. */
+	@media (max-width: 52rem) {
+		.packet ol {
+			grid-template-columns: minmax(0, 1fr);
+			gap: 3px;
+		}
+
+		.packet li {
+			grid-column: auto;
+			grid-template-rows: none;
+			grid-template-columns: 5.5rem minmax(0, 1fr) auto;
+			align-items: center;
+			gap: 0.75rem;
+		}
+
+		.cells {
+			grid-template-columns: repeat(var(--n), 1.375rem);
+			justify-content: start;
+			justify-self: start;
+			height: 1.375rem;
+			margin: 0;
+		}
+	}
+
+	@media (max-width: 40rem) {
+		.capabilities {
+			grid-template-columns: minmax(0, 1fr);
+		}
+
+		.capabilities > div:nth-child(n) {
+			border-inline-end: 0;
+			border-bottom: 1px solid var(--celer-border);
+			padding: 1.25rem 0;
+		}
+
+		.capabilities > div:first-child {
+			padding-top: 0;
+		}
+
+		.capabilities > div:last-child {
+			border-bottom: 0;
+			padding-bottom: 0;
+		}
+
+		.guides li {
+			grid-template-columns: minmax(0, 1fr);
+		}
+
+		.readings {
+			gap: 0.75rem 0.875rem;
+			justify-content: space-between;
+		}
+
+		.readings > div + div {
+			padding-inline-start: 0.875rem;
+		}
+
+
+		.readings dd strong {
+			font-size: 1.0625rem;
+		}
+	}
+</style>
+
+<script>
+	type Cell = [encode: number, decode: number, median: number, alloc: number];
+	interface Payload {
+		scale: number;
+		modes: Record<string, Record<string, Cell>>;
+	}
+
+	function setup(root: HTMLElement) {
+		if (root.dataset.bound) return;
+		root.dataset.bound = 'true';
+		const source = root.querySelector('script[data-payload]')?.textContent;
+		if (!source) return;
+		const payload = JSON.parse(source) as Payload;
+		const buttons = [...root.querySelectorAll<HTMLButtonElement>('[data-set-mode]')];
+		const rows = [...root.querySelectorAll<HTMLElement>('[data-key]')];
+		const status = root.querySelector('[data-home-status]');
+
+		const text = (row: HTMLElement, name: string, value: string) => {
+			const target = row.querySelector(`[data-${name}]`);
+			if (target) target.textContent = value;
+		};
+		const width = (row: HTMLElement, name: string, ms: number) =>
+			row
+				.querySelector<HTMLElement>(`[data-${name}]`)
+				?.style.setProperty('--w', `${((ms / payload.scale) * 100).toFixed(2)}%`);
+
+		function show(mode: string) {
+			const cells = payload.modes[mode];
+			if (!cells) return;
+			root.dataset.mode = mode;
+			for (const button of buttons) {
+				button.setAttribute('aria-pressed', String(button.dataset.setMode === mode));
+			}
+			for (const row of rows) {
+				const cell = cells[row.dataset.key ?? ''];
+				if (!cell) continue;
+				const [encode, decode, median, alloc] = cell;
+				width(row, 'enc', encode);
+				width(row, 'dec', decode);
+				text(row, 'median', median.toFixed(2));
+				text(row, 'alloc', Math.round(alloc).toLocaleString('en-US'));
+			}
+			if (status) {
+				status.textContent = `Showing ${mode === 'native' ? '@native' : 'interpreted'} timings.`;
+			}
+		}
+
+		for (const button of buttons) {
+			button.addEventListener('click', () => show(button.dataset.setMode ?? 'native'));
+		}
+	}
+
+	function init() {
+		document.querySelectorAll<HTMLElement>('[data-home-bench]').forEach(setup);
+	}
+	init();
+	document.addEventListener('astro:page-load', init);
+</script>

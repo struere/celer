@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">
+	<style>
+		.frame { stroke: #1d6fe2 } .cell { fill: #1d6fe2 } .sent { fill: #d9621f }
+		@media (prefers-color-scheme: dark) {
+			.frame { stroke: #4d9bff } .cell { fill: #4d9bff } .sent { fill: #f07d3a }
+		}
+	</style>
+	<path class="frame" d="M22 4H8a4 4 0 0 0-4 4v16a4 4 0 0 0 4 4h14" stroke-width="5"/>
+	<path class="cell" d="M11 12h8v8h-8z"/>
+	<path class="sent" d="M23 12h8v8h-8z"/>
+</svg>

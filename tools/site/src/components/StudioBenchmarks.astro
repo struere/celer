@@ -1,0 +1,296 @@
+---
+import type { BenchmarksData, StudioEntry } from '../lib/types';
+
+interface Props {
+	data: BenchmarksData;
+}
+
+const { data } = Astro.props;
+const { studio } = data;
+const CAP = 240;
+const TICKS = 4;
+const results = `${data.repoUrl}/-/blob/main/docs/DESIGN.md#studio-results`;
+
+const fps = (n: number) => String(Number(n.toFixed(1)));
+const share = (value: number, scale: number) => `--w:${((value / scale) * 100).toFixed(2)}%`;
+const fastestFirst = <T extends { medianFps: number }>(entries: T[]): T[] =>
+	[...entries].sort((a, b) => b.medianFps - a.medianFps);
+
+interface Spread {
+	min: number;
+	max: number;
+}
+
+/** Every run was published for some libraries, and only the median for the rest. */
+const spread = (e: StudioEntry): Spread | undefined =>
+	e.runs.length > 1 ? { min: Math.min(...e.runs), max: Math.max(...e.runs) } : undefined;
+const line = (s: Spread, scale: number) =>
+	`--from:${((s.min / scale) * 100).toFixed(2)}%;--to:${((Math.min(s.max, scale) / scale) * 100).toFixed(2)}%`;
+const describeRuns = (e: StudioEntry) => {
+	const range = spread(e);
+	return range
+		? `${fps(range.min)} to ${fps(range.max)} FPS, ${e.runs.length} runs`
+		: 'median of 10 runs';
+};
+
+const workloads = studio.workloads.map((w) => ({ ...w, entries: fastestFirst(w.entries) }));
+const libraries = [...(studio.workloads[0]?.entries ?? [])]
+	.sort((a, b) => Number(b.isCeler) - Number(a.isCeler))
+	.map((e) => ({ name: e.library, isCeler: e.isCeler }));
+const hasRuns = workloads.some((w) => w.entries.some((e) => e.runs.length > 1));
+
+// The three loads share a scale, so their panels can be compared with each other.
+// The generated data leaves a minimum or maximum empty where the notes do not give one.
+const known = (n: number | null | undefined): n is number => typeof n === 'number' && Number.isFinite(n);
+const stress = studio.heavyStress.map((w) => {
+	const entries = fastestFirst(w.entries);
+	const current = entries.find((e) => e.isCeler);
+	return {
+		title: w.title.replace(' — ', ', '),
+		entries: entries.map((e) => ({
+			...e,
+			// An older Celer can be in the list; only the faster, current one is highlighted.
+			isCurrent: e === current,
+			range: known(e.minFps) && known(e.maxFps) ? { min: e.minFps, max: e.maxFps } : undefined,
+		})),
+	};
+});
+const stressPeak = Math.max(1, ...stress.flatMap((w) => w.entries.map((e) => e.range?.max ?? e.medianFps)));
+const stressScale = Math.ceil(stressPeak / 20) * 20;
+---
+
+<div class="cx studio not-content">
+	<div class="cx-frame">
+		<div class="cx-body">
+			<p class="cx-title">Frames per second in Roblox Studio, Celer 0.1.2</p>
+			<p class="cx-note">
+				Higher is better; 240 FPS cap, the right edge of each chart. 250 messages a frame.
+				{hasRuns && 'Where every run was published, a line spans the lowest to the highest.'}
+			</p>
+			<div class="cx-legend">
+				<span><i class="cx-c1"></i>Celer 0.1.2</span>
+				<span><i class="cx-rest"></i>Other libraries</span>
+			</div>
+			<div class="groups">
+				{
+					workloads.map((w) => (
+						<figure>
+							<figcaption class="cx-title">{w.test}</figcaption>
+							<div class="cx-rows">
+								{w.entries.map((e) => {
+									const runs = spread(e);
+									return (
+										<div class="cx-row" data-celer={e.isCeler ? '' : undefined}>
+											<span class="cx-name">{e.shortName}</span>
+											<span class="cx-track">
+												<span
+													class:list={['cx-fill', e.isCeler ? 'cx-c1' : 'cx-rest']}
+													style={share(Math.min(e.medianFps, CAP), CAP)}
+												/>
+												{runs && <span class="span" style={line(runs, CAP)} />}
+											</span>
+											<span class="cx-value">{fps(e.medianFps)}</span>
+											{runs && <span class="sr-only">, {describeRuns(e)}</span>}
+										</div>
+									);
+								})}
+							</div>
+						</figure>
+					))
+				}
+			</div>
+		</div>
+		<div class="cx-body table">
+			<div class="cx-scroll" tabindex="0" role="region" aria-label="Studio results">
+				<table>
+					<caption>Median FPS{hasRuns && ', with the lowest and highest run'}</caption>
+					<thead>
+						<tr>
+							<th scope="col">Library</th>
+							{workloads.map((w) => <th scope="col">{w.test}</th>)}
+						</tr>
+					</thead>
+					<tbody>
+						{
+							libraries.map((l) => (
+								<tr data-celer={l.isCeler ? '' : undefined}>
+									<th scope="row">{l.name}</th>
+									{workloads.map((w) => {
+										const e = w.entries.find((entry) => entry.library === l.name);
+										const runs = e && spread(e);
+										return (
+											<td title={e && describeRuns(e)}>
+												{e ? fps(e.medianFps) : '–'}
+												{runs && (
+													<span class="runs">
+														{fps(runs.min)}–{fps(runs.max)}
+													</span>
+												)}
+											</td>
+										);
+									})}
+								</tr>
+							))
+						}
+					</tbody>
+				</table>
+			</div>
+			<p class="cx-note after">
+				{studio.sessionNote} <a href={results}>Read the Studio results in full</a>.
+			</p>
+		</div>
+	</div>
+
+	{
+		stress.length > 0 && (
+			<div class="cx-frame">
+				<div class="cx-body">
+					<p class="cx-title">Four times the load, Celer 0.1.2</p>
+					<p class="cx-note">
+						1,000 messages a frame, which keeps every library below the cap. Higher is better. Bars
+						are the median of 10 runs; a line spans the lowest to the highest where both are known.
+					</p>
+					<div class="groups stress" style={`--cx-ticks:${TICKS}`}>
+						{stress.map((w) => (
+							<figure>
+								<figcaption class="cx-title">{w.title}</figcaption>
+								<div class="cx-rows">
+									{w.entries.map((e) => (
+										<div class="cx-row" data-celer={e.isCurrent ? '' : undefined}>
+											<span class="cx-name">{e.label}</span>
+											<span class="cx-track">
+												<span
+													class:list={['cx-fill', e.isCurrent ? 'cx-c1' : 'cx-rest']}
+													style={share(e.medianFps, stressScale)}
+												/>
+												{e.range && <span class="span" style={line(e.range, stressScale)} />}
+											</span>
+											<span class="cx-value">{fps(e.medianFps)}</span>
+										</div>
+									))}
+								</div>
+							</figure>
+						))}
+					</div>
+				</div>
+				<div class="cx-body table">
+					<div class="cx-scroll" tabindex="0" role="region" aria-label="Results under four times the load">
+						<table>
+							<caption>FPS at 1,000 messages a frame</caption>
+							<thead>
+								<tr>
+									{['Test', 'Library', 'Min', 'Median', 'Mean', 'Max'].map((label) => (
+										<th scope="col">{label}</th>
+									))}
+								</tr>
+							</thead>
+							<tbody>
+								{stress.flatMap((w) =>
+									w.entries.map((e, i) => (
+										<tr data-celer={e.isCurrent ? '' : undefined}>
+											<th scope="row">
+												<span class:list={[{ 'sr-only': i > 0 }]}>{w.title}</span>
+											</th>
+											<td>{e.label}</td>
+											<td>{e.range ? fps(e.range.min) : '–'}</td>
+											<td>{fps(e.medianFps)}</td>
+											<td>{e.meanFps.toFixed(1)}</td>
+											<td>{e.range ? fps(e.range.max) : '–'}</td>
+										</tr>
+									))
+								)}
+							</tbody>
+						</table>
+					</div>
+				</div>
+			</div>
+		)
+	}
+</div>
+
+<style>
+	.studio {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		gap: 1.5rem;
+	}
+
+	.cx-note {
+		margin-top: 0.25rem;
+	}
+
+	.cx-legend {
+		margin-top: 0.5rem;
+	}
+
+	.groups {
+		--cx-ticks: 4;
+		--cx-label: 6rem;
+		--cx-value: 2.75rem;
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 1.25rem 2rem;
+		margin-top: 1rem;
+	}
+
+	.groups figcaption {
+		font-size: var(--sl-text-sm);
+		margin-bottom: 0.25rem;
+	}
+
+	.groups .cx-row {
+		min-height: 1.5rem;
+		padding-inline: 0;
+		gap: 0 0.5rem;
+		font-size: var(--sl-text-xs);
+	}
+
+	.groups .cx-row[data-celer] :is(.cx-name, .cx-value) {
+		color: var(--celer-ink);
+		font-weight: 600;
+	}
+
+	.stress {
+		grid-template-columns: minmax(0, 1fr);
+	}
+
+	/* The spread of the runs: a line with a short cap at each end. */
+	.span {
+		position: absolute;
+		inset-inline-start: var(--from);
+		width: calc(var(--to) - var(--from));
+		height: 0.5rem;
+		border: solid var(--celer-ink);
+		border-width: 0 1px;
+		background: linear-gradient(var(--celer-ink), var(--celer-ink)) center / 100% 1px no-repeat;
+	}
+
+	.table {
+		border-top: 1px solid var(--celer-border);
+	}
+
+	.runs {
+		display: block;
+		color: var(--celer-muted);
+		font-weight: 400;
+	}
+
+	.studio > :last-child:not(:first-child) :is(th, td):nth-child(2) {
+		text-align: start;
+	}
+
+	p.after {
+		margin-top: 0.75rem;
+	}
+
+	@container (max-width: 34rem) {
+		.groups {
+			grid-template-columns: minmax(0, 1fr);
+		}
+
+		.groups .cx-row {
+			--cx-label: 6rem;
+			--cx-value: 2.75rem;
+		}
+	}
+</style>

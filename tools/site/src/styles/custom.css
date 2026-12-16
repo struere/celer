@@ -1,0 +1,792 @@
+/*
+ * Celer documentation theme, for Starlight 0.39.
+ *
+ * Starlight's own styles live in cascade layers. Everything here is unlayered, so it
+ * wins without extra specificity. `.cx-*` classes are the chart parts shared by
+ * HomeLanding, BenchmarkExplorer, ReceiveModesExplorer and StudioBenchmarks.
+ *
+ * Amber and teal are for marks only: in the light theme they are below 4.5:1 as text.
+ */
+
+/* ------------------------------------------------------------------ tokens */
+
+:root {
+	--sl-font: 'IBM Plex Sans';
+	--sl-font-mono: 'IBM Plex Mono';
+
+	--sl-content-width: 46rem;
+	--sl-line-height: 1.65;
+	--sl-line-height-headings: 1.2;
+	--sl-text-code: 0.84375rem;
+	--sl-text-code-sm: 0.875em;
+
+	--celer-radius: 0.25rem;
+	--celer-radius-frame: 0.5rem;
+	--celer-measure: 42rem;
+}
+
+:root,
+:root[data-theme='dark'] {
+	--celer-ground: #0e1116;
+	--celer-surface: #151a22;
+	--celer-recessed: #1c222d;
+	--celer-border: #283140;
+	--celer-border-strong: #56637a;
+	--celer-ink: #e6ecf5;
+	--celer-body: #c5cedc;
+	--celer-muted: #9ba8bc;
+	--celer-cobalt: #4d9bff;
+	--celer-cobalt-hover: #85baff;
+	--celer-cobalt-wash: #182a45;
+	--celer-on-cobalt: #0e1116;
+	--celer-amber: #f07d3a;
+	--celer-amber-wash: #33221a;
+	--celer-teal: #2ec4b0;
+	--celer-teal-wash: #14302f;
+	--celer-bar-rest: #56637a;
+	--celer-bar-compare: #c5cedc;
+
+	--sl-color-white: var(--celer-ink);
+	--sl-color-gray-1: #d7deea;
+	--sl-color-gray-2: var(--celer-body);
+	--sl-color-gray-3: var(--celer-muted);
+	--sl-color-gray-4: var(--celer-border-strong);
+	--sl-color-gray-5: var(--celer-border);
+	--sl-color-gray-6: var(--celer-surface);
+	--sl-color-gray-7: var(--celer-recessed);
+	--sl-color-black: var(--celer-ground);
+
+	--sl-color-accent-low: var(--celer-cobalt-wash);
+	--sl-color-accent: var(--celer-cobalt);
+	--sl-color-accent-high: #a9cfff;
+	--sl-color-text-accent: var(--celer-cobalt);
+	--sl-color-text-invert: var(--celer-on-cobalt);
+
+	--sl-color-bg: var(--celer-ground);
+	--sl-color-bg-nav: var(--celer-ground);
+	--sl-color-bg-sidebar: var(--celer-ground);
+	--sl-color-bg-inline-code: var(--celer-recessed);
+	--sl-color-bg-accent: var(--celer-cobalt);
+	--sl-color-hairline-light: var(--celer-border);
+	--sl-color-hairline: var(--celer-border);
+	--sl-color-hairline-shade: var(--celer-border);
+	--sl-color-backdrop-overlay: rgb(8 11 16 / 0.72);
+
+	/* Asides and badges: note is cobalt, tip is teal, caution is amber. */
+	--sl-color-blue-low: var(--celer-cobalt-wash);
+	--sl-color-blue: var(--celer-cobalt);
+	--sl-color-blue-high: #a9cfff;
+	--sl-color-purple-low: var(--celer-teal-wash);
+	--sl-color-purple: var(--celer-teal);
+	--sl-color-purple-high: #8fe3d7;
+	--sl-color-orange-low: var(--celer-amber-wash);
+	--sl-color-orange: var(--celer-amber);
+	--sl-color-orange-high: #ffc09c;
+}
+
+:root[data-theme='light'] {
+	--celer-ground: #f8fafc;
+	--celer-surface: #ffffff;
+	--celer-recessed: #f1f5f9;
+	--celer-border: #dce3ec;
+	--celer-border-strong: #8a97a9;
+	--celer-ink: #141923;
+	--celer-body: #323d4e;
+	--celer-muted: #526074;
+	--celer-cobalt: #1d6fe2;
+	--celer-cobalt-hover: #1659b8;
+	--celer-cobalt-wash: #e3eefc;
+	--celer-on-cobalt: #ffffff;
+	--celer-amber: #d9621f;
+	--celer-amber-wash: #fcece2;
+	--celer-teal: #0e8a7a;
+	--celer-teal-wash: #dff2ef;
+	--celer-bar-rest: #a9b4c3;
+	--celer-bar-compare: #3f4b5e;
+
+	--sl-color-gray-1: #1f2735;
+	--sl-color-gray-6: var(--celer-recessed);
+	--sl-color-gray-7: var(--celer-surface);
+	--sl-color-black: #ffffff;
+
+	--sl-color-accent-high: var(--celer-cobalt-hover);
+	--sl-color-backdrop-overlay: rgb(20 25 35 / 0.5);
+
+	--sl-color-blue-high: #114489;
+	--sl-color-purple-high: #0a5a50;
+	--sl-color-orange-high: #8a3a0d;
+}
+
+@media (min-width: 50em) {
+	:root {
+		--sl-text-h1: 2.375rem;
+		--sl-text-h2: 1.6875rem;
+		--sl-text-h3: 1.3125rem;
+		--sl-text-h4: 1.0625rem;
+	}
+}
+
+@media (max-width: 49.99em) {
+	:root {
+		--sl-text-h1: 2rem;
+		--sl-text-h2: 1.5rem;
+		--sl-text-h3: 1.25rem;
+		--sl-text-h4: 1.0625rem;
+	}
+}
+
+/* -------------------------------------------------------------------- base */
+
+:focus-visible {
+	outline: 2px solid var(--celer-cobalt);
+	outline-offset: 2px;
+	border-radius: 2px;
+}
+
+::selection {
+	background: var(--celer-cobalt);
+	color: var(--celer-on-cobalt);
+}
+
+.site-title {
+	--sl-nav-gap: 0.625rem;
+	color: var(--celer-ink);
+	font-size: 1.1875rem;
+	letter-spacing: -0.01em;
+}
+
+.site-title img {
+	height: 1.625rem;
+}
+
+/* The sidebar marks the current page with a rule, not a filled pill. */
+#starlight__sidebar a[aria-current='page'],
+#starlight__sidebar a[aria-current='page']:hover,
+#starlight__sidebar a[aria-current='page']:focus {
+	background: transparent;
+	box-shadow: inset 2px 0 0 var(--celer-cobalt);
+	border-radius: 0;
+	/* On top of the group's own guide line. */
+	margin-inline-start: calc(-0.5rem - 1px);
+	padding-inline-start: calc(1rem + 1px);
+	color: var(--celer-ink);
+}
+
+#starlight__sidebar a:hover {
+	color: var(--celer-cobalt);
+}
+
+#starlight__sidebar .group-label .large {
+	font-size: var(--sl-text-sm);
+}
+
+.sl-link-button {
+	border-radius: var(--celer-radius);
+}
+
+/* ------------------------------------------------------------- page content */
+
+/* Charts, tables and code use the full column; running text keeps a shorter line. */
+.sl-markdown-content :is(p, ul, ol, blockquote):not(:where(.not-content *)) {
+	max-width: var(--celer-measure);
+}
+
+.sl-markdown-content :is(h1, h2, h3, h4):not(:where(.not-content *)) {
+	letter-spacing: -0.012em;
+	text-wrap: balance;
+}
+
+.sl-markdown-content a:not(:where(.not-content *, .sl-anchor-link)) {
+	text-decoration-thickness: 1px;
+	text-underline-offset: 0.2em;
+}
+
+.sl-markdown-content code:not(:where(.not-content *, pre *)) {
+	border-radius: 3px;
+	padding: 0.0625rem 0.3125rem;
+}
+
+.sl-markdown-content :is(h1, h2, h3, h4, h5, h6) code:not(:where(.not-content *)) {
+	background: transparent;
+	padding: 0;
+	font-size: 0.93em;
+}
+
+/* Cobalt on the recessed code background is under 4.5:1 in the light theme. */
+:root[data-theme='light'] .sl-markdown-content a code {
+	color: var(--celer-cobalt-hover);
+}
+
+.sl-markdown-content table:not(:where(.not-content *)) {
+	width: 100%;
+	max-width: 100%;
+	overflow-x: auto;
+	font-size: var(--sl-text-sm);
+	line-height: 1.5;
+	font-variant-numeric: tabular-nums;
+}
+
+.sl-markdown-content :is(th, td):not(:where(.not-content *)) {
+	padding: 0.5rem 0.875rem;
+	border-bottom: 1px solid var(--celer-border);
+}
+
+.sl-markdown-content thead th:not(:where(.not-content *)) {
+	border-bottom-color: var(--celer-border-strong);
+	vertical-align: bottom;
+}
+
+.sl-markdown-content td:not(:where(.not-content *)) {
+	min-width: 5rem;
+}
+
+.sl-markdown-content tbody tr:hover :is(th, td):not(:where(.not-content *)) {
+	background: var(--celer-recessed);
+}
+
+.sl-markdown-content .starlight-aside {
+	border-inline-start-width: 2px;
+}
+
+.expressive-code {
+	--ec-frm-edActTabIndTopCol: transparent;
+	max-width: 100%;
+}
+
+/* Grid and flex children that hold code must be allowed to be narrower than it. */
+starlight-tabs,
+starlight-tabs [role='tabpanel'] {
+	min-width: 0;
+}
+
+starlight-tabs [role='tablist'] {
+	border-bottom-width: 1px;
+}
+
+starlight-tabs .tab > [role='tab'] {
+	padding: 0.5rem 1rem;
+	font-size: var(--sl-text-sm);
+	box-shadow: none;
+	border-bottom: 2px solid transparent;
+	margin-bottom: -1px;
+}
+
+starlight-tabs .tab > [role='tab']:hover {
+	color: var(--celer-ink);
+}
+
+starlight-tabs .tab > [role='tab'][aria-selected='true'] {
+	border-bottom-color: var(--celer-cobalt);
+}
+
+/* Previous and next links: a hairline frame like everything else, no shadow. */
+.pagination-links a {
+	border-color: var(--celer-border);
+	border-radius: var(--celer-radius-frame);
+	box-shadow: none;
+}
+
+.pagination-links a:hover {
+	border-color: var(--celer-cobalt);
+}
+
+.pagination-links .link-title {
+	font-size: var(--sl-text-lg);
+}
+
+starlight-file-tree {
+	border-radius: var(--celer-radius-frame);
+}
+
+/* ------------------------------------------------------------- landing page */
+
+/*
+ * The landing page is wider than an article, and the header lines up with it.
+ * Starlight always renders its own h1#_top: it stays as the page's heading for
+ * assistive technology and the skip link, and the hero draws the visible name.
+ */
+:root:has([data-home-landing]) {
+	--sl-content-width: 76rem;
+	--celer-home-gutter: max(var(--sl-content-pad-x), calc((100vw - 76rem) / 2));
+}
+
+:root:has([data-home-landing]) .page > .header {
+	padding-inline: max(var(--sl-nav-pad-x), calc((100% - 76rem) / 2));
+}
+
+@media (min-width: 50rem) {
+	:root:has([data-home-landing]) .page > .header > .header {
+		grid-template-columns: auto minmax(0, 1fr) auto;
+		column-gap: 2rem;
+	}
+
+}
+
+main:has([data-home-landing]) > .content-panel:not(:has([data-home-landing])):has(h1),
+main:has([data-home-landing]) .sl-container > .hero {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	padding: 0;
+	margin: -1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+	border: 0;
+}
+
+/* The landing page ends with a list of every guide. */
+:root:has([data-home-landing]) .pagination-links {
+	display: none;
+}
+
+main:has([data-home-landing]) .content-panel {
+	border-top: 0;
+	padding-block: 0;
+}
+
+/* ------------------------------------------------------------ chart parts */
+
+.cx {
+	--cx-label: 8.5rem;
+	--cx-value: 4.5rem;
+	--cx-ticks: 5;
+	container-type: inline-size;
+	color: var(--celer-body);
+	font-size: var(--sl-text-sm);
+	line-height: 1.45;
+	font-variant-numeric: tabular-nums;
+}
+
+.cx :is(p, dl, dd, figure) {
+	margin: 0;
+}
+
+.cx code {
+	font-size: 0.92em;
+	overflow-wrap: anywhere;
+}
+
+.cx a {
+	color: var(--sl-color-text-accent);
+	text-decoration-thickness: 1px;
+	text-underline-offset: 0.2em;
+}
+
+.cx a:hover {
+	color: var(--celer-ink);
+}
+
+.cx-frame {
+	border: 1px solid var(--celer-border);
+	border-radius: var(--celer-radius-frame);
+	background: var(--celer-surface);
+	min-width: 0;
+}
+
+/* One row of controls above the chart it changes. */
+.cx-bar-top {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: end;
+	gap: 0.75rem 1.25rem;
+	padding: 0.875rem 1rem;
+	border-bottom: 1px solid var(--celer-border);
+}
+
+.cx-body {
+	padding: 1rem;
+}
+
+.cx-title {
+	color: var(--celer-ink);
+	font-weight: 600;
+	font-size: var(--sl-text-base);
+	line-height: 1.35;
+}
+
+.cx-note {
+	color: var(--celer-muted);
+	font-size: var(--sl-text-xs);
+	max-width: 42rem;
+}
+
+.cx-control {
+	display: grid;
+	gap: 0.25rem;
+	min-width: 0;
+	max-width: 100%;
+}
+
+.cx-control > .cx-control-label {
+	color: var(--celer-muted);
+	font-size: var(--sl-text-xs);
+}
+
+.cx-seg {
+	display: inline-flex;
+	flex-wrap: wrap;
+	max-width: 100%;
+	border: 1px solid var(--celer-border);
+	border-radius: var(--celer-radius);
+	background: var(--celer-ground);
+	padding: 2px;
+	gap: 2px;
+}
+
+.cx-seg button {
+	appearance: none;
+	border: 0;
+	background: transparent;
+	color: var(--celer-muted);
+	border-radius: 2px;
+	padding: 0.3125rem 0.6875rem;
+	font-size: var(--sl-text-xs);
+	font-weight: 500;
+	line-height: 1.35;
+	cursor: pointer;
+}
+
+.cx-seg button:hover {
+	color: var(--celer-ink);
+}
+
+.cx-seg button[aria-pressed='true'] {
+	background: var(--celer-cobalt-wash);
+	color: var(--celer-ink);
+	box-shadow: inset 0 0 0 1px var(--celer-cobalt);
+}
+
+.cx-select {
+	appearance: none;
+	max-width: 100%;
+	border: 1px solid var(--celer-border);
+	border-radius: var(--celer-radius);
+	background-color: var(--celer-ground);
+	background-image: linear-gradient(45deg, transparent 50%, var(--celer-muted) 50%),
+		linear-gradient(135deg, var(--celer-muted) 50%, transparent 50%);
+	background-position: right 0.9rem center, right 0.6rem center;
+	background-size: 0.3rem 0.3rem;
+	background-repeat: no-repeat;
+	color: var(--celer-ink);
+	padding: 0.375rem 2rem 0.375rem 0.6875rem;
+	font-size: var(--sl-text-xs);
+	line-height: 1.35;
+	cursor: pointer;
+}
+
+/* Controls do nothing without scripts; the default view is already in the page. */
+@media (scripting: none) {
+	.cx-control,
+	.cx-hint {
+		display: none;
+	}
+}
+
+@media (pointer: coarse) {
+	.cx-seg button,
+	.cx-select {
+		min-height: 2.5rem;
+	}
+}
+
+.cx-legend {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.25rem 1.125rem;
+	color: var(--celer-muted);
+	font-size: var(--sl-text-xs);
+}
+
+.cx-legend span {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.4375rem;
+}
+
+.cx-legend i {
+	width: 0.75rem;
+	height: 0.625rem;
+	border-radius: 1px;
+}
+
+.cx-c1 { background: var(--celer-cobalt); }
+.cx-c2 { background: var(--celer-amber); }
+.cx-c3 { background: var(--celer-teal); }
+.cx-rest { background: var(--celer-bar-rest); }
+.cx-compare { background: var(--celer-bar-compare); }
+
+/* A row is a button, so its numbers can be read by hover, focus or tap. */
+.cx-rows {
+	display: grid;
+	gap: 1px;
+}
+
+.cx-row {
+	appearance: none;
+	display: grid;
+	grid-template-columns: var(--cx-label) minmax(0, 1fr) var(--cx-value);
+	align-items: center;
+	gap: 0 0.75rem;
+	width: 100%;
+	min-height: 1.75rem;
+	border: 0;
+	border-radius: 2px;
+	padding: 0 0.375rem;
+	margin: 0;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	text-align: start;
+}
+
+button.cx-row {
+	cursor: pointer;
+}
+
+button.cx-row:hover,
+button.cx-row[aria-pressed='true'] {
+	background: var(--celer-recessed);
+}
+
+button.cx-row:focus-visible {
+	outline-offset: -2px;
+}
+
+.cx-name {
+	color: var(--celer-body);
+	overflow-wrap: anywhere;
+}
+
+.cx-value {
+	color: var(--celer-ink);
+	font-weight: 500;
+	text-align: end;
+	white-space: nowrap;
+}
+
+.cx-track {
+	position: relative;
+	display: flex;
+	align-items: center;
+	align-self: stretch;
+	border-inline-start: 1px solid var(--celer-border-strong);
+	background-image: linear-gradient(to right, transparent calc(100% - 1px), var(--celer-border) 0);
+	background-size: calc(100% / var(--cx-ticks)) 100%;
+}
+
+.cx-fill {
+	display: block;
+	flex: none;
+	width: var(--w, 0%);
+	height: 0.75rem;
+	transition: width 0.28s cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+.cx-fill:last-of-type {
+	border-radius: 0 2px 2px 0;
+}
+
+/* The gap between stacked parts is cut out of the first part, so lengths stay true. */
+.cx-fill:not(:last-of-type) {
+	mask: linear-gradient(#000, #000) left / max(40%, calc(100% - 2px)) 100% no-repeat;
+}
+
+.cx-axis {
+	display: grid;
+	grid-template-columns: var(--cx-label) minmax(0, 1fr) var(--cx-value);
+	gap: 0 0.75rem;
+	padding: 0.25rem 0.375rem 0;
+	color: var(--celer-muted);
+	font-size: var(--sl-text-2xs);
+}
+
+.cx-axis > span {
+	grid-column: 2;
+	display: flex;
+	justify-content: space-between;
+}
+
+.cx-axis > span > span {
+	width: 0;
+	display: flex;
+	justify-content: center;
+	white-space: nowrap;
+}
+
+/* The numbers behind the selected row. Its height does not change between rows. */
+.cx-readout {
+	display: grid;
+	grid-template-columns: minmax(9rem, 1.2fr) minmax(0, 5fr);
+	gap: 0.5rem 1rem;
+	align-items: center;
+	border-top: 1px solid var(--celer-border);
+	padding: 0.75rem 1rem;
+	background: var(--celer-recessed);
+	border-radius: 0 0 calc(var(--celer-radius-frame) - 1px) calc(var(--celer-radius-frame) - 1px);
+}
+
+.cx-readout-name {
+	color: var(--celer-ink);
+	font-weight: 600;
+}
+
+.cx-readout dl {
+	display: grid;
+	grid-template-columns: repeat(4, minmax(0, 1fr));
+	gap: 0.375rem 0.75rem;
+}
+
+.cx-readout dt {
+	color: var(--celer-muted);
+	font-size: var(--sl-text-2xs);
+	line-height: 1.3;
+}
+
+.cx-readout dd {
+	color: var(--celer-ink);
+	white-space: nowrap;
+}
+
+/* Full numbers. Wide tables scroll inside their own box, never the page. */
+.cx-scroll {
+	overflow-x: auto;
+	max-width: 100%;
+	position: relative;
+}
+
+.cx table {
+	width: 100%;
+	border-collapse: collapse;
+	font-size: var(--sl-text-xs);
+	line-height: 1.4;
+}
+
+.cx caption {
+	text-align: start;
+	color: var(--celer-muted);
+	font-size: var(--sl-text-xs);
+	padding: 0 0 0.5rem;
+}
+
+.cx :is(th, td) {
+	padding: 0.4375rem 0.625rem;
+	border-bottom: 1px solid var(--celer-border);
+	text-align: end;
+	white-space: nowrap;
+	font-weight: 400;
+}
+
+.cx tbody tr:last-child > * {
+	border-bottom: 0;
+}
+
+.cx thead th {
+	color: var(--celer-ink);
+	font-weight: 600;
+	border-bottom-color: var(--celer-border-strong);
+	vertical-align: bottom;
+}
+
+.cx :is(th, td):first-child {
+	text-align: start;
+	padding-inline-start: 0.375rem;
+}
+
+.cx tbody th {
+	color: var(--celer-ink);
+}
+
+.cx tbody tr:hover > *,
+.cx tr[data-celer] > * {
+	background: var(--celer-recessed);
+}
+
+.cx tr[data-celer] > * {
+	font-weight: 600;
+	color: var(--celer-ink);
+}
+
+.cx thead button {
+	appearance: none;
+	border: 0;
+	background: none;
+	color: inherit;
+	font: inherit;
+	padding: 0;
+	cursor: pointer;
+	text-align: inherit;
+}
+
+.cx thead button:hover {
+	color: var(--celer-cobalt);
+}
+
+.cx thead button::after {
+	content: '';
+	display: inline-block;
+	width: 0.4375rem;
+	height: 0.3125rem;
+	margin-inline-start: 0.3125rem;
+	vertical-align: 0.125rem;
+	background: currentColor;
+	clip-path: polygon(0 0, 100% 0, 50% 100%);
+	opacity: 0.25;
+}
+
+.cx thead [aria-sort] button::after {
+	opacity: 1;
+}
+
+.cx thead [aria-sort='ascending'] button::after {
+	transform: scaleY(-1);
+}
+
+@container (max-width: 34rem) {
+	.cx-row,
+	.cx-axis {
+		--cx-label: 6.75rem;
+		--cx-value: 3.75rem;
+		gap: 0 0.5rem;
+	}
+
+	.cx-readout {
+		grid-template-columns: minmax(0, 1fr);
+		padding: 0.625rem 0.75rem;
+	}
+
+	.cx-readout dl {
+		gap: 0.25rem 0.5rem;
+		font-size: var(--sl-text-xs);
+	}
+
+	.cx-bar-top,
+	.cx-body {
+		padding-inline: 0.75rem;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.cx-fill {
+		transition: none;
+	}
+}
+
+/* Windows high contrast drops backgrounds; bars are data, so keep them. */
+@media (forced-colors: active) {
+	.cx-fill,
+	.cx-legend i {
+		forced-color-adjust: none;
+	}
+
+	.cx-seg button[aria-pressed='true'] {
+		outline: 2px solid Highlight;
+	}
+}
+
+@media print {
+	.cx-control,
+	.cx-hint {
+		display: none;
+	}
+}

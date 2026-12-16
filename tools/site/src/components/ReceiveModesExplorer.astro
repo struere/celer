@@ -1,0 +1,352 @@
+---
+import type { BaselineRow, BenchMode, BenchmarksData } from '../lib/types';
+
+interface Props {
+	data: BenchmarksData;
+}
+
+const { data } = Astro.props;
+const modes: BenchMode[] = ['native', 'interpreted'];
+const whole = (n: number) => Math.round(n).toLocaleString('en-US');
+
+function row(mode: BenchMode, test: string): BaselineRow {
+	const found = data.baseline.find((r) => r.suite === 'receive' && r.mode === mode && r.test === test);
+	if (!found) throw new Error(`baseline has no receive/${mode}/${test} row`);
+	return found;
+}
+
+/** Two modes use the same schema, so the one that also reads fields says so. */
+const readsFields = (test: string) => test.includes('+get');
+
+/** Summaries may use Markdown backticks. */
+const parts = (text: string) => text.split('`').map((value, i) => ({ value, code: i % 2 === 1 }));
+
+// One scale for each measure, shared by both Luau modes, so switching shows the real change.
+const every = data.receiveModes.flatMap((m) => modes.map((mode) => row(mode, m.test)));
+const round = (n: number) => {
+	const unit = 10 ** Math.floor(Math.log10(Math.max(n, 1)));
+	return Math.ceil(n / unit) * unit;
+};
+const timeScale = round(Math.max(...every.map((r) => Math.max(r.median_ms, r.encode_ms + r.decode_ms))));
+const allocScale = round(Math.max(...every.map((r) => r.alloc_kb_per_frame)));
+const share = (value: number, scale: number) => `--w:${((value / scale) * 100).toFixed(2)}%`;
+
+type Cell = [encode: number, decode: number, median: number, alloc: number];
+const payload = {
+	timeScale,
+	allocScale,
+	modes: Object.fromEntries(
+		modes.map((mode) => [
+			mode,
+			Object.fromEntries(
+				data.receiveModes.map((m): [string, Cell] => {
+					const r = row(mode, m.test);
+					return [m.test, [r.encode_ms, r.decode_ms, r.median_ms, r.alloc_kb_per_frame]];
+				})
+			),
+		])
+	),
+};
+const json = JSON.stringify(payload).replace(/</g, '\\u003c');
+---
+
+<div class="cx receive-explorer not-content" data-receive-explorer data-mode="native">
+	<div class="cx-frame">
+		<div class="cx-bar-top">
+			<div class="cx-control">
+				<span class="cx-control-label">Luau mode</span>
+				<div class="cx-seg" role="group" aria-label="Luau mode">
+					<button type="button" data-set-mode="native" aria-pressed="true">@native</button>
+					<button type="button" data-set-mode="interpreted" aria-pressed="false">Interpreted</button>
+				</div>
+			</div>
+		</div>
+		<div class="cx-body">
+			<p class="cx-title">Receiving 100 entities, 250 messages a frame</p>
+			<p class="cx-note">Lower is better for both. Switching mode keeps the same two scales.</p>
+			<div class="cx-legend">
+				<span><i class="cx-c1"></i>Encode</span>
+				<span><i class="cx-c2"></i>Decode</span>
+				<span><i class="cx-c3"></i>Allocated</span>
+			</div>
+			<table>
+				<caption class="sr-only">Frame time and allocation for each receive mode</caption>
+				<thead>
+					<tr>
+						<th scope="col">Schema</th>
+						<th scope="col">Frame time, ms</th>
+						<th scope="col">Allocated, KB/frame</th>
+					</tr>
+				</thead>
+				<tbody>
+					{
+						data.receiveModes.map((m) => {
+							const r = row('native', m.test);
+							return (
+								<tr data-test={m.test}>
+									<th scope="row">
+										<code>{m.schema}{readsFields(m.test) && ' + get'}</code>
+										<span class="cx-note">
+											{parts(m.summary).map((s) => (s.code ? <code>{s.value}</code> : s.value))}
+										</span>
+									</th>
+									<td>
+										<span class="measure">
+											<span class="measure-name" aria-hidden="true">
+												Time
+											</span>
+											<span class="cx-track" aria-hidden="true">
+												<span class="cx-fill cx-c1" data-enc style={share(r.encode_ms, timeScale)} />
+												<span class="cx-fill cx-c2" data-dec style={share(r.decode_ms, timeScale)} />
+											</span>
+											<span class="cx-value">
+												<span data-median>{r.median_ms.toFixed(2)}</span> ms
+											</span>
+										</span>
+									</td>
+									<td>
+										<span class="measure">
+											<span class="measure-name" aria-hidden="true">
+												Allocated
+											</span>
+											<span class="cx-track" aria-hidden="true">
+												<span
+													class="cx-fill cx-c3"
+													data-kb
+													style={share(r.alloc_kb_per_frame, allocScale)}
+												/>
+											</span>
+											<span class="cx-value">
+												<span data-alloc>{whole(r.alloc_kb_per_frame)}</span> KB
+											</span>
+										</span>
+									</td>
+								</tr>
+							);
+						})
+					}
+				</tbody>
+			</table>
+			<p class="cx-note strings">
+				Interpreted <code>Data.refilled</code> also makes one short-lived string a message for this
+				schema, about 150 KB a frame, which the allocation sample does not show.
+			</p>
+		</div>
+		<div class="opt-in">
+			<div>
+				<p class="cx-title">Generated codecs, opt-in since v0.3.0</p>
+				<p>
+					With <code>Config.CompiledCodecs</code>, <code>Data.refilled</code> takes 1.095 ms in
+					<code>luneblox</code> and 1.021 ms in <code>lune</code>, <code>@native</code> with a 64 MB
+					heap. The wire format does not change.
+				</p>
+			</div>
+			<div>
+				<p class="cx-title">Several fields from a view</p>
+				<p>
+					<code>view:each</code> yields rows without making a table for each. Reading all six fields
+					this way cuts decode time by 65.8% to 72.3% compared with <code>view:get</code>.
+				</p>
+			</div>
+			<p class="links">
+				Read how to <a href="/api/#receive-modes">choose a receive mode</a> or the
+				<a href="/design/">design notes</a>.
+			</p>
+		</div>
+	</div>
+	<p class="sr-only" role="status" data-status></p>
+	<script is:inline type="application/json" data-payload set:html={json} />
+</div>
+
+<style>
+	.cx-legend {
+		margin-top: 0.5rem;
+	}
+
+	.receive-explorer table {
+		margin-top: 0.75rem;
+		table-layout: fixed;
+	}
+
+	.receive-explorer :is(th, td) {
+		text-align: start;
+		white-space: normal;
+		vertical-align: middle;
+		padding: 0.625rem 0.75rem 0.625rem 0;
+	}
+
+	.receive-explorer :is(th, td):first-child {
+		width: 38%;
+		padding-inline-start: 0;
+	}
+
+	.receive-explorer :is(th, td):last-child {
+		padding-inline-end: 0;
+	}
+
+	.receive-explorer tbody tr:hover > * {
+		background: transparent;
+	}
+
+	.receive-explorer tbody th > code {
+		display: block;
+		font-weight: 500;
+		font-size: var(--sl-text-sm);
+	}
+
+	.receive-explorer tbody th > .cx-note {
+		display: block;
+	}
+
+	.measure {
+		--cx-value: 4.25rem;
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) var(--cx-value);
+		align-items: center;
+		gap: 0 0.5rem;
+	}
+
+	.measure .cx-track {
+		background-image: none;
+		height: 1.5rem;
+	}
+
+	.measure-name {
+		display: none;
+	}
+
+	p.strings {
+		margin-top: 0.75rem;
+	}
+
+	.opt-in {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 1rem 2rem;
+		border-top: 1px solid var(--celer-border);
+		background: var(--celer-recessed);
+		border-radius: 0 0 calc(var(--celer-radius-frame) - 1px) calc(var(--celer-radius-frame) - 1px);
+		padding: 1rem;
+	}
+
+	.opt-in .cx-title {
+		font-size: var(--sl-text-sm);
+		margin-bottom: 0.25rem;
+	}
+
+	.opt-in p {
+		text-wrap: pretty;
+	}
+
+	.links {
+		grid-column: 1 / -1;
+	}
+
+	:global(:root[data-theme='light']) .links a {
+		color: var(--celer-cobalt-hover);
+	}
+
+	@container (max-width: 34rem) {
+		.receive-explorer thead {
+			position: absolute;
+			width: 1px;
+			height: 1px;
+			overflow: hidden;
+			clip-path: inset(50%);
+		}
+
+		.receive-explorer :is(tr, th, td),
+		.receive-explorer :is(th, td):first-child {
+			display: block;
+			width: auto;
+			border: 0;
+			padding: 0;
+		}
+
+		.receive-explorer tbody tr {
+			border-bottom: 1px solid var(--celer-border);
+			padding-block: 0.75rem;
+		}
+
+		.receive-explorer tbody tr:last-child {
+			border-bottom: 0;
+		}
+
+		.measure {
+			grid-template-columns: 4rem minmax(0, 1fr) var(--cx-value);
+		}
+
+		.measure-name {
+			display: block;
+			color: var(--celer-muted);
+			font-size: var(--sl-text-xs);
+		}
+
+		.opt-in {
+			grid-template-columns: minmax(0, 1fr);
+		}
+	}
+</style>
+
+<script>
+	type Cell = [encode: number, decode: number, median: number, alloc: number];
+
+	interface Payload {
+		timeScale: number;
+		allocScale: number;
+		modes: Record<string, Record<string, Cell>>;
+	}
+
+	function setup(root: HTMLElement) {
+		const source = root.querySelector('script[data-payload]')?.textContent;
+		if (!source) return;
+		const payload = JSON.parse(source) as Payload;
+		const buttons = [...root.querySelectorAll<HTMLButtonElement>('[data-set-mode]')];
+		const rows = [...root.querySelectorAll<HTMLElement>('[data-test]')];
+		const status = root.querySelector('[data-status]');
+
+		function show(mode: string) {
+			const cells = payload.modes[mode];
+			if (!cells) return;
+			root.dataset.mode = mode;
+			for (const button of buttons) {
+				button.setAttribute('aria-pressed', String(button.dataset.setMode === mode));
+			}
+			for (const row of rows) {
+				const cell = cells[row.dataset.test ?? ''];
+				if (!cell) continue;
+				const [encode, decode, median, alloc] = cell;
+				const width = (selector: string, part: number, scale: number) =>
+					row
+						.querySelector<HTMLElement>(selector)
+						?.style.setProperty('--w', `${((part / scale) * 100).toFixed(2)}%`);
+				const text = (selector: string, value: string) => {
+					const target = row.querySelector(selector);
+					if (target) target.textContent = value;
+				};
+				width('[data-enc]', encode, payload.timeScale);
+				width('[data-dec]', decode, payload.timeScale);
+				width('[data-kb]', alloc, payload.allocScale);
+				text('[data-median]', median.toFixed(2));
+				text('[data-alloc]', Math.round(alloc).toLocaleString('en-US'));
+			}
+			if (status) {
+				status.textContent = `Showing ${mode === 'native' ? '@native' : 'interpreted'} results.`;
+			}
+		}
+
+		for (const button of buttons) {
+			button.addEventListener('click', () => show(button.dataset.setMode ?? 'native'));
+		}
+	}
+
+	function init() {
+		for (const root of document.querySelectorAll<HTMLElement>('[data-receive-explorer]')) {
+			if (root.dataset.bound) continue;
+			root.dataset.bound = 'true';
+			setup(root);
+		}
+	}
+	init();
+	document.addEventListener('astro:page-load', init);
+</script>

@@ -1,0 +1,1047 @@
+#!/usr/bin/env node
+// Builds the generated inputs of the documentation site from the repository's
+// own Markdown, CSV and Luau files. Nothing generated is committed; run it
+// before `astro dev` or `astro build` (see the scripts in package.json).
+//
+//   src/content/docs/       pages (plain .md, three .mdx)
+//   src/content/fragments/  plain .md bodies that pages embed through MdFragment
+//   src/data/*.json         benchmark, quick-start and example data
+//
+// Fragments and pages that carry Luau prose are plain .md on purpose: in MDX a
+// bare `<A>` or `{ Entity }` is parsed as JSX. The .mdx pages only hold text
+// written in this file and are checked for stray `{` and `<`.
+//
+// Every expectation is checked. A missing section, CSV row, Studio row, an
+// inconsistent `rounds`/`frames`, a mismatch between the README and DESIGN.md
+// Studio tables, or a relative link to a file that does not exist throws, and
+// the process exits 1 with the reason.
+
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const SITE_DIR = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
+const ROOT = path.resolve(SITE_DIR, '../..');
+const REPO_URL = 'https://gitlab.com/adiont/iterum/celer';
+const BLOB_URL = `${REPO_URL}/-/blob/main/`;
+const TREE_URL = `${REPO_URL}/-/tree/main/`;
+const VERBOSE = process.argv.includes('--verbose');
+
+// The release the multi-library CSV was recorded for (rivals.csv has no version column).
+const RIVALS_VERSION = '0.2.2';
+// The Celer version of the Studio session in the README's Performance table.
+const STUDIO_VERSION = '0.1.2';
+
+// ---------------------------------------------------------------------------
+// Small utilities
+// ---------------------------------------------------------------------------
+
+function fail(message) {
+	throw new Error(message);
+}
+
+function assert(condition, message) {
+	if (!condition) fail(message);
+}
+
+function readText(rel) {
+	const abs = path.join(ROOT, rel);
+	assert(existsSync(abs), `missing input file: ${rel}`);
+	return readFileSync(abs, 'utf8').replace(/^﻿/, '').replace(/\r\n?/g, '\n');
+}
+
+function ensureDir(abs) {
+	mkdirSync(abs, { recursive: true });
+}
+
+function writeOut(abs, text) {
+	ensureDir(path.dirname(abs));
+	writeFileSync(abs, text.endsWith('\n') ? text : `${text}\n`);
+}
+
+function writeJson(rel, data) {
+	writeOut(path.join(SITE_DIR, rel), JSON.stringify(data, null, 2));
+}
+
+function median(values) {
+	const sorted = [...values].sort((a, b) => a - b);
+	const mid = sorted.length >> 1;
+	return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+function mean(values) {
+	return values.reduce((a, b) => a + b, 0) / values.length;
+}
+
+function num(text, what) {
+	const value = Number(String(text).replace(/,/g, ''));
+	assert(Number.isFinite(value), `${what}: "${text}" is not a number`);
+	return value;
+}
+
+// ---------------------------------------------------------------------------
+// Markdown structure (fence-aware)
+// ---------------------------------------------------------------------------
+
+const FENCE = /^(\s*(?:>\s?)*)(`{3,}|~{3,})(.*)$/;
+const HEADING = /^ {0,3}(#{1,6})[ \t]+(.+?)[ \t]*$/;
+
+/** kind per line: 'text', 'open' (opening fence), 'code', 'close' (closing fence). */
+function classify(lines) {
+	const kinds = new Array(lines.length);
+	let open = null;
+	for (let i = 0; i < lines.length; i++) {
+		const m = FENCE.exec(lines[i]);
+		if (!open) {
+			if (m && !(m[2][0] === '`' && m[3].includes('`'))) {
+				open = { ch: m[2][0], len: m[2].length };
+				kinds[i] = 'open';
+			} else {
+				kinds[i] = 'text';
+			}
+		} else if (m && m[2][0] === open.ch && m[2].length >= open.len && m[3].trim() === '') {
+			open = null;
+			kinds[i] = 'close';
+		} else {
+			kinds[i] = 'code';
+		}
+	}
+	assert(open === null, 'unterminated code fence');
+	return kinds;
+}
+
+function headingsOf(lines) {
+	const kinds = classify(lines);
+	const out = [];
+	for (let i = 0; i < lines.length; i++) {
+		if (kinds[i] !== 'text') continue;
+		const m = HEADING.exec(lines[i]);
+		if (m) out.push({ index: i, level: m[1].length, text: m[2].replace(/\s+#+\s*$/, '').trim() });
+	}
+	return out;
+}
+
+/** The text of a heading as the browser sees it, which is what the id is made from. */
+function headingPlainText(text) {
+	return text
+		.replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+		.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+		.replace(/`/g, '')
+		.replace(/[*]/g, '')
+		.replace(/<[^>]+>/g, '');
+}
+
+/** github-slugger, as Astro's heading ids use it. */
+function slugify(text) {
+	return headingPlainText(text)
+		.toLowerCase()
+		.replace(/[^\p{L}\p{M}\p{N}\p{Pc}\- ]/gu, '')
+		.replace(/ /g, '-');
+}
+
+function slugSetOf(markdown) {
+	const seen = new Map();
+	const slugs = new Set();
+	for (const h of headingsOf(markdown.split('\n'))) {
+		const base = slugify(h.text);
+		const count = seen.get(base) ?? 0;
+		seen.set(base, count + 1);
+		slugs.add(count === 0 ? base : `${base}-${count}`);
+	}
+	return slugs;
+}
+
+/** Lines of the section with exactly this heading, up to the next heading of the same or a higher level. */
+function section(markdown, level, matcher, label) {
+	const lines = markdown.split('\n');
+	const heads = headingsOf(lines);
+	const found = heads.filter((h) => h.level === level && (typeof matcher === 'string' ? h.text === matcher : matcher(h.text)));
+	assert(found.length === 1, `expected exactly one ${'#'.repeat(level)} section "${label ?? matcher}", found ${found.length}`);
+	const head = found[0];
+	const next = heads.find((h) => h.index > head.index && h.level <= level);
+	const end = next ? next.index : lines.length;
+	return { title: head.text, level, body: trimBlank(lines.slice(head.index + 1, end)).join('\n') };
+}
+
+function trimBlank(lines) {
+	let a = 0;
+	let b = lines.length;
+	while (a < b && lines[a].trim() === '') a++;
+	while (b > a && lines[b - 1].trim() === '') b--;
+	return lines.slice(a, b);
+}
+
+/** Removes the single leading `# Title` line. The page title comes from frontmatter. */
+function stripH1(markdown, file) {
+	const lines = markdown.split('\n');
+	let first = 0;
+	while (first < lines.length && lines[first].trim() === '') first++;
+	assert(/^# \S/.test(lines[first] ?? ''), `${file} does not start with a "# Title" line`);
+	const rest = lines.slice(first + 1);
+	const others = headingsOf(rest).filter((h) => h.level === 1);
+	assert(others.length === 0, `${file} has a second level-1 heading: "${others[0]?.text}"`);
+	return trimBlank(rest).join('\n');
+}
+
+/** First fenced blocks of a section: [{ info, code }]. */
+function fencedBlocks(markdown) {
+	const lines = markdown.split('\n');
+	const kinds = classify(lines);
+	const blocks = [];
+	let current = null;
+	for (let i = 0; i < lines.length; i++) {
+		if (kinds[i] === 'open') {
+			current = { info: FENCE.exec(lines[i])[3].trim(), lines: [], start: i };
+		} else if (kinds[i] === 'code') {
+			current.lines.push(lines[i]);
+		} else if (kinds[i] === 'close') {
+			blocks.push({ info: current.info, code: current.lines.join('\n'), start: current.start, end: i });
+			current = null;
+		}
+	}
+	return { blocks, lines };
+}
+
+// ---------------------------------------------------------------------------
+// Link rewriting
+// ---------------------------------------------------------------------------
+
+// Repository files that have a page of their own on the site.
+const SITE_ROUTES = {
+	'docs/API.md': '/api/',
+	'docs/DESIGN.md': '/design/',
+	'docs/SCHEMA_CHECK.md': '/schema-check/',
+	'docs/UPGRADING.md': '/upgrading/',
+	'examples/player-state/README.md': '/example/',
+	'CHANGELOG.md': '/changelog/',
+};
+
+// What a link whose label is just the file path reads as on the site.
+const FRIENDLY_LABELS = {
+	'docs/API.md': 'the API reference',
+	'docs/DESIGN.md': 'the design notes',
+	'docs/SCHEMA_CHECK.md': 'the schema check guide',
+	'docs/UPGRADING.md': 'the upgrade guide',
+	'examples/player-state/README.md': 'the player-state example',
+	'CHANGELOG.md': 'the changelog',
+};
+
+const slugCache = new Map();
+function slugsOfFile(rel) {
+	if (!slugCache.has(rel)) slugCache.set(rel, slugSetOf(readText(rel)));
+	return slugCache.get(rel);
+}
+
+const rewrittenLinks = [];
+
+/**
+ * Rewrites one link target. `ctx.srcFile` is the repo-relative path of the file
+ * the text came from, `ctx.anchorBase` the route that pure `#anchor` links should
+ * point at when the text is embedded in a page other than its own (fragments).
+ */
+function rewriteTarget(raw, ctx) {
+	if (/^(?:https?:|mailto:|tel:)/i.test(raw) || raw.startsWith('//')) return raw;
+
+	if (raw.startsWith('#')) {
+		const anchor = raw.slice(1);
+		if (anchor) {
+			assert(slugsOfFile(ctx.srcFile).has(anchor), `${ctx.srcFile}: link "${raw}" points at a heading that does not exist`);
+		}
+		return ctx.anchorBase ? `${ctx.anchorBase}${raw}` : raw;
+	}
+
+	const hash = raw.indexOf('#');
+	const rel = hash < 0 ? raw : raw.slice(0, hash);
+	const anchor = hash < 0 ? '' : raw.slice(hash + 1);
+	assert(rel !== '', `${ctx.srcFile}: empty link target "${raw}"`);
+	assert(!/^[a-z][a-z0-9+.-]*:/i.test(rel), `${ctx.srcFile}: unsupported link scheme in "${raw}"`);
+
+	const resolved = path.posix.normalize(path.posix.join(path.posix.dirname(ctx.srcFile), decodeURI(rel)));
+	assert(!resolved.startsWith('..') && !path.posix.isAbsolute(resolved), `${ctx.srcFile}: link "${raw}" leaves the repository`);
+	const abs = path.join(ROOT, resolved);
+	assert(existsSync(abs), `${ctx.srcFile}: link "${raw}" points at ${resolved}, which does not exist`);
+
+	const route = SITE_ROUTES[resolved];
+	if (route) {
+		if (anchor) assert(slugsOfFile(resolved).has(anchor), `${ctx.srcFile}: link "${raw}" points at "#${anchor}", which is not a heading of ${resolved}`);
+		return anchor ? `${route}#${anchor}` : route;
+	}
+
+	const isDir = statSync(abs).isDirectory();
+	return `${isDir ? TREE_URL : BLOB_URL}${resolved}${anchor ? `#${anchor}` : ''}`;
+}
+
+const LINK = /(!?)\[((?:[^\[\]]|\[[^\]]*\])*)\]\(\s*(<[^>]*>|[^)\s]*)(\s+(?:"[^"]*"|'[^']*'))?\s*\)/g;
+
+/** Replaces inline code spans by placeholders so that nothing inside them is rewritten. */
+function maskCode(line) {
+	const spans = [];
+	let out = '';
+	let i = 0;
+	while (i < line.length) {
+		if (line[i] !== '`') {
+			out += line[i++];
+			continue;
+		}
+		let n = 0;
+		while (line[i + n] === '`') n++;
+		let found = -1;
+		let j = i + n;
+		while (j < line.length) {
+			const k = line.indexOf('`', j);
+			if (k < 0) break;
+			let m = 0;
+			while (line[k + m] === '`') m++;
+			if (m === n) {
+				found = k;
+				break;
+			}
+			j = k + m;
+		}
+		if (found < 0) {
+			out += line.slice(i, i + n);
+			i += n;
+		} else {
+			spans.push(line.slice(i, found + n));
+			out += `\u0000${spans.length - 1}\u0000`;
+			i = found + n;
+		}
+	}
+	return { out, spans };
+}
+
+function unmask(text, spans) {
+	return text.replace(/\u0000(\d+)\u0000/g, (_, k) => spans[Number(k)]);
+}
+
+function rewriteLinksInLine(line, ctx) {
+	const refDef = /^(\s{0,3}\[[^\]]+\]:\s*)(\S+)(.*)$/.exec(line);
+	assert(!refDef || /^(?:https?:|mailto:)/i.test(refDef[2]), `${ctx.srcFile}: reference-style link definitions are not supported: ${line.trim()}`);
+
+	const { out, spans } = maskCode(line);
+	const replaced = out.replace(LINK, (match, bang, label, rawTarget, title, offset) => {
+		let target = rawTarget;
+		const angled = target.startsWith('<');
+		if (angled) target = target.slice(1, -1);
+		if (bang) {
+			assert(/^(?:https?:|data:)/i.test(target), `${ctx.srcFile}: relative image "${target}" is not supported`);
+			return match;
+		}
+		const next = rewriteTarget(target, ctx);
+		if (next === target) return match;
+
+		let text = unmask(label, spans);
+		const bare = target.split('#')[0];
+		const normalized = path.posix.normalize(path.posix.join(path.posix.dirname(ctx.srcFile), bare));
+		if (text.trim() === bare && FRIENDLY_LABELS[normalized]) {
+			let friendly = FRIENDLY_LABELS[normalized];
+			const prefix = out.slice(0, offset).replace(/^\s*(?:[-*+]\s+|>\s*|\d+\.\s+)*/, '');
+			if (prefix === '' || /[.!?]\s+$/.test(prefix)) friendly = friendly[0].toUpperCase() + friendly.slice(1);
+			text = friendly;
+		}
+		rewrittenLinks.push(`${ctx.srcFile}: ${target} -> ${next}  [${text}]`);
+		return `[${text}](${next}${title ?? ''})`;
+	});
+	return unmask(replaced, spans);
+}
+
+/**
+ * The transformation applied to everything that is emitted: links to site
+ * routes or to GitLab, `lua` fences become `luau`, headings move by `shift`.
+ */
+function transform(markdown, ctx) {
+	const lines = markdown.split('\n');
+	const kinds = classify(lines);
+	const shift = ctx.shift ?? 0;
+	for (let i = 0; i < lines.length; i++) {
+		if (kinds[i] === 'open') {
+			const m = FENCE.exec(lines[i]);
+			const words = m[3].trim().split(/\s+/);
+			if (words[0] === 'lua') {
+				words[0] = 'luau';
+				lines[i] = `${m[1]}${m[2]}${words.join(' ')}`;
+			}
+		} else if (kinds[i] === 'text') {
+			const h = HEADING.exec(lines[i]);
+			if (h && shift !== 0) {
+				const level = h[1].length + shift;
+				assert(level >= 1 && level <= 6, `${ctx.srcFile}: heading "${h[2]}" would move to level ${level}`);
+				lines[i] = `${'#'.repeat(level)} ${h[2]}`;
+			}
+			lines[i] = rewriteLinksInLine(lines[i], ctx);
+		}
+	}
+	return lines.join('\n');
+}
+
+/** Plain text of one paragraph of Markdown, for JSON fields that are shown as text. */
+function plainText(markdown) {
+	return markdown
+		.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+		.replace(/`/g, '')
+		.replace(/\s+/g, ' ')
+		.trim();
+}
+
+// ---------------------------------------------------------------------------
+// Frontmatter and page assembly
+// ---------------------------------------------------------------------------
+
+function frontmatter({ title, description, template, toc }) {
+	const lines = ['---', `title: ${JSON.stringify(title)}`, `description: ${JSON.stringify(description)}`];
+	if (template) lines.push(`template: ${template}`);
+	lines.push('editUrl: false');
+	if (toc) lines.push(`tableOfContents: { minHeadingLevel: ${toc.min}, maxHeadingLevel: ${toc.max} }`);
+	lines.push('---', '');
+	return lines.join('\n');
+}
+
+/**
+ * MDX parses `{` and `<` as JSX. The .mdx pages are written in this file, so
+ * check that nothing but component lines and code carries them.
+ */
+function assertMdxSafe(name, text) {
+	const lines = text.replace(/^---\n[\s\S]*?\n---\n/, '').split('\n');
+	const kinds = classify(lines);
+	lines.forEach((line, i) => {
+		if (kinds[i] !== 'text') return;
+		if (/^\s*(?:import\s|<\/?[A-Z][A-Za-z]*[\s/>])/.test(line)) return;
+		const prose = maskCode(line).out;
+		assert(!/[{}<]/.test(prose), `${name}:${i + 1}: raw "{", "}" or "<" in MDX prose: ${line.trim()}`);
+	});
+}
+
+function mdxEscape(text) {
+	return text.replace(/[{}<>]/g, (c) => `\\${c}`);
+}
+
+// ---------------------------------------------------------------------------
+// Data: benchmarks.json
+// ---------------------------------------------------------------------------
+
+function parseCsv(text, file) {
+	const rows = [];
+	let row = [];
+	let field = '';
+	let quoted = false;
+	for (let i = 0; i < text.length; i++) {
+		const c = text[i];
+		if (quoted) {
+			if (c === '"' && text[i + 1] === '"') {
+				field += '"';
+				i++;
+			} else if (c === '"') {
+				quoted = false;
+			} else {
+				field += c;
+			}
+		} else if (c === '"') {
+			quoted = true;
+		} else if (c === ',') {
+			row.push(field);
+			field = '';
+		} else if (c === '\n') {
+			row.push(field);
+			rows.push(row);
+			row = [];
+			field = '';
+		} else {
+			field += c;
+		}
+	}
+	if (field !== '' || row.length) {
+		row.push(field);
+		rows.push(row);
+	}
+	assert(rows.length > 1, `${file} is empty`);
+	const header = rows[0];
+	return rows.slice(1).map((cells, n) => {
+		assert(cells.length === header.length, `${file}: line ${n + 2} has ${cells.length} fields, expected ${header.length}`);
+		return Object.fromEntries(header.map((name, i) => [name, cells[i]]));
+	});
+}
+
+const WORKLOADS = [
+	{ name: 'Booleans', description: '1,000 booleans in one array.' },
+	{ name: 'Entities', description: '100 structs of six u8 fields each.' },
+	{ name: 'Strings', description: '300 strings of 4 to 16 letters.' },
+	{ name: 'Numbers', description: '1,000 u8 numbers in one array.' },
+	{ name: 'Dict', description: 'A map of 200 words to u8 values.' },
+	{ name: 'Vectors', description: '100 Vector3F32 values.' },
+];
+
+const RECEIVE_MODES = [
+	{ test: 'Entities (AoS)', schema: '{ Entity }', summary: 'A new array of new tables on every receive.' },
+	{ test: 'Entities (refilled)', schema: 'Data.refilled({ Entity })', summary: 'The same tables, refilled in place: copy what you keep.' },
+	{ test: 'Entities (view)', schema: 'Data.view(Entity)', summary: 'A read-only view of the buffer; nothing is decoded until you ask.' },
+	{ test: 'Entities (view+get)', schema: 'Data.view(Entity)', summary: 'The same view, reading one field of each row with view:get.' },
+	{ test: 'Entities (columns)', schema: 'Data.columns(Entity)', summary: 'One array per field, which is a different wire format.' },
+];
+
+const DISPLAY_NAMES = { QuickNetSquaredNew: 'QuickNet²' };
+const displayName = (id) => DISPLAY_NAMES[id] ?? id;
+
+function readVersion() {
+	const m = /\bVERSION\s*=\s*"([^"]+)"/.exec(readText('src/init.luau'));
+	assert(m, 'src/init.luau has no VERSION = "..."');
+	return m[1];
+}
+
+function buildBaseline() {
+	const rows = parseCsv(readText('benchmarks/results/baseline.csv'), 'baseline.csv');
+	const numeric = ['frames', 'median_ms', 'p10_ms', 'p90_ms', 'encode_ms', 'decode_ms', 'fps', 'bytes_per_msg', 'alloc_kb_per_frame'];
+	const baseline = rows.map((r, n) => {
+		assert(['core', 'receive', 'fivearg'].includes(r.suite), `baseline.csv row ${n + 2}: unknown suite "${r.suite}"`);
+		assert(['interpreted', 'native'].includes(r.mode), `baseline.csv row ${n + 2}: unknown mode "${r.mode}"`);
+		const out = { suite: r.suite, mode: r.mode, test: r.test };
+		for (const key of numeric) out[key] = num(r[key], `baseline.csv row ${n + 2} ${key}`);
+		return out;
+	});
+	for (const mode of ['interpreted', 'native']) {
+		for (const w of WORKLOADS) {
+			assert(baseline.some((r) => r.suite === 'core' && r.mode === mode && r.test === w.name), `baseline.csv has no core ${mode} ${w.name} row`);
+		}
+		for (const m of RECEIVE_MODES) {
+			assert(baseline.some((r) => r.suite === 'receive' && r.mode === mode && r.test === m.test), `baseline.csv has no receive ${mode} ${m.test} row`);
+		}
+		assert(baseline.some((r) => r.suite === 'fivearg' && r.mode === mode), `baseline.csv has no fivearg ${mode} row`);
+	}
+	return baseline;
+}
+
+function buildRivals() {
+	const rows = parseCsv(readText('benchmarks/results/rivals.csv'), 'rivals.csv');
+	const numeric = ['rounds', 'frames', 'fire_ms', 'fire_p99', 'flush_ms', 'flush_p99', 'decode_ms', 'decode_p99', 'total_ms', 'total_p99', 'fps', 'bytes_per_msg', 'zstd_bytes_per_msg'];
+	const out = rows.map((r, n) => {
+		assert(['interpreted', 'native'].includes(r.mode), `rivals.csv row ${n + 2}: unknown mode "${r.mode}"`);
+		assert(WORKLOADS.some((w) => w.name === r.test), `rivals.csv row ${n + 2}: unknown test "${r.test}"`);
+		const row = { lib: r.lib, displayName: displayName(r.lib), mode: r.mode, test: r.test, status: r.status };
+		for (const key of numeric) {
+			// A skipped row has empty cells; they read as 0 and `status` says why.
+			row[key] = r[key] === '' && r.status !== 'ok' ? 0 : num(r[key], `rivals.csv row ${n + 2} ${key}`);
+		}
+		row.same = r.same;
+		row.error = r.error;
+		return row;
+	});
+
+	const ok = out.filter((r) => r.status === 'ok');
+	assert(ok.length > 0, 'rivals.csv has no ok rows');
+	const rounds = new Set(ok.map((r) => r.rounds));
+	const frames = new Set(ok.map((r) => r.frames));
+	assert(rounds.size === 1, `rivals.csv: rounds differ between ok rows (${[...rounds].join(', ')})`);
+	assert(frames.size === 1, `rivals.csv: frames differ between ok rows (${[...frames].join(', ')})`);
+
+	const ids = [];
+	for (const r of out) if (!ids.includes(r.lib)) ids.push(r.lib);
+	assert(ids.includes('Celer') && ids.includes('Roblox'), 'rivals.csv needs Celer and Roblox rows');
+	for (const id of ids) {
+		for (const mode of ['interpreted', 'native']) {
+			const have = out.filter((r) => r.lib === id && r.mode === mode).map((r) => r.test);
+			assert(have.length === WORKLOADS.length && WORKLOADS.every((w) => have.includes(w.name)), `rivals.csv: ${id} (${mode}) does not have exactly the six workloads`);
+		}
+	}
+	for (const w of WORKLOADS) {
+		for (const mode of ['interpreted', 'native']) {
+			assert(ok.some((r) => r.lib === 'Celer' && r.mode === mode && r.test === w.name), `rivals.csv: Celer ${mode} ${w.name} is not ok`);
+		}
+	}
+
+	return {
+		rounds: [...rounds][0],
+		frames: [...frames][0],
+		totalLibs: ids.length,
+		serializedCount: ids.filter((id) => id !== 'Roblox').length,
+		libraries: ids.map((id) => ({ id, displayName: displayName(id) })),
+		rows: out,
+	};
+}
+
+/** `| a | b |` -> ['a', 'b'] */
+function tableCells(line) {
+	return line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
+}
+
+function markdownTable(markdown, what) {
+	// The first table: the first run of consecutive lines that start with "|".
+	const all = markdown.split('\n');
+	const first = all.findIndex((l) => l.trim().startsWith('|'));
+	assert(first >= 0, `${what}: no table found`);
+	let last = first;
+	while (last < all.length && all[last].trim().startsWith('|')) last++;
+	const lines = all.slice(first, last);
+	assert(lines.length >= 3, `${what}: no table found`);
+	const header = tableCells(lines[0]);
+	assert(/^\|?[\s:|-]+$/.test(lines[1]), `${what}: table has no separator row`);
+	const rows = lines.slice(2).map(tableCells);
+	for (const r of rows) assert(r.length === header.length, `${what}: row "${r[0]}" has ${r.length} cells, expected ${header.length}`);
+	return { header, rows };
+}
+
+/** "**111** (109.0)" -> { median: 111, mean: 109 }; "212" -> { median: 212 } */
+function medianMean(cell, what) {
+	const m = /^\**\s*([\d.,]+)\s*\**(?:\s*\(\s*([\d.,]+)\s*\))?$/.exec(cell.trim());
+	assert(m, `${what}: cannot read "${cell}" as a median or "median (mean)"`);
+	return { median: num(m[1], what), mean: m[2] === undefined ? undefined : num(m[2], what) };
+}
+
+function runList(text, what) {
+	const runs = text.split(',').map((t) => num(t.trim(), what));
+	assert(runs.length === 10, `${what}: expected 10 runs, found ${runs.length}`);
+	return runs;
+}
+
+function buildStudio(readme, design) {
+	// The README table is what the site shows; DESIGN.md holds the runs behind it.
+	const perf = section(readme, 2, 'Performance', 'README Performance').body;
+	const noteLines = [];
+	for (const line of perf.split('\n')) {
+		if (line.trim() === '') {
+			if (noteLines.length) break;
+			continue;
+		}
+		if (line.trim().startsWith('|')) break;
+		noteLines.push(line);
+	}
+	const sessionNote = plainText(noteLines.join(' '));
+	assert(/session/.test(sessionNote) && /Studio/.test(sessionNote), 'README Performance: the session note is missing');
+
+	const readmeTable = markdownTable(perf, 'README Performance');
+	assert(readmeTable.header[0] === 'Test', 'README Performance table: first column is not "Test"');
+	const libraries = readmeTable.header.slice(1);
+	assert(libraries.length === 4 && libraries.at(-1) === 'Celer', `README Performance table: unexpected libraries ${libraries.join(', ')}`);
+	assert(readmeTable.rows.length === WORKLOADS.length, `README Performance table: expected ${WORKLOADS.length} rows, found ${readmeTable.rows.length}`);
+	const readmeRows = new Map(readmeTable.rows.map((r) => [r[0], r.slice(1)]));
+	for (const w of WORKLOADS) assert(readmeRows.has(w.name), `README Performance table has no ${w.name} row`);
+
+	// DESIGN.md: the same session with means, then every Celer run.
+	const session = section(design, 3, (t) => t.startsWith('9 December 2026 session'), '9 December 2026 session').body;
+	const designTable = markdownTable(session, 'DESIGN.md 9 December session');
+	assert(designTable.header.length === libraries.length + 1, 'DESIGN.md 9 December table has different libraries than the README table');
+	const designRows = new Map(designTable.rows.map((r) => [r[0], r.slice(1)]));
+
+	const flat = session.replace(/\s+/g, ' ');
+	const runsMatch = /Every Celer run: (.*?)\. Every QuickNet² run: (.*?)\.(?: |$)/.exec(flat);
+	assert(runsMatch, 'DESIGN.md 9 December session: the "Every Celer run" paragraph is missing');
+	const perTest = (text, what) => {
+		const map = new Map();
+		for (const part of text.split(';')) {
+			const m = /^\s*(\w+) (.+)$/.exec(part);
+			assert(m, `${what}: cannot read "${part}"`);
+			map.set(m[1], runList(m[2], `${what} ${m[1]}`));
+		}
+		return map;
+	};
+	const celerRuns = perTest(runsMatch[1], 'Every Celer run');
+	const quicknet2Runs = perTest(runsMatch[2], 'Every QuickNet² run');
+	for (const w of WORKLOADS) assert(celerRuns.has(w.name), `DESIGN.md has no Celer runs for ${w.name}`);
+
+	const workloads = WORKLOADS.map((w) => {
+		const readmeCells = readmeRows.get(w.name);
+		const designCells = designRows.get(w.name);
+		assert(designCells, `DESIGN.md 9 December table has no ${w.name} row`);
+		const entries = libraries.map((library, i) => {
+			const shortName = library.replace(/\s+\d[\d.]*$/, '');
+			const isCeler = shortName === 'Celer';
+			const shown = medianMean(readmeCells[i], `README ${w.name} ${library}`).median;
+			const design = medianMean(designCells[i], `DESIGN.md ${w.name} ${library}`);
+			assert(shown === design.median, `${w.name} ${library}: README says ${shown}, DESIGN.md says ${design.median}`);
+
+			const runs = isCeler ? celerRuns.get(w.name) : shortName === 'QuickNet²' ? (quicknet2Runs.get(w.name) ?? []) : [];
+			let medianFps = shown;
+			if (runs.length) {
+				medianFps = median(runs);
+				assert(medianFps === shown, `${w.name} ${library}: the runs have median ${medianFps}, the table says ${shown}`);
+				if (design.mean !== undefined) {
+					assert(Math.abs(mean(runs) - design.mean) < 0.051, `${w.name} ${library}: the runs have mean ${mean(runs).toFixed(2)}, the table says ${design.mean}`);
+				}
+			}
+			return { library, shortName, isCeler, runs, medianFps };
+		});
+		return { test: w.name, entries };
+	});
+
+	return { sessionNote, workloads, heavyStress: buildHeavyStress(design) };
+}
+
+function buildHeavyStress(design) {
+	// Numbers and Vectors at 1,000 messages a frame: a table of "median (mean)".
+	const session = section(design, 3, (t) => t.startsWith('9 December 2026 session'), '9 December 2026 session').body;
+	const at = session.indexOf('At 4× load');
+	assert(at >= 0, 'DESIGN.md 9 December session: the 4× load table is missing');
+	const table = markdownTable(session.slice(at), 'DESIGN.md 4× load');
+	const cols = table.header.slice(1);
+	assert(cols.join('|') === 'Courier|QuickNet²|Celer 0.1.2', `DESIGN.md 4× table has unexpected libraries: ${cols.join(', ')}`);
+	const rowOf = (name) => {
+		const row = table.rows.find((r) => r[0] === name);
+		assert(row, `DESIGN.md 4× table has no ${name} row`);
+		return row.slice(1).map((cell, i) => ({ label: cols[i], ...medianMean(cell, `4× ${name} ${cols[i]}`) }));
+	};
+	// DESIGN.md records min and max only for the Celer 0.1.2 Booleans run, so the others are null.
+	const entry = (cell, isCeler, bounds) => ({
+		label: cell.label,
+		isCeler,
+		medianFps: cell.median,
+		meanFps: cell.mean,
+		minFps: bounds?.[0] ?? null,
+		maxFps: bounds?.[1] ?? null,
+	});
+	const fromTable = (name) => rowOf(name).map((c) => entry(c, c.label.startsWith('Celer')));
+
+	// Booleans: the paragraph that records the 10-run 4× proof.
+	const flat = design.replace(/\s+/g, ' ');
+	const at4 = flat.indexOf('In a 10-run 4× `Booleans` Studio proof');
+	assert(at4 >= 0, 'DESIGN.md: the 4× Booleans proof is missing');
+	const text = flat.slice(at4, at4 + 900);
+	const read = (re, what) => {
+		const m = re.exec(text);
+		assert(m, `DESIGN.md 4× Booleans proof: cannot find ${what}`);
+		return m;
+	};
+	const celer = read(/`Celer`\s+reached \*\*([\d.]+)\*\* median \/ \*\*([\d.]+)\*\* mean FPS \(`\[(\d+)\.\.(\d+)\]`/, 'Celer 0.1.2');
+	const v011 = read(/`Celer v0\.1\.1` \(\*\*([\d.]+)\*\* \/ `([\d.]+)`/, 'Celer v0.1.1');
+	const qn2 = read(/`QuickNet²` \(\*\*([\d.]+)\*\* \/ `([\d.]+)`/, 'QuickNet²');
+	const courier = read(/`Courier` \(\*\*([\d.]+)\*\* \/ `([\d.]+)`/, 'Courier');
+	const qn = read(/`QuickNet` \(\*\*([\d.]+)\*\* \/ `([\d.]+)`/, 'QuickNet');
+	const booleans = [
+		entry({ label: 'Celer 0.1.2', median: num(celer[1], 'Celer'), mean: num(celer[2], 'Celer') }, true, [num(celer[3], 'min'), num(celer[4], 'max')]),
+		entry({ label: 'Celer 0.1.1', median: num(v011[1], 'v0.1.1'), mean: num(v011[2], 'v0.1.1') }, true),
+		entry({ label: 'QuickNet²', median: num(qn2[1], 'QuickNet²'), mean: num(qn2[2], 'QuickNet²') }, false),
+		entry({ label: 'Courier', median: num(courier[1], 'Courier'), mean: num(courier[2], 'Courier') }, false),
+		entry({ label: 'QuickNet', median: num(qn[1], 'QuickNet'), mean: num(qn[2], 'QuickNet') }, false),
+	];
+
+	const result = [
+		{ title: `Numbers (${STUDIO_VERSION}, 9 Dec — 1,000/fr)`, scale: 4, entries: fromTable('Numbers') },
+		{ title: `Vectors (${STUDIO_VERSION}, 9 Dec — 1,000/fr)`, scale: 4, entries: fromTable('Vectors') },
+		{ title: `Booleans (${STUDIO_VERSION}, Dec — 1,000/fr)`, scale: 4, entries: booleans },
+	];
+	for (const w of result) {
+		assert(w.entries.some((e) => e.isCeler), `${w.title}: no Celer entry`);
+		for (const e of w.entries) assert(Number.isFinite(e.medianFps) && Number.isFinite(e.meanFps), `${w.title} ${e.label}: missing median or mean`);
+	}
+	// The README sentence quotes the same headline numbers; they must agree.
+	const celerNumbers = result[0].entries.find((e) => e.isCeler);
+	assert(celerNumbers.medianFps === 102.5 && celerNumbers.meanFps === 101.1, 'DESIGN.md 4× Numbers no longer reads 102.5 (101.1); check the README text too');
+	return result;
+}
+
+// ---------------------------------------------------------------------------
+// Data: quickstart.json and example-files.json
+// ---------------------------------------------------------------------------
+
+function buildQuickStart(readme) {
+	const body = section(readme, 2, 'Quick start').body;
+	const { blocks, lines } = fencedBlocks(body);
+	assert(blocks.length === 3, `README Quick start: expected 3 code blocks, found ${blocks.length}`);
+	const expected = [
+		{ id: 'shared', label: 'Shared', title: 'ReplicatedStorage.Net', comment: '-- ReplicatedStorage.Net' },
+		{ id: 'server', label: 'Server', title: 'ServerScriptService.NetServer', comment: '-- server' },
+		{ id: 'client', label: 'Client', title: 'StarterPlayerScripts.NetClient', comment: '-- client' },
+	];
+	const tabs = expected.map((tab, i) => {
+		const block = blocks[i];
+		assert(block.info === 'lua', `README Quick start block ${i + 1} is not a lua block`);
+		const codeLines = block.code.split('\n');
+		assert(codeLines[0].trim() === tab.comment, `README Quick start block ${i + 1} should start with "${tab.comment}", not "${codeLines[0]}"`);
+		// The tab title carries the location; the comment that said it goes.
+		return { id: tab.id, label: tab.label, title: tab.title, code: trimBlank(codeLines.slice(1)).join('\n') };
+	});
+
+	const after = lines.slice(blocks[2].end + 1).join('\n');
+	const ctx = { srcFile: 'README.md' };
+	const paragraph = after.split(/\n\s*\n/).map((p) => p.trim()).find((p) => p.startsWith('Calls go out together'));
+	let lead = '';
+	if (paragraph) {
+		lead = plainText(transform(paragraph, ctx));
+		lead = lead.replace(/(?<=[.!?] )([a-z])/g, (c) => c.toUpperCase());
+	}
+	return { tabs, lead };
+}
+
+const EXAMPLE_FILES = [
+	{ file: 'shared/Declarations.luau', role: 'Shared: every event, declared once, used by both sides and by the schema check.' },
+	{ file: 'shared/Rules.luau', role: 'Shared: the limits the client follows and the server enforces.' },
+	{ file: 'server/PlayerState.luau', role: 'Server: checks input, keeps the state, sends snapshots.' },
+	{ file: 'client/PlayerView.luau', role: 'Client: moves its own marker at once and takes the others from snapshots.' },
+];
+
+function buildExampleFiles(exampleReadme) {
+	return {
+		files: EXAMPLE_FILES.map(({ file, role }) => {
+			const rel = `examples/player-state/${file}`;
+			// The README table says what each file does; keep the two honest.
+			assert(exampleReadme.includes(`\`${file}\``), `examples/player-state/README.md no longer lists ${file}`);
+			return { path: rel, label: path.posix.basename(file), role, code: readText(rel).replace(/\n+$/, '') };
+		}),
+	};
+}
+
+// ---------------------------------------------------------------------------
+// Fragments and pages
+// ---------------------------------------------------------------------------
+
+const BENCH_FRAGMENTS = [
+	{ id: 'bench-where-frame', level: 3, title: 'Where the frame goes in Studio' },
+	{ id: 'bench-entities-literal', level: 3, title: 'Entities: literal keys' },
+	{ id: 'bench-u8-arrays', level: 3, title: '`u8` arrays: three encoders' },
+	{ id: 'bench-booleans', level: 3, title: 'Booleans' },
+	{ id: 'bench-polish', level: 3, title: 'Codec polish, load-probe hardening, and rejected experiments' },
+	{ id: 'bench-v021', level: 2, title: 'Non-Entities codec optimizations (15 December 2026)' },
+	{ id: 'bench-v022', level: 2, title: 'Hardening, runtime stats, and dispatch/codec polish (16 December 2026)' },
+	{ id: 'bench-v030', level: 2, title: 'Struct codegen, receive-mode, and hot-path optimizations (16 December 2026)' },
+];
+
+const PAGES = {
+	'getting-started': {
+		title: 'Getting started',
+		description: 'Install Celer, declare events once, send them from both sides, and find large payloads.',
+	},
+	'schema-check': {
+		title: 'Schema check',
+		description: 'Find events that a client and a server declare differently, before you start the game.',
+	},
+	upgrading: {
+		title: 'Upgrading',
+		description: 'What to change when moving from Celer 0.1.2, and which schemas need both sides replaced together.',
+	},
+	api: {
+		title: 'API reference',
+		description: 'Methods, schemas, receive modes and limits.',
+		toc: { min: 2, max: 4 },
+	},
+	design: {
+		title: 'Design',
+		description: 'Architecture, security, and the measurements behind Celer.',
+	},
+	changelog: {
+		title: 'Changelog',
+		description: 'What changed in each Celer release.',
+	},
+};
+
+const GETTING_STARTED_SECTIONS = [
+	'Install',
+	'Quick start',
+	'Example, schema check and upgrading',
+	'Finding large payloads',
+	'Runtime stats and directional types',
+	'Coming from QuickNet',
+	'Large struct arrays',
+];
+
+function main() {
+	assert(existsSync(path.join(ROOT, 'src/init.luau')), `${ROOT} does not look like the Celer repository (no src/init.luau)`);
+	const version = readVersion();
+
+	const readme = readText('README.md');
+	const changelog = readText('CHANGELOG.md');
+	const api = readText('docs/API.md');
+	const design = readText('docs/DESIGN.md');
+	const schemaCheck = readText('docs/SCHEMA_CHECK.md');
+	const upgrading = readText('docs/UPGRADING.md');
+	const exampleReadme = readText('examples/player-state/README.md');
+	const benchmarking = readText('docs/BENCHMARKING.md');
+
+	// ---- clean the generated output -------------------------------------
+	const docsDir = path.join(SITE_DIR, 'src/content/docs');
+	const fragmentsDir = path.join(SITE_DIR, 'src/content/fragments');
+	for (const dir of [docsDir, fragmentsDir]) {
+		rmSync(dir, { recursive: true, force: true });
+		ensureDir(dir);
+	}
+	for (const file of ['benchmarks.json', 'quickstart.json', 'example-files.json']) {
+		rmSync(path.join(SITE_DIR, 'src/data', file), { force: true });
+	}
+	ensureDir(path.join(SITE_DIR, 'src/data'));
+
+	// ---- data -----------------------------------------------------------
+	const benchmarks = {
+		version,
+		repoUrl: REPO_URL,
+		workloads: WORKLOADS,
+		receiveModes: RECEIVE_MODES,
+		baseline: buildBaseline(),
+		rivals: buildRivals(),
+		studio: buildStudio(readme, design),
+	};
+	const quickstart = buildQuickStart(readme);
+	const exampleFiles = buildExampleFiles(exampleReadme);
+	writeJson('src/data/benchmarks.json', benchmarks);
+	writeJson('src/data/quickstart.json', quickstart);
+	writeJson('src/data/example-files.json', exampleFiles);
+
+	// ---- fragments ------------------------------------------------------
+	const fragments = {};
+
+	const changelogHeads = headingsOf(changelog.split('\n')).filter((h) => h.level === 2);
+	const releaseHead = changelogHeads.find((h) => h.text.startsWith(`${version} - `));
+	assert(releaseHead, `CHANGELOG.md: expected a "## ${version} - ..." heading`);
+	assert(
+		changelogHeads[0].text === 'Unreleased' || changelogHeads[0] === releaseHead,
+		`CHANGELOG.md: the newest section is "${changelogHeads[0]?.text}", expected "Unreleased" or "${version} - ..."`
+	);
+	const latest = section(changelog, 2, releaseHead.text);
+	assert(latest.body.length > 0, `CHANGELOG.md: the ${version} section is empty`);
+	// Its sub-headings (###) already sit one level under "## What's new".
+	fragments['whats-new'] = transform(latest.body, { srcFile: 'CHANGELOG.md', anchorBase: '/changelog/' });
+
+	fragments['example-readme'] = transform(stripH1(exampleReadme, 'examples/player-state/README.md'), {
+		srcFile: 'examples/player-state/README.md',
+		anchorBase: '/example/',
+	});
+
+	for (const f of BENCH_FRAGMENTS) {
+		const found = section(design, f.level, f.title);
+		assert(found.body.length > 0, `DESIGN.md: "${f.title}" is empty`);
+		// The page puts the heading at level 3, so its sub-headings belong at level 4.
+		fragments[f.id] = transform(found.body, { srcFile: 'docs/DESIGN.md', anchorBase: '/design/', shift: 3 - f.level });
+	}
+	for (const [id, text] of Object.entries(fragments)) writeOut(path.join(fragmentsDir, `${id}.md`), text);
+
+	// ---- plain Markdown pages -------------------------------------------
+	const pageBodies = {
+		'getting-started': GETTING_STARTED_SECTIONS.map((title) => {
+			const s = section(readme, 2, title);
+			assert(s.body.length > 0, `README.md: "${title}" is empty`);
+			return `## ${title}\n\n${s.body}`;
+		}).join('\n\n'),
+		'schema-check': stripH1(schemaCheck, 'docs/SCHEMA_CHECK.md'),
+		upgrading: stripH1(upgrading, 'docs/UPGRADING.md'),
+		api: stripH1(api, 'docs/API.md'),
+		design: stripH1(design, 'docs/DESIGN.md'),
+		changelog: stripH1(changelog, 'CHANGELOG.md'),
+	};
+	const pageSources = {
+		'getting-started': 'README.md',
+		'schema-check': 'docs/SCHEMA_CHECK.md',
+		upgrading: 'docs/UPGRADING.md',
+		api: 'docs/API.md',
+		design: 'docs/DESIGN.md',
+		changelog: 'CHANGELOG.md',
+	};
+	for (const [slug, meta] of Object.entries(PAGES)) {
+		const body = transform(pageBodies[slug], { srcFile: pageSources[slug] });
+		const toc = meta.toc ?? { min: 2, max: 3 };
+		writeOut(path.join(docsDir, `${slug}.md`), `${frontmatter({ ...meta, toc })}\n${body}\n`);
+	}
+	// The page's own headings are what links point at: make sure none was lost.
+	for (const required of ['receive-modes', 'measuring-payloads', 'runtime-counters', 'types']) {
+		assert(slugsOfFile('docs/API.md').has(required), `docs/API.md has no "#${required}" heading`);
+	}
+	assert(slugsOfFile('docs/DESIGN.md').has('studio-results'), 'docs/DESIGN.md has no "## Studio results" heading');
+
+	// ---- MDX pages ------------------------------------------------------
+	const mdx = {};
+
+	mdx.index = `${frontmatter({
+		title: 'Celer',
+		description: 'Runtime-schema binary networking for Roblox: events and functions declared with Luau schemas, batched into one buffer per frame.',
+		template: 'splash',
+	})}
+import HomeLanding from '../../components/HomeLanding.astro';
+import MdFragment from '../../components/MdFragment.astro';
+import benchmarks from '../../data/benchmarks.json';
+import quickstart from '../../data/quickstart.json';
+
+<HomeLanding data={benchmarks} quickstart={quickstart}>
+  <MdFragment slot="whats-new" id="whats-new" />
+</HomeLanding>
+`;
+
+	mdx.example = `${frontmatter({
+		title: 'Player-state example',
+		description: 'A small game with checked input, a public snapshot, private replies and a request that can fail.',
+	})}
+import MdFragment from '../../components/MdFragment.astro';
+import ExampleFiles from '../../components/ExampleFiles.astro';
+import exampleFiles from '../../data/example-files.json';
+
+<MdFragment id="example-readme" />
+
+## Source
+
+The four files that hold the game's logic, as they are in the repository.
+
+<ExampleFiles data={exampleFiles} />
+`;
+
+	const workloadList = benchmarks.workloads.map((w) => `- **${w.name}**: ${mdxEscape(w.description[0].toLowerCase() + w.description.slice(1))}`).join('\n');
+	const narrative = BENCH_FRAGMENTS.map((f) => `### ${f.title}\n\n<MdFragment id="${f.id}" />`).join('\n\n');
+	assert(benchmarking.includes('lune run benchmarks/throughput.luau') && benchmarking.includes('tools/studio/bench.py'), 'docs/BENCHMARKING.md no longer shows the benchmark commands');
+	mdx.benchmarks = `${frontmatter({
+		title: 'Benchmarks',
+		description: "Celer's throughput in Roblox Studio and under Lune, against other Roblox networking libraries.",
+		toc: { min: 2, max: 3 },
+	})}
+import MdFragment from '../../components/MdFragment.astro';
+import StudioBenchmarks from '../../components/StudioBenchmarks.astro';
+import BenchmarkExplorer from '../../components/BenchmarkExplorer.astro';
+import ReceiveModesExplorer from '../../components/ReceiveModesExplorer.astro';
+import benchmarks from '../../data/benchmarks.json';
+
+How fast Celer is, where the frame goes, and what was tried and dropped. The numbers come from \`benchmarks/results/\` and from the Studio sessions recorded in the [design notes](/design/#studio-results).
+
+## Six workloads
+
+Every benchmark sends the six payloads of Courier's throughput bench, 250 messages a frame:
+
+${workloadList}
+
+## In Roblox Studio (${STUDIO_VERSION})
+
+<StudioBenchmarks data={benchmarks} />
+
+## v${version}, under Lune
+
+<BenchmarkExplorer data={benchmarks} section="lune" />
+
+## Receive modes
+
+<ReceiveModesExplorer data={benchmarks} />
+
+## Multi-library benchmark (LuneBlox, v${RIVALS_VERSION})
+
+<BenchmarkExplorer data={benchmarks} section="rivals" />
+
+## Studio analysis, recent optimizations, and rejected ideas
+
+The long form of every study is in the [design notes](/design/).
+
+${narrative}
+
+## Run them yourself
+
+\`\`\`sh
+lune run benchmarks/throughput.luau --out build/new.csv
+lune run benchmarks/compare.luau benchmarks/results/baseline.csv build/new.csv
+python tools/studio/bench.py --libs all --runs 3 --rounds 4 --csv build/studio.csv
+\`\`\`
+
+[How to compare against other libraries in Studio](${BLOB_URL}docs/BENCHMARKING.md)
+`;
+
+	for (const [name, text] of Object.entries(mdx)) {
+		assertMdxSafe(`${name}.mdx`, text);
+		writeOut(path.join(docsDir, `${name}.mdx`), text);
+	}
+
+	// ---- report ---------------------------------------------------------
+	if (VERBOSE) for (const l of rewrittenLinks) console.log(`  link ${l}`);
+	const pageCount = Object.keys(PAGES).length + Object.keys(mdx).length;
+	console.log(
+		`sync-docs: v${version}; ${pageCount} pages (${Object.keys(PAGES).length} md, ${Object.keys(mdx).length} mdx), ` +
+			`${Object.keys(fragments).length} fragments, ` +
+			`${benchmarks.baseline.length} baseline rows, ${benchmarks.rivals.rows.length} rival rows ` +
+			`(${benchmarks.rivals.totalLibs} libraries, ${benchmarks.rivals.serializedCount} serialized; ${benchmarks.rivals.rounds} rounds x ${benchmarks.rivals.frames} frames), ` +
+			`${benchmarks.studio.workloads.length} Studio workloads, ${benchmarks.studio.heavyStress.length} heavy-stress workloads, ` +
+			`${quickstart.tabs.length} quick-start tabs, ${exampleFiles.files.length} example files, ${rewrittenLinks.length} rewritten links`,
+	);
+}
+
+try {
+	main();
+} catch (error) {
+	console.error(`sync-docs: ${error instanceof Error ? error.message : error}`);
+	process.exit(1);
+}

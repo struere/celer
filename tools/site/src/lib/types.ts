@@ -1,0 +1,127 @@
+export type BenchMode = 'interpreted' | 'native';
+
+export interface WorkloadMeta {
+	name: string;
+	description: string;
+}
+
+export interface BaselineRow {
+	suite: 'core' | 'receive' | 'fivearg';
+	mode: BenchMode;
+	test: string;
+	frames: number;
+	median_ms: number;
+	p10_ms: number;
+	p90_ms: number;
+	encode_ms: number;
+	decode_ms: number;
+	fps: number;
+	bytes_per_msg: number;
+	alloc_kb_per_frame: number;
+}
+
+export interface RivalRow {
+	lib: string;
+	displayName: string;
+	mode: BenchMode;
+	test: string;
+	status: string;
+	rounds: number;
+	frames: number;
+	fire_ms: number;
+	fire_p99: number;
+	flush_ms: number;
+	flush_p99: number;
+	decode_ms: number;
+	decode_p99: number;
+	total_ms: number;
+	total_p99: number;
+	fps: number;
+	bytes_per_msg: number;
+	zstd_bytes_per_msg: number;
+	same: string;
+	error: string;
+}
+
+export interface StudioEntry {
+	library: string;
+	shortName: string;
+	isCeler: boolean;
+	runs: number[];
+	medianFps: number;
+}
+
+export interface StudioWorkload {
+	test: string;
+	entries: StudioEntry[];
+}
+
+export interface HeavyStressEntry {
+	label: string;
+	isCeler: boolean;
+	medianFps: number;
+	meanFps: number;
+	minFps: number | null;
+	maxFps: number | null;
+}
+
+export interface HeavyStressWorkload {
+	title: string;
+	scale: number;
+	entries: HeavyStressEntry[];
+}
+
+export interface ReceiveModeMeta {
+	test: string;
+	schema: string;
+	summary: string;
+}
+
+export interface LibraryMeta {
+	id: string;
+	displayName: string;
+}
+
+export interface BenchmarksData {
+	version: string;
+	repoUrl: string;
+	workloads: WorkloadMeta[];
+	receiveModes: ReceiveModeMeta[];
+	baseline: BaselineRow[];
+	rivals: {
+		rounds: number;
+		frames: number;
+		totalLibs: number;
+		serializedCount: number;
+		libraries: LibraryMeta[];
+		rows: RivalRow[];
+	};
+	studio: {
+		sessionNote: string;
+		workloads: StudioWorkload[];
+		heavyStress: HeavyStressWorkload[];
+	};
+}
+
+export interface QuickStartTab {
+	id: string;
+	label: string;
+	title: string;
+	code: string;
+}
+
+export interface QuickStartData {
+	tabs: QuickStartTab[];
+	lead: string;
+}
+
+export interface ExampleFile {
+	path: string;
+	label: string;
+	role: string;
+	code: string;
+}
+
+export interface ExampleFilesData {
+	files: ExampleFile[];
+}

@@ -47,15 +47,15 @@ build_model:
       - build/Celer.rbxm
       - build/Celer-source.rbxm
 
-# The documentation site (GitLab Pages), built from the docs and the committed
-# benchmark results. --strict fails the job on a broken link.
+# The documentation site (GitLab Pages), built with Astro Starlight from the
+# docs and committed benchmark results; check-links.mjs fails on broken links.
 pages:
   stage: deploy
-  image: python:3.13-slim
+  image: node:22-slim
   script:
-    - pip install --no-cache-dir -r tools/site/requirements.txt
-    - python tools/site/build.py
-    - mkdocs build --strict -f tools/site/mkdocs.yml
+    - cd tools/site
+    - npm ci
+    - npm run build
   artifacts:
     paths:
       - public

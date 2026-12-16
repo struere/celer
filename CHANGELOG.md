@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Documentation site (`tools/site/`):** migrated from MkDocs Material to Astro Starlight (`astro@6.4.8` / `@astrojs/starlight@0.39.3`) with self-hosted IBM Plex Sans & IBM Plex Mono fonts, native Shiki `luau` syntax highlighting, single-source-of-truth Markdown/JSON syncing with post-build route and anchor validation (`sync-docs.mjs` / `check-links.mjs`), a custom landing page with a live 17-byte Quick Start wire diagram, and interactive benchmark explorers for Lune, receive modes, 19-library LuneBlox rivals, and Studio (`0.1.2`).
+
 ## 0.3.0 - 2026-12-16
 
 No wire format or schema hash changes vs `0.2.x`; servers and clients can upgrade independently.
