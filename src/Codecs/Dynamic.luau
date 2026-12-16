@@ -23,8 +23,12 @@ local readf64 = buffer.readf64
 local writef64 = buffer.writef64
 local readstring = buffer.readstring
 local writestring = buffer.writestring
+local bufCopy = buffer.copy
 local bufLen = buffer.len
 local floor = math.floor
+local clamp = math.clamp
+local band = bit32.band
+local rshift = bit32.rshift
 
 -- Data.Any wire tags. Part of the wire format: append, never renumber.
 local T_NIL = 0
@@ -123,6 +127,144 @@ local function writeLen(buf: buffer, off: number, n: number): number
 	return off + 5
 end
 
+local function clampI32(v: number): number
+	if v ~= v then
+		return 0
+	end
+	return clamp(v, -2147483648, 2147483647)
+end
+
+local function clampI16(v: number): number
+	if v ~= v then
+		return 0
+	end
+	return clamp(v, -32768, 32767)
+end
+
+local function encodeV2(buf: buffer, off: number, v: Vector2): number
+	writeu8(buf, off, T_V2)
+	writef32(buf, off + 1, v.X)
+	writef32(buf, off + 5, v.Y)
+	return off + 9
+end
+
+local function encodeColor3(buf: buffer, off: number, v: Color3): number
+	writeu8(buf, off, T_COLOR3)
+	writef32(buf, off + 1, v.R)
+	writef32(buf, off + 5, v.G)
+	writef32(buf, off + 9, v.B)
+	return off + 13
+end
+
+local function encodeUDim(buf: buffer, off: number, v: UDim): number
+	writeu8(buf, off, T_UDIM)
+	writef32(buf, off + 1, v.Scale)
+	writei32(buf, off + 5, clampI32(v.Offset))
+	return off + 9
+end
+
+local function encodeUDim2(buf: buffer, off: number, v: UDim2): number
+	local x, y = v.X, v.Y
+	writeu8(buf, off, T_UDIM2)
+	writef32(buf, off + 1, x.Scale)
+	writei32(buf, off + 5, clampI32(x.Offset))
+	writef32(buf, off + 9, y.Scale)
+	writei32(buf, off + 13, clampI32(y.Offset))
+	return off + 17
+end
+
+local function encodeBrickColor(buf: buffer, off: number, v: BrickColor): number
+	writeu8(buf, off, T_BRICK)
+	writeu16(buf, off + 1, clamp(v.Number, 0, 65535))
+	return off + 3
+end
+
+local function encodeNumberRange(buf: buffer, off: number, v: NumberRange): number
+	writeu8(buf, off, T_NUMRANGE)
+	writef32(buf, off + 1, v.Min)
+	writef32(buf, off + 5, v.Max)
+	return off + 9
+end
+
+local function encodeRect(buf: buffer, off: number, v: Rect): number
+	local minP, maxP = v.Min, v.Max
+	writeu8(buf, off, T_RECT)
+	writef32(buf, off + 1, minP.X)
+	writef32(buf, off + 5, minP.Y)
+	writef32(buf, off + 9, maxP.X)
+	writef32(buf, off + 13, maxP.Y)
+	return off + 17
+end
+
+local function encodeV2i16(buf: buffer, off: number, v: Vector2int16): number
+	writeu8(buf, off, T_V2I16)
+	writei16(buf, off + 1, clampI16(v.X))
+	writei16(buf, off + 3, clampI16(v.Y))
+	return off + 5
+end
+
+local function encodeV3i16(buf: buffer, off: number, v: Vector3int16): number
+	writeu8(buf, off, T_V3I16)
+	writei16(buf, off + 1, clampI16(v.X))
+	writei16(buf, off + 3, clampI16(v.Y))
+	writei16(buf, off + 5, clampI16(v.Z))
+	return off + 7
+end
+
+local function encodeR3i16(buf: buffer, off: number, v: Region3int16): number
+	local minV, maxV = v.Min, v.Max
+	writeu8(buf, off, T_R3I16)
+	writei16(buf, off + 1, clampI16(minV.X))
+	writei16(buf, off + 3, clampI16(minV.Y))
+	writei16(buf, off + 5, clampI16(minV.Z))
+	writei16(buf, off + 7, clampI16(maxV.X))
+	writei16(buf, off + 9, clampI16(maxV.Y))
+	writei16(buf, off + 11, clampI16(maxV.Z))
+	return off + 13
+end
+
+local function encodeFaces(buf: buffer, off: number, v: Faces): number
+	local mask = (if v.Right then 1 else 0)
+		+ (if v.Top then 2 else 0)
+		+ (if v.Back then 4 else 0)
+		+ (if v.Left then 8 else 0)
+		+ (if v.Bottom then 16 else 0)
+		+ (if v.Front then 32 else 0)
+	writeu16(buf, off, T_FACES + mask * 256)
+	return off + 2
+end
+
+local function encodeAxes(buf: buffer, off: number, v: Axes): number
+	local mask = (if v.X then 1 else 0)
+		+ (if v.Y then 2 else 0)
+		+ (if v.Z then 4 else 0)
+	writeu16(buf, off, T_AXES + mask * 256)
+	return off + 2
+end
+
+-- Weak keys: cache exact wire bytes for unlisted EnumItems without retaining mocks.
+local unlistedEnumWire: { [EnumItem]: string } = setmetatable({}, { __mode = "k" }) :: any
+local function encodeUnlistedEnum(buf: buffer, off: number, v: EnumItem): number
+	local packed = unlistedEnumWire[v]
+	if packed ~= nil then
+		local plen = #packed
+		writestring(buf, off, packed, plen)
+		return off + plen
+	end
+	local ename = enumName(v.EnumType)
+	local iname = v.Name
+	local elen = #ename
+	local ilen = #iname
+	if elen > 255 or ilen > 255 then
+		error("Celer: EnumItem name exceeds 255 bytes")
+	end
+	packed = string.char(T_ENUM, elen) .. ename .. string.char(ilen) .. iname
+	unlistedEnumWire[v] = packed
+	local plen = #packed
+	writestring(buf, off, packed, plen)
+	return off + plen
+end
+
 local function readLen(buf: buffer, off: number, limit: number): (number, number)
 	if off >= limit then
 		error("Celer: buffer underrun")
@@ -151,37 +293,64 @@ function Dynamic.compileAny(config: any, hints: any, enums: { any }?, sendNil: b
 	local writevec: any = if hints.hasVector3Builtin then (buffer :: any).writevectorf32x3 else nil
 	local readvec: any = if hints.hasVector3Builtin then (buffer :: any).readvectorf32x3 else nil
 
-	-- Rarer types, by typeof on the way out and by tag on the way in. Their own
-	-- Data codec is exact, so it writes the payload. Numbers, strings, booleans,
-	-- nil, vectors and tables are handled inline below.
+	-- Rarer types, by typeof on the way out and by tag on the way in. Numbers,
+	-- strings, booleans, nil, vectors and tables are handled inline below.
 	local encoders: { [string]: any } = {}
 	local decoders: { any } = table.create(T_ENUM_LISTED + MAX_LISTED_ENUMS)
 
-	local function exact(tag: number, typeName: string, codec: any)
-		local enc = codec.encode
-		encoders[typeName] = function(buf: buffer, off: number, v: any, instances: { any }): number
-			writeu8(buf, off, tag)
-			return enc(buf, off + 1, v, instances)
+	local maxBuf = config.MaxBufferLength
+	encoders.buffer = function(buf: buffer, off: number, v: buffer): number
+		local len = bufLen(v)
+		if len > maxBuf then
+			error(`Celer: buffer length {len} exceeds limit {maxBuf}`)
 		end
-		decoders[tag + 1] = codec.decode
+		writeu8(buf, off, T_BUF)
+		local o = writeLen(buf, off + 1, len)
+		if len > 0 then
+			bufCopy(buf, o, v, 0, len)
+		end
+		return o + len
 	end
+	decoders[T_BUF + 1] = Primitives.makeBufferCodec(maxBuf).decode
 
-	exact(T_BUF, "buffer", Primitives.makeBufferCodec(config.MaxBufferLength))
-	exact(T_V3, "Vector3", v3Codec)
-	exact(T_V2, "Vector2", Primitives.get("v2", config, hints))
+	if writevec ~= nil then
+		encoders.Vector3 = function(buf: buffer, off: number, v: any): number
+			writeu8(buf, off, T_V3)
+			writevec(buf, off + 1, v)
+			return off + 13
+		end
+	else
+		encoders.Vector3 = function(buf: buffer, off: number, v: Vector3): number
+			writeu8(buf, off, T_V3)
+			writef32(buf, off + 1, v.X)
+			writef32(buf, off + 5, v.Y)
+			writef32(buf, off + 9, v.Z)
+			return off + 13
+		end
+	end
+	decoders[T_V3 + 1] = v3Codec.decode
+
+	encoders.Vector2 = encodeV2
+	decoders[T_V2 + 1] = (Primitives.get("v2", config, hints) :: any).decode
+
 	-- An item of a listed enum is its tag and its Value; any other by name.
-	local enumCodec = Primitives.get("enum", config, hints) :: any
-	local enumEncode = enumCodec.encode
-	decoders[T_ENUM + 1] = enumCodec.decode
+	decoders[T_ENUM + 1] = (Primitives.get("enum", config, hints) :: any).decode
 	local listedIndex: { [string]: number } = {}
 	local listedItems: { { [number]: EnumItem } } = {}
+	local listedPacked: { [EnumItem]: number } = {}
 	local hasListed = enums ~= nil and #enums > 0
 	if enums ~= nil then
 		for i, enumObject in enums do
 			local name = enumName(enumObject)
 			local map = itemsByValue(name)
+			local tagByte = T_ENUM_LISTED + i - 1
 			listedIndex[name] = i - 1
 			listedItems[i] = map
+			for value, item in map do
+				if value >= 0 and value <= 65535 then
+					listedPacked[item] = tagByte + value * 256
+				end
+			end
 			decoders[T_ENUM_LISTED + i] = function(buf: buffer, off: number, limit: number): (EnumItem, number)
 				if off + 2 > limit then
 					error("Celer: buffer underrun")
@@ -195,8 +364,14 @@ function Dynamic.compileAny(config: any, hints: any, enums: { any }?, sendNil: b
 			end
 		end
 	end
-	encoders.EnumItem = function(buf: buffer, off: number, v: EnumItem, instances: { any }): number
+	encoders.EnumItem = function(buf: buffer, off: number, v: EnumItem): number
 		if hasListed then
+			local packed = listedPacked[v]
+			if packed ~= nil then
+				writeu8(buf, off, band(packed, 255))
+				writeu16(buf, off + 1, rshift(packed, 8))
+				return off + 3
+			end
 			local index = listedIndex[enumName(v.EnumType)]
 			if index ~= nil then
 				local value = v.Value
@@ -207,21 +382,39 @@ function Dynamic.compileAny(config: any, hints: any, enums: { any }?, sendNil: b
 				end
 			end
 		end
-		writeu8(buf, off, T_ENUM)
-		return enumEncode(buf, off + 1, v, instances)
+		return encodeUnlistedEnum(buf, off, v)
 	end
-	exact(T_INST, "Instance", Primitives.get("inst", config, hints))
-	exact(T_COLOR3, "Color3", Roblox.get("color3f32"))
-	exact(T_UDIM, "UDim", Roblox.get("udim"))
-	exact(T_UDIM2, "UDim2", Roblox.get("udim2"))
-	exact(T_BRICK, "BrickColor", Roblox.get("brickcolor"))
-	exact(T_NUMRANGE, "NumberRange", Roblox.get("numrange"))
-	exact(T_RECT, "Rect", Roblox.get("rect"))
-	exact(T_V2I16, "Vector2int16", Roblox.get("v2i16"))
-	exact(T_V3I16, "Vector3int16", Roblox.get("v3i16"))
-	exact(T_R3I16, "Region3int16", Roblox.get("r3i16"))
-	exact(T_FACES, "Faces", Roblox.get("faces"))
-	exact(T_AXES, "Axes", Roblox.get("axes"))
+
+	local instCodec = Primitives.get("inst", config, hints) :: any
+	local instEncode = instCodec.encode
+	encoders.Instance = function(buf: buffer, off: number, v: Instance, instances: { any }): number
+		writeu8(buf, off, T_INST)
+		return instEncode(buf, off + 1, v, instances)
+	end
+	decoders[T_INST + 1] = instCodec.decode
+
+	encoders.Color3 = encodeColor3
+	decoders[T_COLOR3 + 1] = Roblox.get("color3f32").decode
+	encoders.UDim = encodeUDim
+	decoders[T_UDIM + 1] = Roblox.get("udim").decode
+	encoders.UDim2 = encodeUDim2
+	decoders[T_UDIM2 + 1] = Roblox.get("udim2").decode
+	encoders.BrickColor = encodeBrickColor
+	decoders[T_BRICK + 1] = Roblox.get("brickcolor").decode
+	encoders.NumberRange = encodeNumberRange
+	decoders[T_NUMRANGE + 1] = Roblox.get("numrange").decode
+	encoders.Rect = encodeRect
+	decoders[T_RECT + 1] = Roblox.get("rect").decode
+	encoders.Vector2int16 = encodeV2i16
+	decoders[T_V2I16 + 1] = Roblox.get("v2i16").decode
+	encoders.Vector3int16 = encodeV3i16
+	decoders[T_V3I16 + 1] = Roblox.get("v3i16").decode
+	encoders.Region3int16 = encodeR3i16
+	decoders[T_R3I16 + 1] = Roblox.get("r3i16").decode
+	encoders.Faces = encodeFaces
+	decoders[T_FACES + 1] = Roblox.get("faces").decode
+	encoders.Axes = encodeAxes
+	decoders[T_AXES + 1] = Roblox.get("axes").decode
 
 	-- CFrame components are 32-bit floats, so twelve f32 carry one exactly; a
 	-- CFrame with no rotation sends only its position.
@@ -538,25 +731,20 @@ function Dynamic.compileAny(config: any, hints: any, enums: { any }?, sendNil: b
 
 	-- Values in the value being encoded or decoded, so nested tables cannot
 	-- outgrow one argument's budget. Neither direction yields, so one counter
-	-- does. A call with no `depth` is a whole argument and resets it.
+	-- does; containers charge all direct items upfront before allocating.
 	local nodes = 0
-	local encodeValue: (buffer, number, any, { any }, number?) -> number
-	local decodeValue: (buffer, number, number, { any }?, number?) -> (any, number)
+	local encodeInner: (buffer, number, any, { any }, number) -> number
+	local decodeInner: (buffer, number, number, { any }?, number) -> (any, number)
 
-	-- Writes list items 1..n of `t`. Numbers, the usual list item, are written
-	-- here rather than through encodeValue.
+	-- Writes list items 1..n of `t` (nodes already charged by caller).
 	local function encodeList(buf: buffer, o: number, t: { any }, n: number, instances: { any }, depth: number): number
+		local nextDepth = depth + 1
 		for i = 1, n do
 			local item = rawget(t, i)
 			if type(item) == "number" then
-				nodes += 1
-				if nodes > maxNodes then
-					error(`Celer: Data.Any value has more than {maxNodes} items`)
-				end
 				if item == floor(item) and (item ~= 0 or 1 / item > 0) and item >= -2147483648 and item <= 2147483647 then
 					if item >= 0 and item <= 255 then
-						writeu8(buf, o, T_U8)
-						writeu8(buf, o + 1, item)
+						writeu16(buf, o, T_U8 + item * 256)
 						o += 2
 					elseif item >= -32768 and item <= 32767 then
 						writeu8(buf, o, T_I16)
@@ -579,7 +767,7 @@ function Dynamic.compileAny(config: any, hints: any, enums: { any }?, sendNil: b
 					end
 				end
 			else
-				o = encodeValue(buf, o, item, instances, depth + 1)
+				o = encodeInner(buf, o, item, instances, nextDepth)
 			end
 		end
 		return o
@@ -613,22 +801,55 @@ function Dynamic.compileAny(config: any, hints: any, enums: { any }?, sendNil: b
 			end
 		end
 		local rest = count - n
-		local o
 		if rest == 0 then
+			nodes += n
+			if nodes > maxNodes then
+				error(`Celer: Data.Any value has more than {maxNodes} items`)
+			end
 			writeu8(buf, off, T_ARRAY)
 			return encodeList(buf, writeLen(buf, off + 1, n), t, n, instances, depth)
 		end
 		if rest > maxMap then
 			error(`Celer: Data.Any map size {rest} exceeds limit {maxMap}`)
 		end
+		nodes += n + rest * 2
+		if nodes > maxNodes then
+			error(`Celer: Data.Any value has more than {maxNodes} items`)
+		end
+		local nextDepth = depth + 1
+		local o
 		if n == 0 then
 			writeu8(buf, off, T_MAP)
 			o = writeLen(buf, off + 1, rest)
-		else
-			writeu8(buf, off, T_MIXED)
-			o = encodeList(buf, writeLen(buf, off + 1, n), t, n, instances, depth)
-			o = writeLen(buf, o, rest)
+			for k, item in next, t do
+				if sendNil and not canSend(k) then
+					continue
+				end
+				if type(k) == "string" then
+					local klen = #k
+					if klen > maxStr then
+						error(`Celer: string length {klen} exceeds limit {maxStr}`)
+					end
+					if klen < 255 then
+						writeu16(buf, o, T_STR + klen * 256)
+						writestring(buf, o + 2, k, klen)
+						o += 2 + klen
+					else
+						writeu16(buf, o, 0xFF00 + T_STR)
+						writeu32(buf, o + 2, klen)
+						writestring(buf, o + 6, k, klen)
+						o += 6 + klen
+					end
+				else
+					o = encodeInner(buf, o, k, instances, nextDepth)
+				end
+				o = encodeInner(buf, o, item, instances, nextDepth)
+			end
+			return o
 		end
+		writeu8(buf, off, T_MIXED)
+		o = encodeList(buf, writeLen(buf, off + 1, n), t, n, instances, depth)
+		o = writeLen(buf, o, rest)
 		for k, item in next, t do
 			if type(k) == "number" and k >= 1 and k <= n and k == floor(k) then
 				continue
@@ -636,29 +857,36 @@ function Dynamic.compileAny(config: any, hints: any, enums: { any }?, sendNil: b
 			if sendNil and not canSend(k) then
 				continue
 			end
-			o = encodeValue(buf, o, k, instances, depth + 1)
-			o = encodeValue(buf, o, item, instances, depth + 1)
+			if type(k) == "string" then
+				local klen = #k
+				if klen > maxStr then
+					error(`Celer: string length {klen} exceeds limit {maxStr}`)
+				end
+				if klen < 255 then
+					writeu16(buf, o, T_STR + klen * 256)
+					writestring(buf, o + 2, k, klen)
+					o += 2 + klen
+				else
+					writeu16(buf, o, 0xFF00 + T_STR)
+					writeu32(buf, o + 2, klen)
+					writestring(buf, o + 6, k, klen)
+					o += 6 + klen
+				end
+			else
+				o = encodeInner(buf, o, k, instances, nextDepth)
+			end
+			o = encodeInner(buf, o, item, instances, nextDepth)
 		end
 		return o
 	end
 
-	encodeValue = function(buf: buffer, off: number, v: any, instances: { any }, depth: number?): number
-		if depth == nil then
-			depth = 0
-			nodes = 1
-		else
-			nodes += 1
-			if nodes > maxNodes then
-				error(`Celer: Data.Any value has more than {maxNodes} items`)
-			end
-		end
+	encodeInner = function(buf: buffer, off: number, v: any, instances: { any }, depth: number): number
 		local kind = type(v)
 		if kind == "number" then
 			-- The smallest form that gives the number back exactly.
 			if v == floor(v) and (v ~= 0 or 1 / v > 0) then
 				if v >= 0 and v <= 255 then
-					writeu8(buf, off, T_U8)
-					writeu8(buf, off + 1, v)
+					writeu16(buf, off, T_U8 + v * 256)
 					return off + 2
 				elseif v >= -32768 and v <= 32767 then
 					writeu8(buf, off, T_I16)
@@ -683,13 +911,12 @@ function Dynamic.compileAny(config: any, hints: any, enums: { any }?, sendNil: b
 			if len > maxStr then
 				error(`Celer: string length {len} exceeds limit {maxStr}`)
 			end
-			writeu8(buf, off, T_STR)
 			if len < 255 then
-				writeu8(buf, off + 1, len)
+				writeu16(buf, off, T_STR + len * 256)
 				writestring(buf, off + 2, v, len)
 				return off + 2 + len
 			end
-			writeu8(buf, off + 1, 255)
+			writeu16(buf, off, 0xFF00 + T_STR)
 			writeu32(buf, off + 2, len)
 			writestring(buf, off + 6, v, len)
 			return off + 6 + len
@@ -697,7 +924,7 @@ function Dynamic.compileAny(config: any, hints: any, enums: { any }?, sendNil: b
 			writeu8(buf, off, if v then T_TRUE else T_FALSE)
 			return off + 1
 		elseif kind == "table" then
-			return encodeTable(buf, off, v, instances, depth :: number)
+			return encodeTable(buf, off, v, instances, depth)
 		elseif kind == "nil" then
 			writeu8(buf, off, T_NIL)
 			return off + 1
@@ -724,9 +951,17 @@ function Dynamic.compileAny(config: any, hints: any, enums: { any }?, sendNil: b
 		return enc(buf, off, v, instances)
 	end
 
-	-- Reads `n` list items into `out`; the caller has checked `n`. Numbers are
-	-- read here rather than through decodeValue.
+	local function encodeRoot(buf: buffer, off: number, v: any, instances: { any }): number
+		nodes = 1
+		if nodes > maxNodes then
+			error(`Celer: Data.Any value has more than {maxNodes} items`)
+		end
+		return encodeInner(buf, off, v, instances, 0)
+	end
+
+	-- Reads `n` list items into `out`; the caller has checked `n` and nodes.
 	local function decodeItems(buf: buffer, o: number, limit: number, instances: { any }?, depth: number, out: { any }, n: number): number
+		local nextDepth = depth + 1
 		for i = 1, n do
 			if o >= limit then
 				error("Celer: buffer underrun")
@@ -751,12 +986,7 @@ function Dynamic.compileAny(config: any, hints: any, enums: { any }?, sendNil: b
 				out[i] = readf32(buf, o + 1)
 				o += 5
 			else
-				out[i], o = decodeValue(buf, o, limit, instances, depth + 1)
-				continue
-			end
-			nodes += 1
-			if nodes > maxNodes then
-				error(`Celer: decoded Data.Any value has more than {maxNodes} items`)
+				out[i], o = decodeInner(buf, o, limit, instances, nextDepth)
 			end
 		end
 		return o
@@ -770,20 +1000,54 @@ function Dynamic.compileAny(config: any, hints: any, enums: { any }?, sendNil: b
 		if o + n * 2 > limit then
 			error("Celer: buffer underrun")
 		end
+		nodes += n * 2
+		if nodes > maxNodes then
+			error(`Celer: decoded Data.Any value has more than {maxNodes} items`)
+		end
+		local nextDepth = depth + 1
 		for _ = 1, n do
-			local missingInstKey = o + 3 <= limit and readu8(buf, o) == T_INST and readu16(buf, o + 1) ~= 0
-			local k, v
-			k, o = decodeValue(buf, o, limit, instances, depth + 1)
-			if k == nil then
-				if missingInstKey then
-					_, o = decodeValue(buf, o, limit, instances, depth + 1)
-					continue
-				end
-				error("Celer: invalid Data.Any map key")
-			elseif k ~= k then
-				error("Celer: invalid Data.Any map key")
+			if o >= limit then
+				error("Celer: buffer underrun")
 			end
-			v, o = decodeValue(buf, o, limit, instances, depth + 1)
+			local k, v
+			local tag = readu8(buf, o)
+			if tag == T_STR then
+				local lenOff = o + 1
+				if lenOff >= limit then
+					error("Celer: buffer underrun")
+				end
+				local klen = readu8(buf, lenOff)
+				local dataOff = o + 2
+				if klen == 255 then
+					if o + 6 > limit then
+						error("Celer: buffer underrun")
+					end
+					klen = readu32(buf, dataOff)
+					dataOff = o + 6
+				end
+				if klen > maxStr then
+					error(`Celer: decoded string length {klen} exceeds limit {maxStr}`)
+				end
+				local nextOff = dataOff + klen
+				if nextOff > limit then
+					error("Celer: buffer underrun")
+				end
+				k = readstring(buf, dataOff, klen)
+				o = nextOff
+			else
+				local keyStart = o
+				k, o = decodeInner(buf, o, limit, instances, nextDepth)
+				if k == nil then
+					if keyStart + 3 <= limit and readu8(buf, keyStart) == T_INST and readu16(buf, keyStart + 1) ~= 0 then
+						_, o = decodeInner(buf, o, limit, instances, nextDepth)
+						continue
+					end
+					error("Celer: invalid Data.Any map key")
+				elseif k ~= k then
+					error("Celer: invalid Data.Any map key")
+				end
+			end
+			v, o = decodeInner(buf, o, limit, instances, nextDepth)
 			out[k] = v
 		end
 		return o
@@ -801,9 +1065,13 @@ function Dynamic.compileAny(config: any, hints: any, enums: { any }?, sendNil: b
 		if n > maxArr then
 			error(`Celer: decoded Data.Any array length {n} exceeds limit {maxArr}`)
 		end
-		-- Every item takes at least one byte; check before allocating.
+		-- Every item takes at least one byte; check before charging nodes or allocating.
 		if o + n > limit then
 			error("Celer: buffer underrun")
+		end
+		nodes += n
+		if nodes > maxNodes then
+			error(`Celer: decoded Data.Any value has more than {maxNodes} items`)
 		end
 		local out = table.create(n)
 		o = decodeItems(buf, o, limit, instances, depth, out, n)
@@ -815,16 +1083,7 @@ function Dynamic.compileAny(config: any, hints: any, enums: { any }?, sendNil: b
 		return out, o
 	end
 
-	decodeValue = function(buf: buffer, off: number, limit: number, instances: { any }?, depth: number?): (any, number)
-		if depth == nil then
-			depth = 0
-			nodes = 1
-		else
-			nodes += 1
-			if nodes > maxNodes then
-				error(`Celer: decoded Data.Any value has more than {maxNodes} items`)
-			end
-		end
+	decodeInner = function(buf: buffer, off: number, limit: number, instances: { any }?, depth: number): (any, number)
 		if off >= limit then
 			error("Celer: buffer underrun")
 		end
@@ -835,14 +1094,6 @@ function Dynamic.compileAny(config: any, hints: any, enums: { any }?, sendNil: b
 				error("Celer: buffer underrun")
 			end
 			return readu8(buf, off), off + 1
-		elseif tag == T_V3 then
-			if off + 12 > limit then
-				error("Celer: buffer underrun")
-			end
-			if readvec ~= nil then
-				return readvec(buf, off), off + 12
-			end
-			return Vector3.new(readf32(buf, off), readf32(buf, off + 4), readf32(buf, off + 8)), off + 12
 		elseif tag == T_STR then
 			if off >= limit then
 				error("Celer: buffer underrun")
@@ -864,6 +1115,14 @@ function Dynamic.compileAny(config: any, hints: any, enums: { any }?, sendNil: b
 				error("Celer: buffer underrun")
 			end
 			return readstring(buf, dataOff, len), nextOff
+		elseif tag == T_V3 then
+			if off + 12 > limit then
+				error("Celer: buffer underrun")
+			end
+			if readvec ~= nil then
+				return readvec(buf, off), off + 12
+			end
+			return Vector3.new(readf32(buf, off), readf32(buf, off + 4), readf32(buf, off + 8)), off + 12
 		elseif tag == T_F64 then
 			if off + 8 > limit then
 				error("Celer: buffer underrun")
@@ -891,7 +1150,7 @@ function Dynamic.compileAny(config: any, hints: any, enums: { any }?, sendNil: b
 		elseif tag == T_NIL then
 			return nil, off
 		elseif tag == T_ARRAY or tag == T_MAP or tag == T_MIXED then
-			return decodeTable(buf, off, limit, instances, depth :: number, tag)
+			return decodeTable(buf, off, limit, instances, depth, tag)
 		end
 		local dec = decoders[tag + 1]
 		if dec == nil then
@@ -900,14 +1159,22 @@ function Dynamic.compileAny(config: any, hints: any, enums: { any }?, sendNil: b
 		return dec(buf, off, limit, instances)
 	end
 
+	local function decodeRoot(buf: buffer, off: number, limit: number, instances: { any }?): (any, number)
+		nodes = 1
+		if nodes > maxNodes then
+			error(`Celer: decoded Data.Any value has more than {maxNodes} items`)
+		end
+		return decodeInner(buf, off, limit, instances, 0)
+	end
+
 	return {
 		primKind = "any",
 		fixedSize = nil,
 		minSize = 1,
 		hasInstance = true,
-		-- Called without `depth` by the codec holding Data.Any.
-		encode = encodeValue,
-		decode = decodeValue,
+		-- Called by the codec holding Data.Any.
+		encode = encodeRoot,
+		decode = decodeRoot,
 	}
 end
 

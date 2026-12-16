@@ -790,6 +790,7 @@ const BENCH_FRAGMENTS = [
 	{ id: 'bench-v021', level: 2, title: 'Non-Entities codec optimizations (15 December 2026)' },
 	{ id: 'bench-v022', level: 2, title: 'Hardening, runtime stats, and dispatch/codec polish (16 December 2026)' },
 	{ id: 'bench-v030', level: 2, title: 'Struct codegen, receive-mode, and hot-path optimizations (16 December 2026)' },
+	{ id: 'bench-v031', level: 2, title: 'Data.Any hardening and dynamic codec optimizations (16 December 2026)' },
 ];
 
 const PAGES = {

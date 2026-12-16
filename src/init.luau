@@ -243,7 +243,7 @@ local data: Data = Schema.Data :: any
 local cfg: Config = Config :: any
 
 local Celer = {
-	VERSION = "0.3.0",
+	VERSION = "0.3.1",
 	Data = data,
 	Config = cfg,
 }

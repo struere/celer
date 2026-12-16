@@ -1,6 +1,19 @@
 # Changelog
 
-## Unreleased
+## 0.3.1 - 2026-12-16
+
+No wire format or schema hash changes vs `0.2.x` / `0.3.0`; servers and clients can upgrade independently.
+
+### Security
+
+- **`Data.Any` upfront container-node accounting (`src/Codecs/Dynamic.luau`):** `decodeTable` and `decodePairs` now charge container element/pair counts against `Config.MaxAnyNodes` **before** calling `table.create(n)` (`encodeTable` also charges upfront), preventing nested-list preallocation heap amplification (`8,384`-byte 31-level `T_ARRAY` decode heap delta reduced from **`3,962.2 KB → 0.0 KB`**) with no wire-format change.
+- **Production byte-cap guidance (`docs/API.md`):** documented recommending `Config.MaxBytesPerFrame` alongside `MaxCallsPerFrame` in production, especially for events carrying `Data.Any`, large buffers, or large arrays.
+
+### Performance
+
+- **`Data.Any` / `Data.any(...)` codec optimizations (`src/Codecs/Dynamic.luau`):** fused little-endian `writeu16` writes for `T_U8` and `T_STR`, `encodeTable` tight map loop with inline `T_STR` keys and lazy `missingInstKey` check in `decodePairs`, direct module-scope raw datatype encoders replacing per-codec `exact()` closures, `T_STR` decoded ahead of `T_V3`, and `listedPacked` + weak-keyed `unlistedEnumWire` `EnumItem` caches:
+  - **Paired `Any` (`0x5555`, 21 pairs):** cuts interpreted enqueue by `-5.9%` to `-18.3%` and deliver by `-9.3%` to `-27.3%` (`Any integers x32` deliver `9.2591 → 7.0704 ms`, `-24.2%`; `Any nested maps x32` deliver `8.2720 → 6.6632 ms`, `-21.6%`), and cuts `@native` enqueue by `-7.8%` to `-26.1%` and deliver by `-5.2%` to `-36.8%` (`send: Any 300 ones, unreliable` `-36.8%`; `send: Any 300 ones + String` `-32.9%`).
+  - **Complex `Data.Any` ABBA (`0x5555`, 21 pairs):** cuts `Loadout` (`458 B`) by **`-24.1%` Enc / `-18.2%` Dec** interp (`-21.0% / -16.0%` `@native`), `Enums listed+unlisted` (`256 B`) by **`-30.8%` Enc / `-16.8%` Dec** interp (`-33.1% / -12.0%` `@native`), and `Map200` (`3,094 B`) by **`-33.6%` Enc / `-32.1%` Dec** interp (`-30.5% / -20.9%` `@native`).
 
 ### Changed
 

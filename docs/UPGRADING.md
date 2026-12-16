@@ -3,7 +3,7 @@
 For games that move from Celer `0.1.2` to `0.2.0` or newer (`0.2.x` / `0.3.x`). Nothing here applies between
 two copies of the same version.
 
-**Which one do I have?** Check `Celer.VERSION`: `"0.3.x"` (such as `"0.3.0"`) or `"0.2.x"` is the new one and
+**Which one do I have?** Check `Celer.VERSION`: `"0.3.x"` (such as `"0.3.1"`) or `"0.2.x"` is the new one and
 `"0.1.2"` the old one.
 
 ```lua
@@ -128,9 +128,9 @@ in the same packet. Every listener now runs on its own thread, as with a
 - `SetRateLimit` (window), `SetResponseTimeout`, and `Data.fixed` now reject `NaN`, infinite windows/timeouts, and overflowing float ranges when configured instead of misbehaving at runtime.
 - Celer 0.1.2 can stop sending after the script that sent first is destroyed.
 
-## Moving between 0.2.x and 0.3.0
+## Moving between 0.2.x and 0.3.x
 
-`0.3.0` keeps the exact same wire format and schema hashes as `0.2.x`, so clients
+`0.3.x` keeps the exact same wire format and schema hashes as `0.2.x`, so clients
 and servers can upgrade independently without schema mismatches. New capabilities
 are opt-in:
 
@@ -140,6 +140,7 @@ are opt-in:
   schemas fall back to runtime codecs seamlessly.
 - **`View:each(...)`:** zero-table row iterator on `Data.view` structs (`for i, ... in view:each("x", "y") do`).
 - **`Stats.LastDecodeError`:** exposed alongside `DecodeErrors` on `Celer:stats()`.
+- **`Data.Any` upfront container-node checks (0.3.1):** nested container lengths are charged against `MaxAnyNodes` before `table.create` preallocation, preventing nested-list heap amplification with no wire-format or schema-hash change.
 
 ### From 0.2.0 / 0.2.1 to 0.2.2
 

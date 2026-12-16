@@ -1989,3 +1989,36 @@ On `luneblox 0.10.13` `@native`, `V2_clone_both` cut Enc Mean `-43.0%` (`1.152 �
 - **`v0.2.2 → v0.3.0` (`benchmarks/results/baseline.csv` comparison, 24 isolated rows):** `6` `FASTER (>5%)`, **`0` slower** (`core native Booleans` `1.796 → 1.796 ms` on pre-bump comparison and `1.837 ms` in final `v0.3.0` `baseline.csv`).
 - **Rejected — `beginFixed` shared prologue helper (`Queue.luau`):** Calling a 5-return helper per `makeFixedWriter0..5` invocation regressed interpreted `FiveArgs` (`0.343 → 0.355 ms`, `Enc +6.0%`) and paired 5-arg `FireServer` (`+7.3%`). Replacing it with an inline prologue while keeping shared `failFixed` eliminated the interpreted cost (`0.342–0.344 ms`).
 - **Rejected — `A4` (`sizeFn` on `Data.String` and `Data.Buffer` in `Primitives.luau`):** Bypassing `pcall` via `Queue:writeSized1` sped `@native` 64 B enqueue by `-23.1%` / `-16.7%` (`0.031 → 0.024` / `0.035 → 0.029 ms`), but slowed **interpreted** enqueue by **`+7.1%` / `+12.5%`** (`0.109 → 0.117` / `0.113 → 0.125 ms`) because `sizeFn` plus `encode` checked `type`, `#`/length, and bounds twice vs `writeVar1`. Reverted.
+
+## Data.Any hardening and dynamic codec optimizations (16 December 2026)
+
+`v0.3.1` hardens and optimizes `Data.Any` / `Data.any(...)` exclusively inside `src/Codecs/Dynamic.luau`, preserving 100% wire-format and schema-hash compatibility with `0.2.x` and `0.3.0` (`src/Signal.luau` untouched).
+
+### Hardening and hot-path changes (`src/Codecs/Dynamic.luau`)
+
+- **Upfront container-node accounting:** `encodeRoot`/`decodeRoot` split top-level state from `encodeInner`/`decodeInner`. `decodeTable` now charges `nodes += n` against `MaxAnyNodes` **before** `table.create(n)`, `decodePairs` charges `nodes += n * 2`, and `encodeTable` charges `n` / `n + rest * 2` upfront, eliminating per-scalar node-counter checks in `encodeList`/`encodeInner`/`decodeItems`. On an `8,384`-byte 31-level nested `T_ARRAY` DoS payload, decode heap growth dropped from **`3,962.2 KB → 0.0 KB`** (`tests/Spec/v031_dynamic.spec.luau` asserts `< 512 KB`).
+- **Fused small tags & inline map keys:** `T_U8` and short/long `T_STR` headers write tag + length via fused little-endian `writeu16`; `encodeTable` uses a tight `n == 0` loop with inline `T_STR` keys, and `decodePairs` decodes `T_STR` keys inline while checking `missingInstKey` lazily only when `k == nil`.
+- **Direct module-scope datatype writers & `EnumItem` caches:** replaced per-codec `exact()` closure wrappers and redundant `typeof` checks across `Vector2`, `Vector3`, `buffer`, `Color3`, `UDim`, `UDim2`, `BrickColor`, `NumberRange`, `Rect`, `Vector2int16`, `Vector3int16`, `Region3int16`, `Faces`, and `Axes` with direct module-scope raw encoders; moved `T_STR` ahead of `T_V3` in `decodeInner`; and added a flat `listedPacked` (`[EnumItem]: number`) cache plus weak-keyed `unlistedEnumWire` cache (`encodeUnlistedEnum`) for `EnumItem` values.
+
+### Pinned (`0x5555`) measurements (`build/before-031/src → src`)
+
+Wire byte sizes remained identical across all comparisons:
+
+- **`paired.luau --match Any` (`21` pairs, `7` warmups):**
+  - Interpreted: enqueue `-5.9%` to `-18.3%`, deliver `-9.3%` to `-27.3%` (`Any integers x1/x8/x32` enqueue `-18.3% / -12.7% / -8.5%`, deliver `-23.6% / -22.4% / -24.2%`, `x32` `9.2591 → 7.0704 ms`; `Any nested maps x1/x8/x32` enqueue `-16.9% / -10.0% / -5.9%`, deliver `-19.6% / -21.2% / -21.6%`, `x32` `8.2720 → 6.6632 ms`; `Any maps with Instances x1/x8/x32` deliver `-19.5% / -21.3% / -20.7%`; `uneven x1/x8/x32` enqueue `-17.8% / -15.4% / -15.0%`, deliver `-21.0% / -19.6% / -19.7%`; `Any packed arguments x1/x8/x32` deliver `-9.3% / -11.0% / -10.9%`; `send: Any input map` enqueue `-18.1%`, deliver `-22.4%`; `send: Any 100/300 ones` enqueue `-15.8% / -16.4%`, deliver `-23.6% / -25.5%`; `send: Any 300 ones + String` enqueue `-15.7%`, deliver `-27.3%`).
+  - `@native`: enqueue `-7.8%` to `-26.1%`, deliver `-5.2%` to `-36.8%` (`Any integers x1/x8/x32` enqueue `-26.1% / -24.9% / -12.7%`, deliver `-26.3% / -31.6% / -27.1%`; `Any nested maps x1/x8` enqueue `-10.5% / -7.8%`, deliver `-8.0% / -20.8%`, `x32` enqueue `+8.0% [-3.9..+24.2]` crossing `0`, deliver `-5.2%`; `Any maps with Instances x1/x8/x32` deliver `-9.1% / -19.9% / -11.1%`; `uneven x8/x32` enqueue `-12.9% / -11.3%`, deliver `-10.0% / -8.1%`; `send: Any input map` enqueue `-13.2%`, deliver `-9.0%`; `send: Any 100/300 ones` enqueue `-19.3% / -20.2%`, deliver `-15.5% / -36.8%`; `send: Any 300 ones + String` enqueue `-20.5%`, deliver `-32.9%`).
+- **Complex `Data.Any` ABBA (`0x5555`, `21` pairs):**
+  - `Loadout` (`458 B`): interp (`150×`) Enc `3.3926 → 2.5986 ms` (`-24.1%`), Dec `3.3741 → 2.7656 ms` (`-18.2%`); `@native` (`400×`) Enc `3.4483 → 2.6848 ms` (`-21.0%`), Dec `3.4213 → 2.8289 ms` (`-16.0%`).
+  - `Enums listed+unlisted` (`256 B`): interp (`300×`) Enc `12.8487 → 8.8949 ms` (`-30.8%`), Dec `3.3216 → 2.7231 ms` (`-16.8%`); `@native` (`800×`) Enc `25.8162 → 16.3399 ms` (`-33.1%`), Dec `2.3927 → 2.1036 ms` (`-12.0%`).
+  - `Map200` (`3,094 B`): interp (`60×`) Enc `4.0753 → 2.7033 ms` (`-33.6%`), Dec `4.9284 → 3.3722 ms` (`-32.1%`); `@native` (`200×`) Enc `2.7358 → 1.8864 ms` (`-30.5%`), Dec `5.0905 → 4.0052 ms` (`-20.9%`).
+- **Untouched typed workloads (`paired.luau --group typed`, `15` pairs):** `0` confirmed regressions across all 6 typed workloads (`1000 booleans`, `1000 u8`, `100 strings`, `100 rows of six u8`, `100 map entries`, `100 vectors`) in both interpreted and `@native` modes. `benchmarks/results/baseline.csv` is left unchanged because `v0.3.1` modifies only `Dynamic.luau`.
+
+### SerializationService:SerializeValue evaluation (not adopted for 0.3.x)
+
+Roblox's `SerializationService:SerializeValue` / `DeserializeValue` ([DevForum announcement](https://devforum.roblox.com/t/serialize-datatypes-tables-with-serializevalue/5035493)) was evaluated against Celer's architecture and rejected for core typed codecs, automatic `Data.Any` replacement, whole-frame batching, and all client-to-server paths:
+
+- **Core typed wire bloat:** Every Luau number is serialized self-describingly (`f64` + type byte) and struct schemas repeat string field names per struct, inflating estimated core typed wire sizes by **8–18×** over Celer's schema-known bit/byte codecs (`Entities`, `Booleans`, `Numbers`, `FiveArgs`).
+- **`Data.Any` semantic mismatches:** `SerializeValue` does not match `Data.Any` rules for `table.pack` `n` / `nil` holes, mixed tables, non-string keys, `Instance` side-lists, `unsupported = "nil"`, listed 3-byte enums, `(value, nextOffset)` streaming, or configurable depth/node limits.
+- **Framing & C2S safety:** Because `SerializeValue` allocates a fresh standalone `buffer` rather than writing into an existing queue buffer at an offset, Celer's batched queue would still copy on flush; furthermore, shared-table DAG deduplication/expansion requires Studio verification before any untrusted C2S input could be allowed.
+
+Games sending read-only server-to-client engine value trees can wrap a `SerializeValue` buffer in `Data.buffer(maxBytes)` today; any dedicated `0.4.0` opt-in S2C schema requires real Roblox Studio measurements showing it outperforms `Data.buffer(maxBytes)` + `Data.Any`.
