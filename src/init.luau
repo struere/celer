@@ -187,7 +187,7 @@ export type Measurement = {
 local data: Data = Schema.Data :: any
 
 local Celer = {
-	VERSION = "0.2.0",
+	VERSION = "0.2.1",
 	Data = data,
 }
 

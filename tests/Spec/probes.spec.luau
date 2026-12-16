@@ -130,7 +130,7 @@ do
 	assert(firstReads > 0, "the first copy times")
 	assertAnswered(first.probeResults, "first copy")
 	assert(shared.__CelerLoadProbe0.u8EncodeMode == "other version", "another version's answers are left alone")
-	local kept = shared.__CelerLoadProbe1
+	local kept = shared.__CelerLoadProbe4
 	assert(type(kept) == "table" and table.isfrozen(kept), "the answers are kept, and cannot change")
 	for name, value in first.probeResults do
 		if name ~= "timings" then
@@ -153,7 +153,7 @@ do
 			},
 		}
 	do
-		local third, thirdReads = copy({ __CelerLoadProbe1 = junk })
+		local third, thirdReads = copy({ __CelerLoadProbe4 = junk })
 		assert(thirdReads > 0, `{label}: should be timed again`)
 		assertAnswered(third.probeResults, label)
 	end
@@ -214,9 +214,10 @@ do
 	assert(#out == 2 and out[1][1] == true and out[1][2] == false and #out[2] == 0, "codecs chosen without a clock")
 end
 
--- 6. Only string.char takes the text "65" for a byte. Automatic mode therefore
--- takes it exactly when it chose string.char, and asking for another writer by
--- name refuses it wherever it stands: in a group of eight or after the last one.
+-- 6. Automatic mode and string.char both accept the text "65" for a byte
+-- (automatic falls back to string.char when the loop writer sees a string),
+-- while asking for lut or loop by name refuses it wherever it stands: in a
+-- group of eight or after the last one.
 do
 	local Celer = Loader.new():require("src/init.luau")
 	local Config = Celer.Config
@@ -232,11 +233,8 @@ do
 	end
 	for _, at in { 3, 10 } do
 		assert(takes("char", at), `char refused "65" at {at}`)
+		assert(takes("auto", at), `auto refused "65" at {at}`)
 		assert(not takes("lut", at) and not takes("loop", at), `lut or loop took "65" at {at}`)
-		assert(
-			takes("auto", at) == (Celer._Codecs.probeResults.u8EncodeMode == "char"),
-			`automatic mode chose {Celer._Codecs.probeResults.u8EncodeMode} and answered differently at {at}`
-		)
 	end
 end
 

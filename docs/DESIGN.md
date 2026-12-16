@@ -1815,3 +1815,100 @@ Pinned paired Lune checks (`benchmarks/paired.luau`) comparing before/after `src
 
 - `--group receive` (21 pairs): interpreted and native `array`, `refilled`, `columns` and `view` tied baseline within noise (native `columns, no reads` 1.6740 → 1.5504 ms, `view readInto, x of each row` 2.3767 → 1.9484 ms; `columns` string encoding now chunks `string.pack` by 36 and `u8` uses 512-byte slices/`u8EncodeMode`, with lazy lookup tables and forwarded `sizeFn` on `refilled`/`view`).
 - `--group typed` (41 pairs on `100 vectors` and `1000 booleans`): `100 vectors` tied (`enqueue` 2.1214 → 2.1568 ms interpreted, 0.6455 → 0.6627 ms native; `deliver` 1.6966 → 1.7607 ms interpreted, 0.5147 → 0.5093 ms native) after switching native `Vector3` array validation in `Collections.luau` to `vector.magnitude`; `1000 booleans` tied (`enqueue` 4.2011 → 4.2327 ms interpreted, 0.3895 → 0.3878 ms native). All remaining `--group typed` workloads stayed within 21-pair measurement noise.
+
+## Non-Entities codec optimizations (15 December 2026)
+
+Follow-up work targeting the five non-Entities benchmarks (`Booleans`, `Dict`, `Numbers`, `Strings`, `Vectors`) across interpreted and `@native` modes without changing the wire format, schema hashes or `src/Signal.luau`.
+
+### Adopted changes
+
+- **`V-A` (`src/Codecs/Collections.luau`)**: Bound `local magnitude = vector.magnitude` directly inside `if isNativeVec then` in `compileVector3Array` instead of reading `(vector :: any).magnitude` into an outer `any` local. Restores Luau `FASTCALL1` and flips interpreted `useIpairsForVec3Encode` back to `true` (`0.000049` vs `0.000055` unroll4 in pinned LuneBlox).
+- **`U8-1` (`src/Codecs/Collections.luau`, `src/Codecs/ReceiveModes.luau`)**: Added a lazy 512-slot `U8_SCRATCH` array (`table.move` + `table.unpack(..., 1, len)`) for `string.char` slices after index 512 in `writeChars`, avoiding Luau's slow non-index-1 `table.unpack` path (`512` -> `~488` extra `lua_rawgeti` lookups per second slice on 1,000-element arrays). Cleared on fast-path errors and in `Collections.releaseProbeTables()`.
+- **`U8-2` / `U8-2b` (`src/Codecs/Collections.luau`, `src/Codecs/ReceiveModes.luau`, `src/Codecs/init.luau`)**: Replaced the checked 8-unrolled `writeLoop` for `u8` arrays and columns with a `pcall`-protected, 16-unrolled typed `writeLoop` (`val: { number }`, no per-element `type()` calls, rethrowing `"buffer access out of bounds"` and falling back to `writeClampSlice`/`writeSlice` or `encodeViaFast(..., writeChars)` when `allowText` is set). Raised the `src/Codecs/init.luau` probe threshold so `"loop"`/`"lut"` must beat `"char"` by at least 20% to be chosen, unified automatic `u8` numeric-string acceptance (`u8TakesText`) across probe paths, and bumped `PROBE_KEY` to `"__CelerLoadProbe4"`. In pinned micro-probes (`u8_cmp.luau`, 250 × 1,000 numbers), `w16_notype (pcall)` improved over `w8_type` from `0.6101` to `0.5328 ms` (`-12.7%`) in Lune and `0.5554` to `0.5037 ms` (`-9.3%`) in LuneBlox.
+- **`U8-3` (`src/Codecs/Collections.luau`, `src/Codecs/ReceiveModes.luau`, `src/Codecs/init.luau`)**: Unrolled native `decodeLoop` 8 bytes at a time via `buffer.readu32` + `bit32.extract`, and tied `useStringForU8Decode` to `u8EncodeMode == "loop"`.
+- **`S-A` + `STR_SCRATCH` (`src/Codecs/Collections.luau`, `src/Codecs/ReceiveModes.luau`)**: Added a lazy 36-slot `STR_SCRATCH` array (`table.move` + `table.unpack(..., 1, count)`) in `writePackedStrings` for slices after index 36 (cleared on error and in `releaseProbeTables()`), and wrapped `writeUsualStringLoop` in `pcall` (for plain tables without a metatable) so the checked loop handles OOB-free errors cleanly without per-string `type()` checks on the hot path.
+
+### Measured results (pinned to performance cores, mask `0x5555`)
+
+**Paired A/B vs `v0.2.0`** (`lune run benchmarks/paired.luau build/before-opt/src src --group typed --pairs 15 --warmups 5`):
+
+| Mode | Workload | Enqueue before → after (ms) | Enqueue Δ | Deliver before → after (ms) | Deliver Δ |
+|---|---|---:|---:|---:|---:|
+| interpreted | `1000 booleans` | 4.1658 → 4.1393 | -2.6% | 3.5947 → 3.4922 | -1.8% |
+| interpreted | `1000 u8` | 1.6179 → 1.2944 | **-18.4%** | 2.2258 → 2.0979 | **-18.3%** |
+| interpreted | `100 strings` | 1.1605 → 1.1467 | -2.5% | 1.2984 → 1.3350 | +0.4% |
+| interpreted | `100 rows of six u8` | 3.4671 → 3.5144 | +0.9% | 4.2621 → 4.4471 | +3.3% |
+| interpreted | `100 map entries` | 2.9851 → 2.9906 | -0.3% | 2.3389 → 2.3760 | -0.5% |
+| interpreted | `100 vectors` | 2.1356 → 2.0305 | -5.5% | 1.6157 → 1.7256 | +11.1% |
+| native | `1000 booleans` | 0.4293 → 0.4285 | -1.7% | 1.7727 → 1.8928 | +0.9% |
+| native | `1000 u8` | 1.7451 → 0.8778 | **-50.1%** | 1.7755 → 1.5017 | **-22.3%** |
+| native | `100 strings` | 0.8343 → 0.8347 | +3.2% | 1.0952 → 1.0992 | +1.0% |
+| native | `100 rows of six u8` | 1.3203 → 1.3437 | -1.7% | 3.0523 → 3.0307 | -1.4% |
+| native | `100 map entries` | 0.9146 → 0.9088 | +0.1% | 2.0548 → 2.0347 | +1.0% |
+| native | `100 vectors` | 0.6395 → 0.2846 | -57.9% | 0.4702 → 0.4968 | +2.7% |
+
+*(Note: in isolated `throughput.luau` runs, `core native Vectors` encode remained `0.111 → 0.111 ms`; the `native 100 vectors` enqueue delta in `paired.luau` reflects the before/after probe branch in that worker, whereas `V-A` specifically targets interpreted `useIpairsForVec3Encode`.)*
+
+**Celer Lune throughput** (`benchmarks/results/baseline.csv` → `build/after-opt2.csv`, 11 rounds):
+
+- `core native Numbers`: `3.279 → 2.147 ms` (**-34.52%**, `Enc 1.532 → 0.746`, `Dec 1.755 → 1.392`).
+- `core interpreted Numbers`: `3.468 → 3.127 ms` (**-9.83%**, `Enc 1.509 → 1.174`).
+- `receive native Entities (columns)`: `2.378 → 1.975 ms` (**-16.95%**, `Enc 0.757 → 0.451`, `-40.42%`).
+- `compare.luau` at 5% flagged `+5.49–8.96%` on five untouched isolated rows (`core interpreted Booleans`/`Entities`, `core native Booleans`/`Entities`, `receive interpreted Entities (AoS)`); the paired check above confirms `core native Booleans` (`-1.7%` enqueue, `+0.9%` deliver) has no regression vs `v0.2.0` and attributes the shift to isolated default-heap collector timing.
+
+**3-round pinned LuneBlox comparison** (`build/rivals-final.md`, 40 frames after 10 warmup, 250 msgs/frame, all `Same=ok`):
+
+| Test | Mode | Celer Total (Fire / Dec) ms | QuickNet² Total (Fire / Dec) ms | Category Leader |
+|---|---|---:|---:|---|
+| `Booleans` | interpreted | **5.829** (3.329 / 2.329) | 6.332 (3.794 / 2.386) | **Celer (#1)** |
+| `Booleans` | native | 2.727 (1.378 / 1.314) | **2.189** (1.298 / 0.852) | QuickNet² (#1) |
+| `Dict` | interpreted | **12.221** (5.091 / 6.925) | 12.598 (4.047 / 8.412) | **Celer (#1)** |
+| `Dict` | native | 8.885 (2.123 / 6.548) | **8.372** (2.344 / 5.877) | QuickNet² (#1) *(Celer Fire #2 vs QN² 2.344)* |
+| `Numbers` | interpreted | 3.009 (1.423 / 1.432) | **2.715** (1.387 / 1.256) | QuickNet² (#1), Celer #2 |
+| `Numbers` | native | 1.904 (0.666 / 1.184) | 1.905 (0.689 / 1.137) | NetRayCompile 1.757, **Celer #3** *(beats QN²)* |
+| `Strings` | interpreted | **13.470** (2.878 / 10.363) | 14.044 (3.293 / 10.477) | **Celer (#1)** |
+| `Strings` | native | 13.328 (2.638 / 10.463) | **12.320** (2.658 / 9.478) | QuickNet² (#1), **Celer #2** *(beats QN² Fire)* |
+| `Vectors` | interpreted | 2.943 (1.464 / 1.433) | **2.496** (1.354 / 1.099) | QuickNet² (#1), Celer #3 |
+| `Vectors` | native | **0.688** (0.121 / 0.547) | 1.544 (1.232 / 0.283) | **Celer (#1, 2.24× faster)** |
+
+### Rejected experiments
+
+- **Dict check-free chunked `string.pack` (`D-A`, 32/40 pairs with `rawlen` + `U8_B0`)**: measured `0.91–0.93×` of `writeUsualMap`, failing the `<= 0.75×` gate.
+- **Booleans `@native` 4-pair nibble lookup tree**: `-3.7%` over 41 rounds (`1.154` vs `1.198 ms`), failing the `>= 5%` gate.
+- **Strings adaptive `PACK_CHUNK` (`S-B`)**: `1.017×` slower with 281 buffer spills.
+- **Alternative native `u8` kernels (`u8_cmp.luau` / micro-probes)**: packed `writeu32` (`w16_u32`: `0.5543 ms` Lune / `0.5331 ms` LuneBlox) and `bor8`/`minmax8`/`clamp8` were all slower than `w16_notype (pcall)` (`0.5328 ms` / `0.5037 ms`); 8-unrolled `readu8` decode (`1.704 ms`) lost to `readu32`+`bit32.extract` (`1.624 ms`).
+
+### Caveats
+
+- Not yet verified in live Roblox Studio; `U8-1` and `STR_SCRATCH` run on interpreted Studio and need a Studio A/B check before tagging.
+- In LuneBlox, `v0.2.0`'s Nuntiare per-call `coroutine.resume` handover costs `~0.23–0.35 ms` per 250 calls (`~0.9–1.4 µs/call` vs `~0.14 µs/call` in stock Luau/Studio; see "What a listener thread per call costs"), accounting for most of the remaining `Decode ms` gap vs QuickNet² on native `Booleans`, `Strings`, `Numbers` and interpreted `Vectors`. Shared-run dispatch was previously closed per [DICT_EXPERIMENTS.md](DICT_EXPERIMENTS.md), then reopened and adopted below by explicit owner decision.
+
+### Shared-run dispatch adopted (15 December 2026)
+
+By owner decision overriding the earlier `M5`/`M6c` default-heap Lune Booleans policy objection, Shared-Run Dispatch (`F`, refined from M4/SR1 to `SHARED_RUN = 4` with a single recycled cleared state table `freeSt` for zero per-run allocation on synchronous runs) is adopted in `src/Protocol.luau` (`fast0`–`fast5`, `shareRun`, `run0`, `run1`, `runN`) and covered by `tests/Spec/shared_run.spec.luau`. `src/Signal.luau` remains an unmodified vendored copy of Nuntiare `0.1.0`, and listeners keep 100% `RBXScriptSignal` yield, error, disconnect/reconnect and packet-release isolation.
+
+**Pinned paired A/B isolating `F`** (`build/before-f/src → src`, 15 pairs, `benchmarks/paired.luau --group typed`, mask `0x5555`):
+
+- **Interpreted `deliver`:** `1000 booleans` **-19.8%** (`3.8842 → 3.2771 ms`), `1000 u8` **-20.7%** (`2.2116 → 1.8277`), `100 strings` **-20.2%** (`1.2472 → 1.0333`), `100 rows of six u8` `-3.0%` (`4.3651 → 4.3766`), `100 map entries` **-17.0%** (`2.4702 → 2.2535`), `100 vectors` **-13.7%** (`1.6906 → 1.4672`).
+- **Native `deliver`:** `1000 booleans` **-3.8%** (`1.6893 → 1.6123`), `1000 u8` **-27.3%** (`1.8365 → 1.3325`), `100 strings` **-23.1%** (`1.1703 → 0.8784`), `100 rows of six u8` `-8.2%` (`3.4250 → 2.9822`), `100 map entries` **-19.8%** (`2.0978 → 1.7639`), `100 vectors` **-38.9%** (`0.4719 → 0.2994`).
+
+**Pinned Celer Lune throughput (`build/after-opt2.csv → build/after-f-default.csv`, default heap):** `16` faster rows, **`0` slower rows** (`core native Booleans` `+0.98%` OK at `1.941 → 1.960 ms`, `Dec -0.84%`). Major wins include `FiveArgs` `-67.38%` native (`0.279 → 0.091 ms`) / `-38.60%` interpreted (`0.570 → 0.350 ms`), `core native Vectors` `-30.38%` (`0.576 → 0.401 ms`), `receive native Entities (view)` `-16.47%` (`1.214 → 1.014 ms`), `core native Entities` `-13.55%` (`4.375 → 3.782 ms`), `receive native Entities (columns)` `-9.11%` (`1.975 → 1.795 ms`), and `core Strings` `-5.68%` native / `-5.62%` interpreted. Compared against `benchmarks/results/baseline.csv`, `13` rows are faster and the same `4` untouched default-heap rows already flagged in `build/after-opt2.csv` read `+5.78–9.22%` slower (`core interpreted Booleans +9.22%`, `core interpreted Entities +7.34%`, `core native Booleans +6.52%`, `receive interpreted Entities (AoS) +5.78%`). Under `--heap 64` (`build/after-f-heap64.csv`), `FiveArgs` holds `0.091 ms` native / `0.348 ms` interpreted and `core native Vectors` `0.439 ms` (`core native Booleans 2.374 ms`).
+
+**3-round pinned LuneBlox comparison across all 6 categories (`build/rivals-f.md`, all 72 rows `Same=ok`):**
+
+| Test | Mode | Celer + F Total (Fire / Dec) ms | QuickNet² Total (Fire / Dec) ms | Category Leader |
+|---|---|---:|---:|---|
+| `Booleans` | interpreted | **5.527** (3.314 / 2.005) | 6.246 (3.746 / 2.400) | **Celer (#1, -11.5% vs QN²)** |
+| `Booleans` | native | **2.337** (1.351 / 0.953) | 2.392 (1.401 / 0.851) | **Celer (#1 Overall)** |
+| `Dict` | interpreted | **11.555** (5.067 / 6.384) | 11.862 (3.944 / 7.804) | **Celer (#1 Interpreted)** |
+| `Dict` | native | **8.143** (2.107 / 5.878) | 8.345 (2.342 / 5.897) | **Celer (#1 Overall)** |
+| `Entities` | interpreted | 8.083 (3.218 / 4.954) | 8.817 (3.439 / 5.317) | Courier `5.693` *(Celer beats QN² -8.3%)* |
+| `Entities` | native | 5.497 (1.436 / 3.995) | 5.545 (1.369 / 4.119) | Courier `1.960` *(Celer #3, beats QN²)* |
+| `Numbers` | interpreted | 2.678 (1.420 / 1.167) | **2.615** (1.344 / 1.230) | QuickNet² (#1), **Celer #2** *(Dec #1)* |
+| `Numbers` | native | **1.803** (0.688 / 0.923) | 1.935 (0.686 / 1.165) | **Celer (#1 Overall, 555 FPS)** |
+| `Strings` | interpreted | **12.670** (2.877 / 9.605) | 14.211 (3.338 / 10.540) | **Celer (#1 Interpreted, beats all native rivals except Celer & QN²)** |
+| `Strings` | native | 12.099 (2.582 / 9.186) | **11.477** (2.621 / 8.599) | QuickNet² (#1), **Celer #2** *(P99 #1, Fire < QN²)* |
+| `Vectors` | interpreted | 2.618 (1.431 / 1.139) | **2.545** (1.361 / 1.115) | QuickNet² (#1), **Celer #2** |
+| `Vectors` | native | **0.387** (0.120 / 0.255) | 1.563 (1.247 / 0.283) | **Celer (#1 Overall, 2,587 FPS, 4.04× faster)** |
+
+*Pending live Roblox Studio check:* combined tree (`U8-1` / `STR_SCRATCH` + `F`) has not been timed in live Studio yet.

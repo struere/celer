@@ -31,7 +31,6 @@ local btest = bit32.btest
 local rshift = bit32.rshift
 local extract = bit32.extract
 local stringFind = string.find
-local vecMagnitude: any = if type(vector) == "table" then (vector :: any).magnitude else nil
 
 -- string.char builds results up to 512 bytes on the stack; larger slices
 -- spill into a heap buffer every call (1,024 B/msg garbage on Numbers, -5.6 FPS in Studio).
@@ -39,6 +38,9 @@ local U8_CHAR_SLICE = 512
 local U8_DECODE_SLICE = 4096
 local STR_SLICE = 512
 local DICT_PAIR_SLICE = 256
+
+local U8_SCRATCH: { any }? = nil
+local STR_SCRATCH: { any }? = nil
 
 local function failBool(v: any)
 	error(`Celer: expected boolean in boolean array, got {typeof(v)}`)
@@ -139,7 +141,9 @@ for v = 0, 255 do
 	U8_B3[v] = v * 16777216
 end
 
-local function compileU8Array(maxArrayLen: number, encodeMode: string, useStringDecode: boolean)
+local function compileU8Array(maxArrayLen: number, encodeMode: string, useStringDecode: boolean, takesText: boolean?)
+	local allowText = takesText == true
+
 	local function writeClampSlice(buf: buffer, o: number, val: { any }, s: number, e: number): number
 		for i = s, e do
 			local x = val[i]
@@ -157,16 +161,69 @@ local function compileU8Array(maxArrayLen: number, encodeMode: string, useString
 		return o
 	end
 
-	local function encodeLoop(buf: buffer, off: number, val: any): number
-		if type(val) ~= "table" then
-			error(`Celer: expected table for array, got {typeof(val)}`)
+	-- Writes integers/fractions in (-1, 256) 16 at a time inside pcall so Luau
+	-- @native specializes numeric loads and skips per-element type() checks.
+	local function writeLoop(buf: buffer, o: number, val: { number }, n: number): number
+		local n16 = n - (n % 16)
+		for i = 1, n16, 16 do
+			local a, b, c, d = val[i], val[i + 1], val[i + 2], val[i + 3]
+			local e, f, g, h = val[i + 4], val[i + 5], val[i + 6], val[i + 7]
+			if
+				a > -1 and a < 256
+				and b > -1 and b < 256
+				and c > -1 and c < 256
+				and d > -1 and d < 256
+				and e > -1 and e < 256
+				and f > -1 and f < 256
+				and g > -1 and g < 256
+				and h > -1 and h < 256
+			then
+				writeu8(buf, o, a)
+				writeu8(buf, o + 1, b)
+				writeu8(buf, o + 2, c)
+				writeu8(buf, o + 3, d)
+				writeu8(buf, o + 4, e)
+				writeu8(buf, o + 5, f)
+				writeu8(buf, o + 6, g)
+				writeu8(buf, o + 7, h)
+			else
+				error("clamp", 0)
+			end
+			local a2, b2, c2, d2 = val[i + 8], val[i + 9], val[i + 10], val[i + 11]
+			local e2, f2, g2, h2 = val[i + 12], val[i + 13], val[i + 14], val[i + 15]
+			if
+				a2 > -1 and a2 < 256
+				and b2 > -1 and b2 < 256
+				and c2 > -1 and c2 < 256
+				and d2 > -1 and d2 < 256
+				and e2 > -1 and e2 < 256
+				and f2 > -1 and f2 < 256
+				and g2 > -1 and g2 < 256
+				and h2 > -1 and h2 < 256
+			then
+				writeu8(buf, o + 8, a2)
+				writeu8(buf, o + 9, b2)
+				writeu8(buf, o + 10, c2)
+				writeu8(buf, o + 11, d2)
+				writeu8(buf, o + 12, e2)
+				writeu8(buf, o + 13, f2)
+				writeu8(buf, o + 14, g2)
+				writeu8(buf, o + 15, h2)
+				o += 16
+			else
+				error("clamp", 0)
+			end
 		end
-		local n = #val
-		if n > maxArrayLen then
-			error(`Celer: array length {n} exceeds limit {maxArrayLen}`)
+		for i = n16 + 1, n do
+			local x = val[i]
+			if x > -1 and x < 256 then
+				writeu8(buf, o, x)
+				o += 1
+			else
+				error("clamp", 0)
+			end
 		end
-		writeu16(buf, off, n)
-		return writeClampSlice(buf, off + 2, val, 1, n)
+		return o
 	end
 
 	local function writeLut(buf: buffer, o: number, val: { any }, n: number): number
@@ -184,20 +241,84 @@ local function compileU8Array(maxArrayLen: number, encodeMode: string, useString
 		return o
 	end
 
-	-- 512-byte slices stay inside string.char's stack buffer.
+	-- 512-byte slices stay inside string.char's stack buffer; slices after the
+	-- first copy to index 1 so table.unpack uses its raw array copy path.
 	local function writeChars(buf: buffer, o: number, val: { any }, n: number): number
-		local i = 1
-		while i <= n do
-			local j = i + U8_CHAR_SLICE - 1
-			if j > n then
-				j = n
+		local first = if n > U8_CHAR_SLICE then U8_CHAR_SLICE else n
+		writestring(buf, o, stringChar(tableUnpack(val, 1, first)), first)
+		o += first
+		if n > U8_CHAR_SLICE then
+			local scratch = U8_SCRATCH
+			if scratch == nil then
+				scratch = tableCreate(U8_CHAR_SLICE)
+				U8_SCRATCH = scratch
 			end
-			local len = j - i + 1
-			writestring(buf, o, stringChar(tableUnpack(val, i, j)), len)
-			o += len
-			i = j + 1
+			local i = first + 1
+			while i <= n do
+				local j = i + U8_CHAR_SLICE - 1
+				if j > n then
+					j = n
+				end
+				local len = j - i + 1
+				tableMove(val, i, j, 1, scratch :: { any })
+				writestring(buf, o, stringChar(tableUnpack(scratch :: { any }, 1, len)), len)
+				o += len
+				i = j + 1
+			end
 		end
 		return o
+	end
+
+	local function encodeViaFast(
+		buf: buffer,
+		o: number,
+		val: { any },
+		n: number,
+		writer: (buffer, number, { any }, number) -> number
+	): number
+		local ok, res = pcall(writer, buf, o, val, n)
+		if ok then
+			return res
+		end
+		if U8_SCRATCH ~= nil then
+			tableClear(U8_SCRATCH)
+		end
+		if type(res) == "string" and stringFind(res, "buffer access out of bounds", 1, true) ~= nil then
+			error(res, 0)
+		end
+		return writeClampSlice(buf, o, val, 1, n)
+	end
+
+	local function encodeLoop(buf: buffer, off: number, val: any): number
+		if type(val) ~= "table" then
+			error(`Celer: expected table for array, got {typeof(val)}`)
+		end
+		local n = #val
+		if n > maxArrayLen then
+			error(`Celer: array length {n} exceeds limit {maxArrayLen}`)
+		end
+		writeu16(buf, off, n)
+		local o = off + 2
+		if n == 0 then
+			return o
+		end
+		if getmetatable(val) ~= nil then
+			if allowText then
+				return encodeViaFast(buf, o, val, n, writeChars)
+			end
+			return writeClampSlice(buf, o, val, 1, n)
+		end
+		local ok, res = pcall(writeLoop, buf, o, val, n)
+		if ok then
+			return res
+		end
+		if type(res) == "string" and stringFind(res, "buffer access out of bounds", 1, true) ~= nil then
+			error(res, 0)
+		end
+		if allowText then
+			return encodeViaFast(buf, o, val, n, writeChars)
+		end
+		return writeClampSlice(buf, o, val, 1, n)
 	end
 
 	local writeFast = if encodeMode == "char" then writeChars else writeLut
@@ -217,14 +338,7 @@ local function compileU8Array(maxArrayLen: number, encodeMode: string, useString
 		if n == 0 then
 			return o
 		end
-		local ok, res = pcall(writeFast, buf, o, val, n)
-		if ok then
-			return res
-		end
-		if type(res) == "string" and stringFind(res, "buffer access out of bounds", 1, true) ~= nil then
-			error(res, 0)
-		end
-		return writeClampSlice(buf, o, val, 1, n)
+		return encodeViaFast(buf, o, val, n, writeFast)
 	end
 
 	local function decodeLoop(buf: buffer, off: number, limit: number): ({ number }, number)
@@ -240,9 +354,27 @@ local function compileU8Array(maxArrayLen: number, encodeMode: string, useString
 		if nextOff > limit then
 			error("Celer: buffer underrun")
 		end
-		local out = tableCreate(count)
-		for i = 1, count do
-			out[i] = readu8(buf, o + i - 1)
+		if count == 0 then
+			return {}, o
+		end
+		local out: { number } = tableCreate(count)
+		local n8 = count - (count % 8)
+		for i = 1, n8, 8 do
+			local w0 = readu32(buf, o)
+			local w1 = readu32(buf, o + 4)
+			out[i] = extract(w0, 0, 8)
+			out[i + 1] = extract(w0, 8, 8)
+			out[i + 2] = extract(w0, 16, 8)
+			out[i + 3] = extract(w0, 24, 8)
+			out[i + 4] = extract(w1, 0, 8)
+			out[i + 5] = extract(w1, 8, 8)
+			out[i + 6] = extract(w1, 16, 8)
+			out[i + 7] = extract(w1, 24, 8)
+			o += 8
+		end
+		for i = n8 + 1, count do
+			out[i] = readu8(buf, o)
+			o += 1
 		end
 		return out, nextOff
 	end
@@ -348,6 +480,8 @@ function Collections.releaseProbeTables()
 	NIB2 = nil
 	NIB3 = nil
 	BOOL_SCRATCH256 = nil
+	U8_SCRATCH = nil
+	STR_SCRATCH = nil
 end
 
 -- Encodes 256 booleans (32 bytes) using literal indices t[1..256] (LOP_GETTABLEN).
@@ -758,21 +892,41 @@ local function compileBoolArray(maxArrayLen: number, useRows: boolean, useTree: 
 	}
 end
 
--- Writes val[i..j] as "s1" strings at `o` and returns the end.
+-- Writes val[i..j] as "s1" strings at `o` and returns the end. Chunks after i = 1
+-- copy to index 1 so table.unpack stays on its raw array copy path.
 local function writePackedStrings(buf: buffer, o: number, val: { any }, i: number, j: number): number
+	local count = j - i + 1
+	local first = if count > PACK_CHUNK then PACK_CHUNK else count
 	local format = getFmtS1(PACK_CHUNK)
-	while i + PACK_CHUNK - 1 <= j do
-		local packed = stringPack(format, tableUnpack(val, i, i + PACK_CHUNK - 1))
-		local plen = #packed
-		writestring(buf, o, packed, plen)
-		o += plen
-		i += PACK_CHUNK
+	if i == 1 then
+		local p0 = stringPack(if first == PACK_CHUNK then format else getFmtS1(first), tableUnpack(val, 1, first))
+		local plen0 = #p0
+		writestring(buf, o, p0, plen0)
+		o += plen0
+		i += first
 	end
 	if i <= j then
-		local packed = stringPack(getFmtS1(j - i + 1), tableUnpack(val, i, j))
-		local plen = #packed
-		writestring(buf, o, packed, plen)
-		o += plen
+		local scratch = STR_SCRATCH
+		if scratch == nil then
+			scratch = tableCreate(PACK_CHUNK)
+			STR_SCRATCH = scratch
+		end
+		while i + PACK_CHUNK - 1 <= j do
+			tableMove(val, i, i + PACK_CHUNK - 1, 1, scratch :: { any })
+			local packed = stringPack(format, tableUnpack(scratch :: { any }, 1, PACK_CHUNK))
+			local plen = #packed
+			writestring(buf, o, packed, plen)
+			o += plen
+			i += PACK_CHUNK
+		end
+		if i <= j then
+			local rem = j - i + 1
+			tableMove(val, i, j, 1, scratch :: { any })
+			local packed = stringPack(getFmtS1(rem), tableUnpack(scratch :: { any }, 1, rem))
+			local plen = #packed
+			writestring(buf, o, packed, plen)
+			o += plen
+		end
 	end
 	return o
 end
@@ -788,6 +942,35 @@ local function compileStringArray(
 	local strDec = strCodec.decode
 	local prevCount = 0
 	local prevFmt = ""
+	local shortCap = if maxStrLen < 255 then maxStrLen else 255
+
+	local function writeUsualStringLoop(buf: buffer, o: number, val: { any }, n: number): number
+		writeu8(buf, o, 0)
+		o += 1
+		local i = 1
+		while i <= n do
+			local j = i + STR_SLICE - 1
+			if j > n then
+				j = n
+			end
+			local lenOff = o
+			o += 4
+			local sliceStart = o
+			for k = i, j do
+				local s = val[k]
+				local slen = #s
+				if slen > shortCap then
+					error("unusual")
+				end
+				writeu8(buf, o, slen)
+				writestring(buf, o + 1, s, slen)
+				o += 1 + slen
+			end
+			writeu32(buf, lenOff, o - sliceStart)
+			i = j + 1
+		end
+		return o
+	end
 
 	local function encode(buf: buffer, off: number, val: any, instances: { any }): number
 		if type(val) ~= "table" then
@@ -812,14 +995,25 @@ local function compileStringArray(
 				writeu32(buf, o + 1, result - o - 5)
 				return result
 			end
+			if STR_SCRATCH ~= nil then
+				tableClear(STR_SCRATCH)
+			end
 			-- The queue grows its buffer on this error, so it has to get out.
 			if type(result) == "string" and stringFind(result, "buffer access out of bounds", 1, true) ~= nil then
 				error(result, 0)
 			end
 		end
-		local shortCap = if maxStrLen < 255 then maxStrLen else 255
 		if not useStringEncode then
-			-- Single-pass mode=0 slice writer; falls back to mode=1 if any string > shortCap.
+			if getmetatable(val) == nil then
+				local okLoop, resLoop = pcall(writeUsualStringLoop, buf, o, val, n)
+				if okLoop then
+					return resLoop
+				end
+				if type(resLoop) == "string" and stringFind(resLoop, "buffer access out of bounds", 1, true) ~= nil then
+					error(resLoop, 0)
+				end
+			end
+			-- Single-pass mode=0 checked writer; falls back to mode=1 if any string > shortCap.
 			local modeOff = o
 			writeu8(buf, modeOff, 0)
 			o += 1
@@ -1186,15 +1380,16 @@ local function compileVector3Array(maxArrayLen: number, useVecBuiltin: boolean, 
 		-- on native vector via vector.magnitude (Luau fastcall, un-spoofable by metatables) or via
 		-- Vector3.__add on userdata Vector3, and fall back to encodeChecked on any mismatch.
 		local vZero: any = if type(Vector3) ~= "nil" then Vector3.new(0, 0, 0) else nil
-		local isNativeVec = type(vZero) == "vector" and type(vecMagnitude) == "function"
+		local isNativeVec = type(vZero) == "vector" and type(vector) == "table" and type((vector :: any).magnitude) == "function"
 		local writeUsualVec3: (buffer, number, { any }, number) -> number
 		if isNativeVec then
+			local magnitude = vector.magnitude
 			writeUsualVec3 = function(buf: buffer, off: number, val: { any }, n: number): number
 				writeu16(buf, off, n)
 				local o = off + 2
 				local expectedEnd = o + n * 12
 				for _, v in ipairs(val) do
-					local _ = vecMagnitude(v)
+					local _ = magnitude(v)
 					writef32(buf, o, v.X)
 					writef32(buf, o + 4, v.Y)
 					writef32(buf, o + 8, v.Z)
@@ -1619,7 +1814,7 @@ function Collections.compileArray(
 		local useU8Dec = if hints.useStringForU8Decode ~= nil
 			then hints.useStringForU8Decode == true
 			else hints.useStringForU8Array == true
-		return wrapMinArrayLen(compileU8Array(maxArrayLen, encodeMode, useU8Dec), minArrayLen)
+		return wrapMinArrayLen(compileU8Array(maxArrayLen, encodeMode, useU8Dec, hints.u8TakesText == true), minArrayLen)
 	elseif primKind == "bool" then
 		return wrapMinArrayLen(compileBoolArray(maxArrayLen, hints.useRowsForBoolDecode == true, hints.useTreeForBoolEncode == true), minArrayLen)
 	elseif primKind == "str" then

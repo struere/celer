@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.1 - 2026-12-15
+
+### Performance
+
+- Shared-run single-listener dispatch (`Protocol.luau`, `SHARED_RUN = 4` with a single recycled cleared state table `freeSt` for zero per-run allocation): runs of 4 or more calls to one `Connect` listener stay on one pooled thread while returning without yielding, immediately handing off the remainder per call if a listener yields, raises, or mutates connections (`Signal.luau` unchanged, full `RBXScriptSignal` yield/error isolation preserved). Cuts per-call handover overhead in Lune throughput (`FiveArgs` `-67.4%` native to `0.091 ms` / `-38.6%` interpreted to `0.350 ms`, `core native Vectors` `-30.4%` to `0.401 ms`, `receive native Entities (view)` `-16.5%` to `1.014 ms`), and in 3-round pinned LuneBlox puts Celer `#1` overall in native `Booleans` (`2.337 ms`), `Dict` (`8.143 ms`), `Numbers` (`1.803 ms`), and `Vectors` (`0.387 ms`), and `#1` interpreted in `Booleans` (`5.527 ms`), `Dict` (`11.555 ms`), and `Strings` (`12.670 ms`).
+- Reused a lazy 512-slot scratch table when packing `string.char` slices past index 512 (`u8` arrays and `Data.columns`) and a lazy 36-slot scratch table past index 36 in `writePackedStrings` so `table.unpack` starts at index 1; wrapped the check-free string array loop writer in `pcall` (`-18.4%` interpreted `1000 u8` enqueue in paired Lune checks; `-10.8%` vs QuickNet² in interpreted `Strings` on LuneBlox).
+- Upgraded `@native` `u8` array and column encoding to a `pcall`-protected 16-unrolled loop without per-element `type()` checks, unrolled native `u8` decoding 8 bytes at a time via `buffer.readu32`/`bit32.extract`, tied native `u8` string-byte decoding to loop mode, and required `"loop"`/`"lut"` writers to beat `"char"` by at least 20% in the load probe (`-36.2%` on `core native Numbers`, `-24.5%` on `receive native Entities (columns)` in combined Lune throughput vs `v0.2.0`; `-50.1%` native `1000 u8` enqueue in paired Lune checks).
+- Bound `vector.magnitude` directly inside native vector validation (`Collections.luau`), restoring Luau `FASTCALL1` and interpreted `ipairs` vector encoding (`useIpairsForVec3Encode = true` in interpreted LuneBlox, `-5.5%` interpreted `100 vectors` enqueue in paired Lune checks).
+
+### Behaviour changes
+
+- Automatic `u8` array and column encoding (`U8EncodeMode = "auto"`) now accepts numeric strings consistently across both `"char"` and `"loop"` probe selections; explicit `"loop"` and `"lut"` overrides continue to reject them.
+- Bumped the VM-wide load-probe cache key to `__CelerLoadProbe4` so updated probe fields initialize cleanly when loaded alongside older copies. No wire format or schema hash changes.
+
 ## 0.2.0 - 2026-12-15
 
 [Upgrading from 0.1.2](docs/UPGRADING.md) lists what to change. Every schema that contains `Data.literal` has a new hash, so replace Celer on the server and the client together.

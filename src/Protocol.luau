@@ -23,6 +23,7 @@ local qAppendCopy = Queue.appendCopy
 local qTryFlush = Queue.tryFlush
 
 local spawnListener = Signal._spawn
+local errorHandler = Signal._errorHandler
 -- Connections and timers Celer keeps for itself are made on its own thread, so
 -- they do not die with the script that happened to trigger them.
 local runOwned = Signal._runOwned
@@ -537,16 +538,159 @@ local function holdEarlyPacket(
 	end
 end
 
--- One-listener fast path: decode each call and start the listener on its own
--- thread (Signal._spawn), with no Fire walk. A listener runs its synchronous
+-- Handing a call to a listener thread costs more than decoding a small one, so
+-- a run of calls shares one thread while its listener returns without yielding:
+-- the idle worker would have been the same thread each time anyway. `run0`,
+-- `run1` and `runN` (two arguments or more) are that thread's loop.
+--
+-- `st.left` is set once the dispatcher has moved on, which it does when the
+-- listener yields: that thread then belongs to the one call it is in, and stops
+-- when the call is over. The packet is read from `st`, where it can be let go,
+-- so a suspended listener does not keep it alive. Synchronous runs recycle one
+-- cleared state table (`freeSt`) for zero per-run allocation.
+local SHARED_RUN = 4 -- Shorter runs do not earn back the shared-run setup (M4/SR1).
+local freeSt: any = nil
+
+local function run0(st: any)
+	local fn, sig, player, isServer, limit, runCount, dec = st.fn, st.sig, st.player, st.isServer, st.limit, st.runCount, st.dec
+	local o = st.offset
+	for idx = 2, runCount + 1 do
+		o = dec(st.buf, o, limit, st.instances)
+		st.idx, st.offset, st.inListener = idx, o, true
+		if isServer then fn(player) else fn() end
+		if st.left then return end
+		st.inListener = false
+		if sig._singleFn ~= fn then return end
+	end
+end
+
+local function run1(st: any)
+	local fn, sig, player, isServer, limit, runCount, dec = st.fn, st.sig, st.player, st.isServer, st.limit, st.runCount, st.dec
+	local o = st.offset
+	for idx = 2, runCount + 1 do
+		local v1
+		v1, o = dec(st.buf, o, limit, st.instances)
+		st.idx, st.offset, st.inListener = idx, o, true
+		if isServer then fn(player, v1) else fn(v1) end
+		if st.left then return end
+		st.inListener = false
+		if sig._singleFn ~= fn then return end
+	end
+end
+
+local function callN(st: any, fn: any, player: any, isServer: boolean, idx: number, o: number, ...: any): number
+	st.idx, st.offset, st.inListener = idx, o, true
+	if isServer then fn(player, ...) else fn(...) end
+	return o
+end
+
+local function runN(st: any)
+	local fn, sig, player, isServer, limit, runCount, dec = st.fn, st.sig, st.player, st.isServer, st.limit, st.runCount, st.dec
+	local o = st.offset
+	for idx = 2, runCount + 1 do
+		o = callN(st, fn, player, isServer, idx, dec(st.buf, o, limit, st.instances))
+		if st.left then return end
+		st.inListener = false
+		if sig._singleFn ~= fn then return end
+	end
+end
+
+local function runShared(run: (any) -> (), st: any)
+	local ok, err = xpcall(run, errorHandler, st)
+	st.done = true
+	if ok then
+		return
+	elseif st.inListener then
+		warnFn("Signal listener error:\n" .. tostring(err))
+	else
+		st.decodeError = err
+	end
+end
+
+-- Returns the next call index and offset: past the run, or where the listener
+-- yielded, raised or changed the listener set. A decode error propagates.
+local function shareRun(
+	run: (any) -> (),
+	isServer: boolean,
+	sig: any,
+	player: any,
+	buf: buffer,
+	o: number,
+	limit: number,
+	instances: { any }?,
+	runCount: number,
+	dec: any
+): (number, number)
+	local st = freeSt
+	if st ~= nil then
+		freeSt = nil
+		st.fn = sig._singleFn
+		st.sig = sig
+		st.player = player
+		st.isServer = isServer
+		st.buf = buf :: buffer?
+		st.limit = limit
+		st.instances = instances
+		st.runCount = runCount
+		st.dec = dec
+		st.idx = 1
+		st.offset = o
+		st.inListener = false
+		st.left = false
+		st.done = false
+		st.decodeError = nil :: any
+	else
+		st = {
+			fn = sig._singleFn,
+			sig = sig,
+			player = player,
+			isServer = isServer,
+			buf = buf :: buffer?,
+			limit = limit,
+			instances = instances,
+			runCount = runCount,
+			dec = dec,
+			idx = 1,
+			offset = o,
+			inListener = false,
+			left = false,
+			done = false,
+			decodeError = nil :: any,
+		}
+	end
+	spawnListener(runShared, run, st)
+	st.left = true
+	st.buf = nil
+	st.instances = nil
+	local idx, endOff, decErr = st.idx, st.offset, st.decodeError
+	if st.done then
+		st.fn = nil
+		st.sig = nil
+		st.player = nil
+		st.dec = nil
+		st.decodeError = nil
+		freeSt = st
+	end
+	if decErr ~= nil then
+		error(decErr, 0)
+	end
+	return idx, endOff
+end
+
+-- One-listener fast path, with no Fire walk: long runs share a thread (above),
+-- other calls, and the rest of a run whose listener yielded or raised, are each
+-- started on an idle worker (Signal._spawn). A listener runs its synchronous
 -- part before the next call decodes, so `Data.refilled` rows are right on
 -- entry. When the listener set changes during a call, the rest of the run
 -- falls back to `_deliver`. Returns the next call index and offset; a decode
 -- error propagates and drops the rest of the packet, as before.
 local function fast0(isServer: boolean, sig: any, player: any, buf: buffer, o: number, limit: number, instances: { any }?, runCount: number, dec: any): (number, number)
-	local fn = sig._singleFn
 	local idx = 1
-	while idx <= runCount do
+	if runCount >= SHARED_RUN then
+		idx, o = shareRun(run0, isServer, sig, player, buf, o, limit, instances, runCount, dec)
+	end
+	local fn = sig._singleFn
+	while fn ~= nil and idx <= runCount do
 		o = dec(buf, o, limit, instances)
 		idx += 1
 		if isServer then spawnListener(fn, player) else spawnListener(fn) end
@@ -556,9 +700,12 @@ local function fast0(isServer: boolean, sig: any, player: any, buf: buffer, o: n
 end
 
 local function fast1(isServer: boolean, sig: any, player: any, buf: buffer, o: number, limit: number, instances: { any }?, runCount: number, dec: any): (number, number)
-	local fn = sig._singleFn
 	local idx = 1
-	while idx <= runCount do
+	if runCount >= SHARED_RUN then
+		idx, o = shareRun(run1, isServer, sig, player, buf, o, limit, instances, runCount, dec)
+	end
+	local fn = sig._singleFn
+	while fn ~= nil and idx <= runCount do
 		local v1
 		v1, o = dec(buf, o, limit, instances)
 		idx += 1
@@ -569,9 +716,12 @@ local function fast1(isServer: boolean, sig: any, player: any, buf: buffer, o: n
 end
 
 local function fast2(isServer: boolean, sig: any, player: any, buf: buffer, o: number, limit: number, instances: { any }?, runCount: number, dec: any): (number, number)
-	local fn = sig._singleFn
 	local idx = 1
-	while idx <= runCount do
+	if runCount >= SHARED_RUN then
+		idx, o = shareRun(runN, isServer, sig, player, buf, o, limit, instances, runCount, dec)
+	end
+	local fn = sig._singleFn
+	while fn ~= nil and idx <= runCount do
 		local v1, v2
 		o, v1, v2 = dec(buf, o, limit, instances)
 		idx += 1
@@ -582,9 +732,12 @@ local function fast2(isServer: boolean, sig: any, player: any, buf: buffer, o: n
 end
 
 local function fast3(isServer: boolean, sig: any, player: any, buf: buffer, o: number, limit: number, instances: { any }?, runCount: number, dec: any): (number, number)
-	local fn = sig._singleFn
 	local idx = 1
-	while idx <= runCount do
+	if runCount >= SHARED_RUN then
+		idx, o = shareRun(runN, isServer, sig, player, buf, o, limit, instances, runCount, dec)
+	end
+	local fn = sig._singleFn
+	while fn ~= nil and idx <= runCount do
 		local v1, v2, v3
 		o, v1, v2, v3 = dec(buf, o, limit, instances)
 		idx += 1
@@ -595,9 +748,12 @@ local function fast3(isServer: boolean, sig: any, player: any, buf: buffer, o: n
 end
 
 local function fast4(isServer: boolean, sig: any, player: any, buf: buffer, o: number, limit: number, instances: { any }?, runCount: number, dec: any): (number, number)
-	local fn = sig._singleFn
 	local idx = 1
-	while idx <= runCount do
+	if runCount >= SHARED_RUN then
+		idx, o = shareRun(runN, isServer, sig, player, buf, o, limit, instances, runCount, dec)
+	end
+	local fn = sig._singleFn
+	while fn ~= nil and idx <= runCount do
 		local v1, v2, v3, v4
 		o, v1, v2, v3, v4 = dec(buf, o, limit, instances)
 		idx += 1
@@ -608,9 +764,12 @@ local function fast4(isServer: boolean, sig: any, player: any, buf: buffer, o: n
 end
 
 local function fast5(isServer: boolean, sig: any, player: any, buf: buffer, o: number, limit: number, instances: { any }?, runCount: number, dec: any): (number, number)
-	local fn = sig._singleFn
 	local idx = 1
-	while idx <= runCount do
+	if runCount >= SHARED_RUN then
+		idx, o = shareRun(runN, isServer, sig, player, buf, o, limit, instances, runCount, dec)
+	end
+	local fn = sig._singleFn
+	while fn ~= nil and idx <= runCount do
 		local v1, v2, v3, v4, v5
 		o, v1, v2, v3, v4, v5 = dec(buf, o, limit, instances)
 		idx += 1

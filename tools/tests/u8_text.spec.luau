@@ -24,4 +24,49 @@ for _, mode in { "interpreted", "native" } do
 	assert(taken > LOADS / 2, `{mode}: text bytes taken by {taken} of {LOADS} automatic codecs`)
 end
 
+-- Native codegen checks: automatic u8 accepts mixed text/fractions across
+-- blocks & slices, explicit loop/lut refuse text, and String loop fast path
+-- handles edge types safely.
+do
+	local make = Load.tree("src", true)
+	local loaded = make()
+	local Compiler = loaded("Compiler")
+	local Schema = loaded("Schema")
+	local Config = loaded("Config")
+
+	local arrAuto = Compiler.compileType({ Schema.Data.NumberU8 }, Config)
+	local colAuto = Compiler.compileType(Schema.Data.columns({ vals = Schema.Data.NumberU8 }), Config)
+
+	local mixed: { any } = table.create(520, 7)
+	mixed[2] = -0.5
+	mixed[7] = 255.9
+	mixed[8] = "65"
+	mixed[515] = "65"
+	local buf = buffer.create(1024)
+	local stopA = arrAuto.encode(buf, 0, mixed, {})
+	local decA = (arrAuto.decode(buf, 0, stopA, {}))
+	assert(#decA == 520 and decA[2] == 0 and decA[7] == 255 and decA[8] == 65 and decA[515] == 65, "native auto mixed arr")
+
+	local stopC = colAuto.encode(buf, 0, { vals = mixed }, {})
+	local decC = (colAuto.decode(buf, 0, stopC, {}))
+	assert(#decC.vals == 520 and decC.vals[2] == 0 and decC.vals[7] == 255 and decC.vals[8] == 65 and decC.vals[515] == 65, "native auto mixed col")
+
+	for _, explicit in { "loop", "lut" } do
+		Config.U8EncodeMode = explicit
+		local arrExp = Compiler.compileType({ Schema.Data.NumberU8 }, Config)
+		local colExp = Compiler.compileType(Schema.Data.columns({ vals = Schema.Data.NumberU8 }), Config)
+		assert(not pcall(arrExp.encode, buf, 0, { 1, 2, 3, 4, 5, 6, 7, 8, "65" }, {}), `native {explicit} arr accepted text`)
+		assert(not pcall(colExp.encode, buf, 0, { vals = { 1, 2, 3, 4, 5, 6, 7, 8, "65" } }, {}), `native {explicit} col accepted text`)
+	end
+	Config.U8EncodeMode = "auto"
+
+	Config.FastPathMode = "loop"
+	local strLoop = Compiler.compileType({ Schema.Data.String }, Config)
+	local stopS = strLoop.encode(buf, 0, { "", "hi", string.rep("z", 300) }, {})
+	local decS = (strLoop.decode(buf, 0, stopS, {}))
+	assert(#decS == 3 and decS[1] == "" and #decS[3] == 300, "native string loop empty + long")
+	assert(not pcall(strLoop.encode, buf, 0, { {} }, {}), "native string loop table rejected")
+	assert(not pcall(strLoop.encode, buf, 0, { 123 }, {}), "native string loop number rejected")
+end
+
 print("u8_text.spec: passed")

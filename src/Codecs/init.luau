@@ -364,14 +364,14 @@ local function runLoadProbe()
 	end
 
 	-- Apply 0.95x margin to single-string u8Array and 0.75x to multi-allocating pack paths (see dict decode below).
-	-- The garbage-free writers win ties: char (512-byte slices) must beat them by 5%.
+	-- The garbage-free writers win ties: loop/lut must beat char by 20% to replace it.
 	local u8EncMode = if dtU8EncLut < dtU8EncLoop * 0.95 then "lut" else "loop"
 	local dtU8EncBest = if u8EncMode == "lut" then dtU8EncLut else dtU8EncLoop
-	if dtU8EncChar < dtU8EncBest * 0.95 then
+	if dtU8EncChar < dtU8EncBest * 0.95 or (dtU8EncChar > 0 and dtU8EncBest > dtU8EncChar * 0.80) then
 		u8EncMode = "char"
 		dtU8EncBest = dtU8EncChar
 	end
-	local useStrU8Dec = dtU8DecStr < dtU8DecLoop * 0.95
+	local useStrU8Dec = u8EncMode ~= "loop" or dtU8DecStr < dtU8DecLoop * 0.95
 	local useLutEnt = dtEntEncStr < dtEntEncLoop * 0.90
 	local useStrDecEnt = dtEntDecStr < dtEntDecLoop * 0.70
 	local useRowsBool = dtBoolRows < dtBoolBtest * 0.90
@@ -421,7 +421,7 @@ end
 -- Celer (one per player, say) runs it once per VM: the first copy keeps its
 -- results in `shared` for the rest. Bump the version when the probe's fields
 -- change. Outside Roblox every copy probes, so tests stay independent.
-local PROBE_KEY = "__CelerLoadProbe1"
+local PROBE_KEY = "__CelerLoadProbe4"
 
 local function loadProbe(): any
 	local store = if typeof(game) == "Instance" and type(shared) == "table" then shared else nil
@@ -469,14 +469,18 @@ function Codecs.getHints(config: any)
 		useTree = false
 	end
 
+	local u8Mode = config.U8EncodeMode
+	local hasU8Override = u8Mode ~= nil and u8Mode ~= "auto"
+
 	return {
 		useTreeForBoolEncode = useTree,
 		hasVector3Builtin = probeResults.hasVector3Builtin,
-		u8EncodeMode = if config.U8EncodeMode ~= nil and config.U8EncodeMode ~= "auto"
-			then config.U8EncodeMode
+		u8EncodeMode = if hasU8Override
+			then u8Mode
 			elseif useStrOverride == true then "char"
 			elseif useStrOverride == false then "loop"
 			else probeResults.u8EncodeMode,
+		u8TakesText = not hasU8Override and useStrOverride == nil,
 		useStringForU8Decode = if useStrOverride ~= nil then useStrOverride else probeResults.useStringForU8Decode,
 		useStringForU8Array = if useStrOverride ~= nil then useStrOverride else probeResults.useStringForU8Array,
 		useStringForStringArray = if useStrOverride ~= nil then useStrOverride else probeResults.useStringForStringArray,
