@@ -2,7 +2,7 @@
 -- Client early-call budgets: per-channel packet and retained-byte limits that
 -- drop the newest packets, keep accepted order (partial packets included),
 -- and keep the byte count exact through draining, expiry and listeners that
--- yield or receive more packets mid-drain.
+-- yield, error or receive more packets mid-drain.
 
 local FakeNetwork = require("../Harness/FakeNetwork")
 
@@ -187,15 +187,23 @@ do
 	assert(#warnings == 2, "next overflow warns again")
 end
 
--- 5. A listener that yields mid-drain: the head stays in flight and another
--- drain does not replay it. Running alone it waits on no registration, so a
--- new packet dispatches at once, as it would had nothing been held: only the
--- rest of a packet waits for a yielding listener.
+local function expect(got: { any }, expected: string, label: string)
+	local actual = table.concat(got, ",")
+	assert(actual == expected, `{label}: expected {expected}, got {actual}`)
+end
+
+local function expectEmpty(st: any, label: string)
+	assert(#st.queue == 0 and st.bytes == 0, `{label}: held queue not empty ({#st.queue}, {st.bytes} bytes)`)
+	assert(not st.draining and st.pauseStart == nil, `{label}: drain left open`)
+end
+
+-- 5. A listener that yields mid-drain holds up neither the rest of its packet
+-- nor new traffic, and a later drain replays nothing.
 do
 	local pair = newPair()
 	local s, c, net = pair.server, pair.client, pair.net
 	local lateS = s:register("Late", s.Data.NumberU8)
-	local otherS = s:register("Other", s.Data.NumberU8)
+	s:register("Other", s.Data.NumberU8)
 	lateS:FireClient(pair.player1, 1)
 	lateS:FireClient(pair.player1, 2)
 	s:flush()
@@ -204,37 +212,32 @@ do
 	assert(#st.queue == 1, "packet held")
 
 	local got = {}
+	local finished = {}
 	local lateC = c:register("Late", c.Data.NumberU8)
 	lateC.OnClientEvent:Connect(function(n)
 		got[#got + 1] = n
-		if n == 1 then
-			net.task.wait(1)
-		end
+		net.task.wait(1)
+		finished[#finished + 1] = n
 	end)
 	net.flushDeferred()
-	assert(#got == 1 and st.draining and st.queue[1].inFlight, "drain suspended on the yielding listener")
+	expect(got, "1,2", "every held call starts")
+	expect(finished, "", "all still suspended")
+	expectEmpty(st, "yielding drain")
 
-	-- More traffic and another registration while suspended.
 	lateS:FireClient(pair.player1, 3)
 	s:flush()
 	net.flushDeferred()
-	assert(#st.queue == 1 and table.concat(got, ",") == "1,3", "new packet dispatched past the running head")
-	checkAccounting(st, "yield")
+	expect(got, "1,2,3", "new packet dispatched on arrival")
 	c:register("Other", c.Data.NumberU8)
 	net.flushDeferred()
-	assert(#got == 2, "a second drain does not replay the in-flight head")
+	expect(got, "1,2,3", "a second drain replays nothing")
 
 	net.advance(1)
-	assert(table.concat(got, ",") == "1,3,2", `rest of the packet after resume, got {table.concat(got, ",")}`)
-	assert(#st.queue == 0 and st.bytes == 0 and not st.draining, "queue clean after resume")
-	otherS:FireClient(pair.player1, 1)
-	s:flush()
-	net.flushDeferred()
+	expect(finished, "1,2,3", "each call completes once")
 end
 
--- 6. A listener that yields a whole window while a held packet waits behind
--- it: the head is detached (the rest of its packet is dropped, so it cannot
--- run behind newer packets) and the queue behind it drains.
+-- 6. Packets for several events drain in arrival order however long their
+-- listeners yield, and listeners that outlive the expiry window lose nothing.
 do
 	local pair = newPair()
 	local s, c, net = pair.server, pair.client, pair.net
@@ -252,38 +255,35 @@ do
 	assert(#st.queue == 2, "both packets held")
 
 	local got = {}
-	local nextC = c:register("Next", c.Data.NumberU8)
-	nextC.OnClientEvent:Connect(function(n)
-		got[#got + 1] = `next{n}`
-	end)
-	net.flushDeferred()
-	assert(#got == 0, "Next waits behind the packet for Late")
-	local lateC = c:register("Late", c.Data.NumberU8)
-	lateC.OnClientEvent:Connect(function(n)
-		got[#got + 1] = `late{n}`
-		if n == 1 then
+	local finished = 0
+	local function listener(tag: string)
+		return function(n: number)
+			got[#got + 1] = `{tag}{n}`
 			net.task.wait(30)
+			finished += 1
 		end
-	end)
+	end
+	local nextC = c:register("Next", c.Data.NumberU8)
+	nextC.OnClientEvent:Connect(listener("next"))
 	net.flushDeferred()
-	assert(#got == 1 and #st.queue == 2, "head suspended, Next still behind it")
-
-	net.advance(9.9)
-	assert(#got == 1, "still waiting within the window")
-	net.advance(0.2) -- the head has run for a whole window
-	assert(#got == 2 and got[2] == "next7", `queue behind the detached head drains, got {table.concat(got, ",")}`)
-	assert(#st.queue == 0 and st.bytes == 0 and not st.draining, "accounting clean after detach")
+	expect(got, "", "Next waits behind the packet for Late")
+	local lateC = c:register("Late", c.Data.NumberU8)
+	lateC.OnClientEvent:Connect(listener("late"))
+	net.flushDeferred()
+	expect(got, "late1,late2,next7", "both packets drain at once, in order")
+	expectEmpty(st, "two held packets")
 
 	net.advance(30)
-	assert(#got == 2, "the detached head's remaining calls are dropped")
+	assert(finished == 3, `all listeners complete, got {finished}`)
+	assert(#got == 3, "nothing runs twice")
 	lateS:FireClient(pair.player1, 3)
 	s:flush()
 	net.flushDeferred()
-	assert(got[3] == "late3", "channel works afterwards")
+	assert(got[4] == "late3", "channel works afterwards")
 end
 
--- 7. A direct dispatch that yields and then holds its rest goes back in arrival
--- order ahead of a packet held while it was suspended.
+-- 7. A direct dispatch that stops at an unregistered event holds its rest ahead
+-- of later packets, whether or not its earlier listeners have finished.
 do
 	local pair = newPair()
 	local s, c, net = pair.server, pair.client, pair.net
@@ -294,38 +294,35 @@ do
 	local got = {}
 	knownC.OnClientEvent:Connect(function(n)
 		got[#got + 1] = `k{n}`
-		if n == 1 then
-			net.task.wait(1)
-		end
+		net.task.wait(1)
 	end)
 
-	-- Packet A: Known(1) (yields), Late("a").
+	-- Packet A: Known(1) (yields), Late("a"). Packet B: Late("b").
 	knownS:FireClient(pair.player1, 1)
 	lateS:FireClient(pair.player1, "a")
 	s:flush()
 	net.flushDeferred()
-	-- Packet B arrives while A is suspended; it stops at Late("b") and is held.
+	local st = relState(pair)
+	assert(#st.queue == 1, "A's rest held while Known(1) is still suspended")
 	lateS:FireClient(pair.player1, "b")
 	s:flush()
 	net.flushDeferred()
-	local st = relState(pair)
-	assert(#st.queue == 1, "B held")
+	assert(#st.queue == 2, "B held behind it")
+	checkAccounting(st, "partial then whole")
 	net.advance(1)
-	assert(#st.queue == 2, "A's rest held too")
-	checkAccounting(st, "reorder")
+	assert(#st.queue == 2, "resuming Known(1) holds nothing again")
 
 	local lateC = c:register("Late", c.Data.String)
 	lateC.OnClientEvent:Connect(function(msg)
 		got[#got + 1] = msg
+		net.task.wait(1)
 	end)
 	net.flushDeferred()
-	assert(table.concat(got, ",") == "k1,a,b", `arrival order kept, got {table.concat(got, ",")}`)
-	assert(#st.queue == 0 and st.bytes == 0, "clean")
+	expect(got, "k1,a,b", "arrival order kept")
+	expectEmpty(st, "partial then whole")
 end
 
--- 8. A drain started by the expiry timer whose listener yields still gets an
--- expiry timer, so a head that never comes back is detached and the queue
--- behind it drains.
+-- 8. A drain started by the expiry timer is not held by a yielding listener.
 do
 	local pair = newPair()
 	local s, c, net = pair.server, pair.client, pair.net
@@ -358,17 +355,13 @@ do
 	local st = relState(pair)
 	assert(#st.queue == 3, "three packets held")
 
-	net.advance(1) -- t=10: Never expires, the timer's drain runs Late and yields
-	assert(table.concat(got, ",") == "late1", `head running, got {table.concat(got, ",")}`)
-	assert(pair.client._runtime._expiryThread ~= nil, "an expiry timer is armed while the head is in flight")
-	net.advance(10.1) -- the head has been in flight for a whole window
-	assert(table.concat(got, ",") == "late1,other7", `queue drains past the detached head, got {table.concat(got, ",")}`)
-	assert(#st.queue == 0 and st.bytes == 0 and not st.draining, "accounting clean after detach")
+	net.advance(1.1) -- Never expires; the timer drains the rest
+	expect(got, "late1,other7", "queue drains past the yielding listener")
+	expectEmpty(st, "timer drain")
 end
 
--- 9. Time spent behind a yielding listener does not age held packets: a packet
--- held 9.5 s keeps the rest of its calls through a short yield, and a packet
--- behind it outlives its 10 s from arrival.
+-- 9. A short yield costs held calls nothing, and held packets still expire
+-- while they wait for a registration.
 do
 	local pair = newPair()
 	local s, c, net = pair.server, pair.client, pair.net
@@ -402,21 +395,15 @@ do
 		net.task.wait(3) -- WaitForChild, a tween...
 	end)
 	net.flushDeferred()
-	assert(table.concat(got, ",") == "a1", `A runs and yields, got {table.concat(got, ",")}`)
+	expect(got, "a1,b1,later2", "nothing waits for the yielding listener")
 	local st = relState(pair)
-	checkAccounting(st, "yielding head")
-	net.advance(4) -- t=13.5: A resumes at 12.5, past both arrival deadlines
-	assert(
-		table.concat(got, ",") == "a1,b1,later2",
-		`nothing lost to a short yield, got {table.concat(got, ",")}`
-	)
-	assert(#st.queue == 0 and st.bytes == 0 and st.pauseStart == nil, "clean")
+	expectEmpty(st, "short yield")
+	net.advance(4)
 
-	-- Held packets still expire while they wait for a registration.
 	aS:FireClient(pair.player1, 3)
 	s:flush()
 	net.flushDeferred()
-	assert(#got == 4 and got[4] == "a3", "A is registered now")
+	assert(got[4] == "a3", "A is registered now")
 	local neverS = s:register("Never", s.Data.NumberU8)
 	neverS:FireClient(pair.player1, 1)
 	s:flush()
@@ -426,9 +413,8 @@ do
 	assert(#st.queue == 0 and st.bytes == 0, "expired after 10 s waiting for a registration")
 end
 
--- 10. Steady traffic for an event whose listener yields on every call returns
--- to direct dispatch at once, and a held packet running alone keeps the rest
--- of its calls however long its listener yields.
+-- 10. Steady traffic for an event whose listener yields on every call is
+-- dispatched on arrival, and every call completes once.
 do
 	local pair = newPair()
 	local s, c, net = pair.server, pair.client, pair.net
@@ -442,13 +428,15 @@ do
 
 	net.advance(0.5)
 	local got = {}
+	local completed: { [number]: number } = {}
 	local fxC = c:register("Fx", c.Data.NumberU8)
 	fxC.OnClientEvent:Connect(function(n)
 		got[#got + 1] = n
 		net.task.wait(if n == 0 then 25 else 2)
+		completed[n] = (completed[n] or 0) + 1
 	end)
 	net.flushDeferred()
-	assert(table.concat(got, ",") == "0", "head running")
+	expect(got, "0,100", "both held calls start")
 
 	for n = 1, 20 do
 		net.advance(1)
@@ -456,20 +444,21 @@ do
 		s:flush()
 		net.flushDeferred()
 		assert(got[#got] == n, `Fx({n}) dispatched on arrival, got {table.concat(got, ",")}`)
+		expectEmpty(st, `Fx({n})`)
 	end
-	assert(#st.queue == 1 and st.dropped == 0, "only the running head is held")
+	assert(st.dropped == 0, "nothing refused")
 
-	net.advance(8) -- Fx(0) resumes at 25.5, then Fx(100) yields until 27.5
-	assert(#got == 22 and got[22] == 100, `the rest of the long-running packet ran, got {table.concat(got, ",")}`)
-	assert(#st.queue == 0 and st.bytes == 0 and not st.draining and st.pauseStart == nil, "clean")
+	net.advance(30)
+	assert(#got == 22, `no call runs twice, got {#got}`)
+	for _, n in got do
+		assert(completed[n] == 1, `Fx({n}) completed {tostring(completed[n])} times`)
+	end
 end
 
--- 11. A head whose listener yields a whole window is not detached while the
--- packet behind it still waits on a registration (dropping its rest would
--- unblock nothing); that packet ages on its own. Once it can run, the head is
--- detached as in case 6.
+-- 11. A packet held behind an unregistered event expires from its arrival time:
+-- a yielding listener ahead of it neither delays nor extends that.
 do
-	local function setup(yieldFor: number)
+	local function setup()
 		local pair = newPair()
 		local s, c, net = pair.server, pair.client, pair.net
 		local lateS = s:register("Late", s.Data.NumberU8)
@@ -487,51 +476,80 @@ do
 		local lateC = c:register("Late", c.Data.NumberU8)
 		lateC.OnClientEvent:Connect(function(n)
 			got[#got + 1] = `late{n}`
-			if n == 1 then
-				net.task.wait(yieldFor)
-			end
+			net.task.wait(30)
 		end)
-		net.flushDeferred() -- t=2: Late(1) runs and yields
-		assert(table.concat(got, ",") == "late1", `head running, got {table.concat(got, ",")}`)
+		net.flushDeferred() -- t=2
+		expect(got, "late1,late2", "Late's calls both start")
 		local st = relState(pair)
-		assert(#st.queue == 2, "Never waits behind the running head")
+		assert(#st.queue == 1 and not st.draining, "Never alone is held")
+		checkAccounting(st, "blocked behind")
 		return pair, got, st
 	end
 
-	-- The listener yields 15 s and keeps the rest of its packet.
 	do
-		local pair, got, st = setup(15)
+		local pair, got, st = setup()
 		local net = pair.net
-		net.advance(10.5) -- t=12.5: in flight a whole window
-		assert(#got == 1 and #st.queue == 2, "not detached while Never is unregistered")
-		net.advance(5) -- t=17.5: Late(1) resumed at 17
-		assert(table.concat(got, ",") == "late1,late2", `the rest of the packet ran, got {table.concat(got, ",")}`)
-		assert(#st.queue == 1 and not st.draining and st.pauseStart == nil, "Never still held")
-		checkAccounting(st, "blocked behind")
-		-- Never's packet arrived at t=1 and spent 15 s behind the listener,
-		-- of which one window (10 s) is credited: it expires at t=21.
-		net.advance(3) -- t=20.5
+		net.advance(8.9) -- t=10.9
 		assert(#st.queue == 1, "Never within its window")
-		net.advance(1) -- t=21.5
-		assert(#st.queue == 0 and st.bytes == 0, "Never expired on its own")
+		net.advance(0.2) -- t=11.1
+		expectEmpty(st, "Never expired from its own arrival")
+		net.advance(30)
+		expect(got, "late1,late2", "nothing runs twice")
 	end
 
-	-- The listener yields 30 s; Never registers at t=14.
 	do
-		local pair, got, st = setup(30)
+		local pair, got, st = setup()
 		local c, net = pair.client, pair.net
-		net.advance(12) -- t=14
-		assert(#got == 1 and #st.queue == 2, "still running")
+		net.advance(5)
 		local neverC = c:register("Never", c.Data.NumberU8)
 		neverC.OnClientEvent:Connect(function(n)
 			got[#got + 1] = `never{n}`
 		end)
 		net.flushDeferred()
-		assert(table.concat(got, ",") == "late1,never5", `Never runs past the detached head, got {table.concat(got, ",")}`)
-		assert(#st.queue == 0 and st.bytes == 0 and not st.draining, "accounting clean after detach")
-		net.advance(30)
-		assert(#got == 2, "the detached head's remaining calls are dropped")
+		expect(got, "late1,late2,never5", "Never runs while Late is still suspended")
+		expectEmpty(st, "registered in time")
 	end
+end
+
+-- 12. Held calls with ordinary, Once, erroring and registering listeners: Once
+-- takes one call, errors are warned, and a listener that waits for another
+-- registration does not stall the drain.
+do
+	local warnings = {}
+	local pair = newPair(warnings)
+	local s, c, net = pair.server, pair.client, pair.net
+	local lateS = s:register("Late", s.Data.NumberU8)
+	for n = 1, 3 do
+		lateS:FireClient(pair.player1, n)
+		s:flush()
+	end
+	net.flushDeferred()
+
+	local got = {}
+	local waited: any = nil
+	local lateC = c:register("Late", c.Data.NumberU8)
+	lateC.OnClientEvent:Once(function(n)
+		got[#got + 1] = `once{n}`
+		waited = c:register("NotYet", c.Data.NumberU8)
+		got[#got + 1] = "once-resumed"
+	end)
+	lateC.OnClientEvent:Connect(function(n)
+		got[#got + 1] = `c{n}`
+		net.task.wait(1)
+		error(`held boom {n}`)
+	end)
+	net.flushDeferred()
+	expect(got, "once1,c1,c2,c3", "the drain passes a listener waiting on a registration")
+	expectEmpty(relState(pair), "registering listener")
+	net.advance(1)
+	assert(#warnings == 3, `one warning per error, got {#warnings}`)
+	for n = 1, 3 do
+		assert(string.find(warnings[n], `held boom {n}`, 1, true), `warning {n}: {warnings[n]}`)
+	end
+	assert(waited == nil, "still waiting for the server")
+	s:register("NotYet", s.Data.NumberU8)
+	net.flushDeferred()
+	assert(waited ~= nil and got[#got] == "once-resumed", "the waiting listener resumes")
 end
 
 print("startup_early_budget.spec: all early-call budget tests passed")

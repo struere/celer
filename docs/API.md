@@ -7,6 +7,7 @@
 - [Schemas](#schemas)
 - [Receive modes](#receive-modes)
 - [Types](#types)
+- [Measuring payloads](#measuring-payloads)
 - [Limits and what happens at them](#limits-and-what-happens-at-them)
 
 ## Setup
@@ -36,6 +37,12 @@ must require the same instance. A client only sees a copy that replicates to it:
 inside one player's `PlayerGui`, use `FireClient` for that player, not
 `FireAllClients`.
 
+Do not connect your own listeners to Celer's remotes. Roblox keeps what
+reaches a remote before anything listens and hands all of it to the first
+listener that connects, so a script that connects before Celer's client takes
+the server's early calls: an `InvokeClient` sent then times out. (A transport
+A/B that counted bytes this way lost the first request of a session.)
+
 | Member | Meaning |
 | --- | --- |
 | `Celer:register(name, ...schemas)` | Declares an event whose arguments follow `schemas`. Both sides register the same name with the same schemas. At most 255 names. On a client it yields until the server has registered the name. |
@@ -46,18 +53,33 @@ inside one player's `PlayerGui`, use `FireClient` for that player, not
 
 A client whose schemas or `:Response(...)` do not match the server's, or that
 leaves out its `:Unreliable()`, gets an error naming the event. That event then
-ignores incoming calls and raises when fired or invoked. Adding `:Unreliable()`
-that the server does not have raises at that call.
+ignores incoming calls and raises when fired or invoked. A call the client cannot
+decode also takes the calls behind it in the same packet with it. Adding
+`:Unreliable()` that the server does not have raises at that call, or, if the
+client was already waiting when the server registered, just after it. The
+[schema check](SCHEMA_CHECK.md) finds all of these before you start the game.
 
-Set `Celer.Config.ClientRegisterTimeout` on the client to give each
-`register` call a deadline in seconds while waiting for the server's event
+Set `Celer.Config.ClientRegisterTimeout` on the client to give
+each `register` call a deadline in seconds while waiting for the server's event
 ID. The default is `nil`, which waits indefinitely. When the deadline
-expires, the error names the event and the client can register it again.
+expires, the error names the event and the client can register it again. It can
+also do so after cancelling the thread that was waiting.
 
 ## Events
 
 Calls are queued and sent once per frame, in order, as one packet per
 destination where they fit.
+
+If encoding a call raises, earlier valid calls keep their place in the queue.
+If a payload runs code that calls `Celer:flush()` while Celer writes a packet,
+that packet stays open until the next flush. Already sealed packets and other
+queues can still send. Trying to write another call to the same destination
+and channel while its packet is being written raises an error.
+
+If the underlying remote raises while sending a packet, Celer continues with
+the remaining packets, including other channels and players. It reports the
+first error at the end of the flush. A manual `Celer:flush()` raises it to the
+caller. A failed packet is never retried automatically.
 
 | Method | Side | Meaning |
 | --- | --- | --- |
@@ -98,8 +120,8 @@ do not fit the response schemas, the call is rate limited, the wait times out, o
 the player leaves. Check for `nil` if `nil` is not a valid result. Functions are
 always reliable.
 
-Use the `TryInvoke` methods when an empty response or a `nil` result is
-valid. On success, `Count` includes nils and `:Unpack()` returns the values
+Use the `TryInvoke` methods when an empty response or a `nil`
+result is valid. On success, `Count` includes nils and `:Unpack()` returns the values
 in schema order.
 
 ```lua
@@ -124,23 +146,42 @@ to encode still raises at the call site.
 
 | Method | Behaviour |
 | --- | --- |
-| `Connect(fn)` | Runs inline, in call order. An error is warned with a traceback and does not skip other listeners or later calls. If `fn` yields, later listeners and the rest of the packet wait for it. |
-| `ConnectAsync(fn)` | Runs `fn` on a pooled coroutine, so yielding does not hold anything up. |
-| `Once(fn)` | Like `Connect`, for the next call only. |
+| `Connect(fn)` | Runs `fn` on its own thread, like an `RBXScriptSignal` listener. If `fn` yields, the other listeners and the rest of the packet carry on without it. An error is warned with a traceback and does not skip other listeners or later calls. |
+| `ConnectAsync(fn)` | The same as `Connect`. Kept so existing code keeps working. |
+| `Once(fn)` | Like `Connect`, for the next call only. The connection is already disconnected when `fn` starts. |
 | `Wait()` | Yields until the next call and returns its arguments. |
 
 `Connect`, `ConnectAsync` and `Once` return a connection with `Disconnect()` and
-`Connected`.
+`Connected`. `Disconnect` may be called more than once. There is no
+`ConnectParallel`: listeners run serially, never in an Actor's parallel phase.
+
+**Timing.** Calls from the network start their listeners as soon as Celer reads
+them. Celer's RemoteEvent callback is itself a signal listener, so the engine
+has already applied the place's `SignalBehavior` when that callback begins.
+Within a packet, each listener
+starts in connection order and runs until it returns or first yields before the
+next listener or call starts. A listener that yields resumes later, alongside
+the calls after it.
+
+**Script lifetime.** Unlike an `RBXScriptSignal` connection, a Celer connection is
+not disconnected when the script that made it is destroyed, and connections
+made inside a listener are not tied to that script. Disconnect them when the
+script ends, for example in character scripts that run again on respawn.
 
 Each dispatch visits the listeners connected when that dispatch began.
 Disconnecting a listener before its turn skips it. A listener added inside
-a callback can receive the next call, including a nested fire. These rules
-also apply when an inline callback yields.
+a callback can receive the next call, including a nested fire.
 
 **A call that arrives while its event has no listener is discarded**, unlike a
 RemoteEvent, which queues it. Connect before yielding. (Calls for an event the
 client has not registered yet are held; see
 [Limits](#limits-and-what-happens-at-them).)
+
+**In 0.1.2**, a yielding `Connect` or `Once` listener holds up the remaining calls
+in its packet, and only `ConnectAsync` runs on its own thread as described here. Code that relies on one call finishing before
+the next starts must now queue that work explicitly. Copy any `Data.refilled`
+values you need after yielding. The next call can overwrite them while the
+listener is suspended.
 
 ## Schemas
 
@@ -172,7 +213,7 @@ zero.
 | `Data.String` | length + 1, or length + 5 from 255 bytes up | Up to `MaxStringLength`. |
 | `Data.string(max)` | the same | Its own length limit. |
 | `Data.Buffer`, `Data.buffer(max)` | the same | Up to `MaxBufferLength`. |
-| `Data.Instance` | 2 | The Instance travels beside the buffer. `nil` is allowed; an Instance the receiver cannot see arrives as `nil`. |
+| `Data.Instance` | 2 | The Instance travels beside the buffer. `nil` is allowed; an Instance the receiver cannot see arrives as `nil`, and a missing Instance used as a map or `Data.Any` table key skips that entry cleanly instead of failing the packet. |
 | `Data.EnumItem` | 2 + enum name + item name | Any enum. Use `Data.literal` to send a few known items in 1 byte. |
 | `Data.literal(...)` | 1 (2 past 256 options) | Exactly one of the listed values. |
 | `Data.optional(T)` | 1, plus `T` when present | |
@@ -216,6 +257,77 @@ runs depends on the machine.
 | `Data.tuple(A, B, ...)` | the items | A fixed-position array. |
 | `Data.union(tag, { Name = fields, ... })` | 1 + that variant's fields | A tagged table: `value[tag]` picks the variant. Up to 256; `{}` is a variant with no fields. |
 
+### Values whose type varies
+
+Everything in this section is new in 0.2.0.
+
+| Schema | Bytes | Notes |
+| --- | --- | --- |
+| `Data.oneOf(A, B, ...)` | 1 + the chosen schema | 2 to 256 schemas. Each value is sent with the first one that carries it unchanged. |
+| `Data.Any` | 1 + the value | Any value listed below, including nested tables. |
+| `Data.any({ enums = { ... } })` | the same | `Data.Any`, with the items of up to 64 listed enums in 3 bytes each. |
+| `Data.any({ unsupported = "nil" })` | the same | `Data.Any` that sends a value it has no form for as `nil` instead of raising. Combines with `enums`. |
+
+**`Data.oneOf`** picks a schema by the value's type and then by declaration
+order, so list smaller schemas first. A schema carries a value unchanged when an
+integer is in range, a string or buffer is within its length, or the value
+survives the schema's rounding. `Data.oneOf(Data.NumberU8, Data.NumberU16,
+Data.NumberF64)` sends 5 in 2 bytes, 300 in 3 and 0.1 in 9. A `Data.literal`
+takes only its listed values.
+
+When no schema of a value's type carries it unchanged, the last one of that type
+takes it with its usual rounding and clamping:
+`Data.oneOf(Data.NumberU8, Data.String)` sends 300 as 255. End the list with
+`Data.Any` and such values go to `Data.Any` instead. A value whose type has no
+schema raises, and so does `nil` unless there is a `Data.Instance` or `Data.Any`
+to carry it; wrap the whole `Data.oneOf` in `Data.optional` for that. One schema
+may describe tables (use `Data.union` to tell tables apart). `register` raises
+if a schema can never be chosen, such as `Data.NumberU8` after
+`Data.NumberF64`. The order of the schemas is part of the wire format.
+
+**`Data.Any`** sends a type byte, then the value:
+
+| Value | Bytes |
+| --- | --- |
+| `nil`, `true`, `false` | 1 |
+| integers 0 to 255 / to ±32,767 / to ±2^31 | 2 / 3 / 5 |
+| other numbers | 5 when a 32-bit float holds them exactly (NaN and infinities too), else 9 |
+| string, buffer | 2 + length, or 6 + length from 255 bytes up |
+| `Vector3` / `Vector2` | 13 / 9 |
+| `CFrame` | 13 without rotation, else 49 |
+| `Color3`, `UDim`, `UDim2`, `BrickColor`, `NumberRange`, `Rect`, `Vector2int16`, `Vector3int16`, `Region3int16`, `Faces`, `Axes` | 1 + its `Data` schema's size (`Color3` as `Color3F32`) |
+| `EnumItem` | 3 for an item of a listed enum, else 3 + enum name + item name |
+| `Ray`, `Region3`, `PhysicalProperties` | 25 |
+| `NumberSequence` / `ColorSequence` | 2 + 12 / 16 per keypoint |
+| `NumberSequenceKeypoint` / `ColorSequenceKeypoint` | 13 / 17 |
+| `DateTime` | 9 |
+| `TweenInfo` | 24 |
+| `Font` | 5 + the family's length |
+| `Instance` | 3, beside the buffer as with `Data.Instance` |
+| table | 2 + its items (6 + from 255 items). Values from index 1 up to the first `nil` are sent as a list; any other keys follow as key-value pairs (1 or 5 bytes more for their count). `table.pack(a, b, c)` is a list of three plus `n`, and keeps any `nil`s. |
+
+Every value comes back exactly. Functions, threads, userdata and other Roblox
+types (such as `Content`, `OverlapParams` or `SecurityCapabilities`) raise, and
+so does a table that contains itself. `PhysicalProperties.AcousticAbsorption`
+arrives only when both sides have it.
+
+**Unsupported values.** `Data.any({ unsupported = "nil" })` sends those values
+as `nil`, as a RemoteEvent does, instead of raising: a list item keeps its place
+as a `nil`, a table value drops out, and a pair whose key is one is left out. A
+table that contains itself still raises. Use it to forward values you do not
+control, such as every property of an engine object. It changes only what the
+sender writes, so it is not part of the schema; the default is
+`unsupported = "error"`.
+
+**Listed enums.** `Data.any({ enums = { Enum.KeyCode, Enum.UserInputType } })`
+sends an item of a listed enum as its tag and its `Value`, so
+`Enum.KeyCode.Space` takes 3 bytes instead of 15. Other enums still work,
+by name. Both sides must list the same enums in the same order: the list is part
+of the schema, so a difference is reported as a schema mismatch. Tables arrive as new
+tables without metatables. Prefer typed schemas where you can: they are smaller,
+faster and check what a client sends. `Data.Any` from a client is checked only
+against the limits below.
+
 ## Receive modes
 
 A `{ Struct }` argument makes a table per element on every call. These avoid
@@ -223,7 +335,9 @@ that. DESIGN.md has the measurements.
 
 **`Data.refilled(schema)`** (a struct, or an array of structs) hands the listener
 the same tables every time, overwritten by the next call of that event from
-anyone. Copy what you keep, and do not read them after yielding. The wire format
+anyone. Each listener sees its own call's values when it starts. Copy what you
+keep, and do not read them after yielding: the next call may already have
+overwritten them. The wire format
 is the plain one, so only the receiving side needs it.
 
 **`Data.view(struct, max?)`** (an array of a fixed-size struct) hands the
@@ -246,6 +360,66 @@ local Positions = Celer:register("Positions", Data.columns({ id = Data.NumberU16
 Positions:FireAllClients({ id = { 1, 2 }, at = { Vector3.zero, Vector3.one } })
 ```
 
+## Measuring payloads
+
+`Celer:measure` says how many bytes a call would take, and where
+they go. It sends and queues nothing.
+
+```lua
+Celer.Config.KeepSchemas = true   -- before registering, to see inside arguments
+local Shop = Celer:register("Shop", Data.Any)
+
+local report = Celer:measure(Shop, items)   -- or Celer:measure("Shop", items)
+print(report:Format())
+```
+
+```
+Shop: 137 bytes (1 in every call, 136 for this value), 0 Instances
+  alone in a packet: 141 bytes
+  values 36, tags 16, lengths 10, keys 75
+  1 (Any): 137
+    [] (Any): 135 in 3
+      rarity (Any): 46 in 3
+      name (Any): 37 in 3
+      price (Any): 28 in 3
+      id (Any): 18 in 3
+  repeated 3 times, 21 bytes: "rarity"
+  ...
+```
+
+Over half of that is key names. `Celer:measureSchema(schema, value)` measures a value
+without an event, also outside a running game, so you can try another schema:
+
+```lua
+local Item = { id = Data.NumberU16, name = Data.String, price = Data.NumberU16,
+    rarity = Data.literal("Common", "Rare") }
+print(Celer:measureSchema({ Item }, items).Bytes)   --> 33
+```
+
+Use `measureSchema` for a function's response, too.
+
+| Field | Meaning |
+| --- | --- |
+| `Success`, `Reason` | `false` and the error that sending would raise, if the value cannot be sent. The other fields are then `nil`. |
+| `Bytes` | The arguments, encoded. Exactly what this call adds to a packet, without framing. |
+| `FixedBytes`, `VariableBytes` | The least any value of the schema takes, and the rest. |
+| `InstanceCount` | Instances sent beside the buffer. Each takes 2 bytes in it, 3 in `Data.Any`; what Roblox sends for the reference itself is not known. |
+| `Type`, `OwnBytes` | Set by `measureSchema`; `nil` from `measure`. `Type` is the schema's type name, and `OwnBytes` the bytes of the value that are in none of its `Fields`: tags and lengths. |
+| `Framing` | `Packet` (2 bytes, once a packet), `Call` (3 for a function; 2 for an event, shared by up to 255 calls of it in a row), the packet's `Limit`, and whether this call `Fits` in one. `nil` from `measureSchema`. |
+| `Values`, `Tags`, `Lengths`, `Keys` | Where the bytes go; they add up to `Bytes`. Tags say which type, variant or `nil` follows. Keys are map keys with their own tags and lengths. |
+| `Fields` | One entry an argument, or a struct's fields from `measureSchema`: `Name`, `Type`, `Bytes`, `Count`, `OwnBytes` (in none of its own `Fields`) and `Fields`. The items of an array are added up under `[]`. |
+| `Strings` | Up to 32 strings that were sent more than once, largest first: `Text`, `Count`, `Bytes`. |
+| `:Format(depth?)` | The report as text, with fields down to `depth` levels (default 3). |
+
+- **Without `KeepSchemas`** an event remembers how to encode its arguments but not what
+  they are called: `Fields` then has one entry an argument with its size, and
+  `Values` to `Keys` and `Strings` are `nil`. The setting keeps each event's schema in
+  memory, so leave it off in a released game.
+- **These are buffer sizes, not bandwidth.** Roblox compresses, adds its own framing and
+  sends Instances separately.
+- A value is read once, as sending reads it, and again if it needs a larger buffer. Each
+  call makes a buffer of at least 64 KB: use it while developing, not every frame.
+
 ## Types
 
 `register` returns `any`: Luau cannot work out argument types from schema values.
@@ -257,13 +431,15 @@ local Ask = Celer:register("Ask", Data.String):Response(Data.Boolean) :: Celer.F
 ```
 
 Also exported: `Celer.Signal<A...>`, `Celer.Connection`, `Celer.View<T>`,
-`Celer.Data` and `Celer.Schema`. The annotation is your claim; nothing checks it
+`Celer.Data` and `Celer.Schema`, `Celer.Measurement` and `Celer.MeasuredField`. The annotation is your claim; nothing checks it
 against the schemas.
 
 ## Limits and what happens at them
 
 Set `Celer.Config` before registering events: codecs capture the length limits
 when `register` runs. Both sides should use the same values.
+Events registered with one `Data.any(...)` result share its codec, about 9 KB, as long
+as these limits have not changed in between: call `Data.any` once and reuse the result.
 
 | Config field | Default | At the limit |
 | --- | ---: | --- |
@@ -275,12 +451,17 @@ when `register` runs. Both sides should use the same values.
 | `MaxUnreliablePacketSize` | 900 bytes | **Split**, the same way (Roblox drops unreliable payloads over 1,000 bytes). |
 | `MaxInstancesPerPacket` | 256 | **Split.** A single call with more raises. |
 | `MaxCallsPerFrame` | 1,024 | **Dropped, server side.** Counted per player per server frame. A packet that would pass the limit is dropped whole, without a warning. |
-| `MaxEarlyQueueSeconds` | 10 s | Calls held on a client for an event it has not registered are dropped. Later packets wait behind them, in order. Time spent waiting on a listener that yields while held calls run counts for at most one more window. If a listener has yielded for this long and the packet behind it could run, the rest of the listener's packet is dropped so the queue can drain. |
+| `MaxEarlyQueueSeconds` | 10 s | Calls waiting for a client to register an event expire after this window. Later packets queue in arrival order. A yielding event listener lets the queue continue draining. |
 | `MaxEarlyReliablePackets` / `MaxEarlyReliableBytes` | 512 packets / 4 MiB | Limits the client's reliable registration backlog. When either budget fills, newer packets are dropped first. A partially consumed packet counts at its full buffer size. |
 | `MaxEarlyUnreliablePackets` / `MaxEarlyUnreliableBytes` | 256 packets / 256 KiB | Same policy for the independent unreliable backlog. |
 | `ClientRegisterTimeout` | `nil` | Optional deadline in seconds for a client waiting for an event ID. |
 | `DefaultResponseTimeout` | 10 s | The invoke returns nothing. `SetResponseTimeout` overrides it. |
-| `MaxSchemaDepth` | 32 | `register` raises. |
+| `MaxSchemaDepth` | 32 | `register` raises. `Data.Any` raises at that many nested tables when sending, and a packet that has more is dropped. |
+| `MaxAnyNodes` | 8,192 | Values in one `Data.Any` argument, counting tables and their contents. Sending more raises; a packet with more is dropped. `Data.Any` arrays and maps also use `MaxArrayLength` and `MaxMapLength`. |
+
+**Register what the server sends.** A reliable call for an event the client never
+registers holds every reliable call after it, invoke replies included, until it
+expires after `MaxEarlyQueueSeconds`. The calls that arrived with it expire too.
 
 `MaxCallsPerFrame` is the one to watch: the sender does not split on it, so a
 client that fires more than 1,024 calls in one frame loses that packet, and
@@ -297,11 +478,19 @@ to the client.
 
 ### Tuning fields
 
+Set the first three before the first `register`. A client makes both its send
+queues in that call, even one that waits for the server, and keeps them; changing
+the fields later has no effect on them. The server makes a player's queues, with
+the values of that moment, at the first send to that player. In 0.1.2 a client
+always used the defaults for its queues.
+
 | Config field | Default | Meaning |
 | --- | ---: | --- |
-| `InitialQueueCapacity` | 256 bytes | Starting size of each send buffer. |
-| `LargeBufferThreshold` | 4,096 bytes | Buffers that grew past this are released after an idle frame. |
-| `FastPathMode` | `"auto"` | `"string"` or `"loop"` forces a codec path; `"auto"` times both at load. |
-| `BoolDecodeMode` | `"auto"` | `"rows"` or `"btest"`, likewise for decoding boolean arrays. |
+| `InitialQueueCapacity` | 256 bytes | Starting size of each send buffer, and the size an idle one shrinks back to. A value under 8 counts as 8, capped at the channel's packet limit. The buffer always reserves at least 2 bytes for the packet header. In 0.1.2 a value under 8 started the server's buffers at the whole packet limit. |
+| `LargeBufferThreshold` | 4,096 bytes | A send buffer that grew past both this and `InitialQueueCapacity`, and a kept packet larger than this, are released once their queue has been idle for `IdleReleaseFrames`. |
+| `IdleReleaseFrames` | 2 | Consecutive empty flushes before a queue releases oversized buffers, at least 1. A manual `Celer:flush()` counts too. Celer's frame connection stops after that many idle frames once nothing is left to release. |
+| `FastPathMode` | `"auto"` | `"string"` or `"loop"` forces a codec path at registration. `"auto"` uses what Celer measured when it was first required: every kind of codec that has a choice (`u8`, string, six-`u8` struct, map, boolean and vector arrays) is timed once, in that `require`, and later copies in the same Roblox VM reuse the answers. Registering a schema never times anything, and forcing a path does not skip the timing. |
+| `BoolDecodeMode` | `"auto"` | `"rows"` or `"btest"`, likewise for decoding boolean arrays. `FastPathMode` does not affect booleans. |
 | `BoolEncodeMode` | `"auto"` | `"tree"` or `"branch"`, for encoding them. |
+| `KeepSchemas` | `false` | Events keep the schemas they are registered with, for [`Celer:measure`](#measuring-payloads) to name fields. |
 | `U8EncodeMode` | `"auto"` | `"char"` (`string.char`, fastest alone, a string of garbage per array), `"lut"` (lookup tables, no garbage) or `"loop"`, for encoding `NumberU8` arrays. Only `"char"` takes a numeric string such as `"65"`. |

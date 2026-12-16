@@ -2,6 +2,8 @@
 -- Signal dispatch while listeners disconnect, connect, nest fires and yield.
 
 local Loader = require("../Harness/Loader")
+local Gate = require("../Harness/Gate")
+local finished = Gate.watchdog()
 local FakeNetwork = require("../Harness/FakeNetwork")
 local task = require("@lune/task")
 
@@ -199,7 +201,9 @@ do
 	expectLog(log, "1@0 1@1 2@1 4@1 new@1 2@0 4@0", "nested fire")
 end
 
--- 6. A yielding listener: changes made while it is suspended are honored
+-- 6. A yielding listener does not hold its Fire open: the rest of that Fire has
+-- run, changes made while it is suspended apply to later fires, and resuming it
+-- runs no listener again.
 do
 	local sig = Signal.new()
 	local log: { any } = {}
@@ -218,11 +222,8 @@ do
 			log[#log + 1] = i
 		end)
 	end
-	coroutine.wrap(function()
-		sig:Fire()
-		log[#log + 1] = "done"
-	end)()
-	expectLog(log, "1", "suspended in the first listener")
+	sig:Fire()
+	expectLog(log, "1 2 3 4", "the whole fire ran")
 	conns[1]:Disconnect()
 	conns[2]:Disconnect()
 	sig:Connect(function()
@@ -231,21 +232,21 @@ do
 	sig:Fire()
 	expectLog(log, "3 4 5", "another fire while suspended")
 	coroutine.resume(suspended :: thread)
-	expectLog(log, "resumed 3 4 done", "resumed dispatch")
+	expectLog(log, "resumed", "only the suspended listener continues")
 
 	local gone, goneLog = numbered(3, {
 		[1] = function()
 			suspended = coroutine.running()
 			coroutine.yield()
+			error("resumed after DisconnectAll")
 		end,
 	})
-	coroutine.wrap(function()
-		gone:Fire()
-		goneLog[#goneLog + 1] = "done"
-	end)()
+	gone:Fire()
+	expectLog(goneLog, "1 2 3", "the whole fire ran")
 	gone:DisconnectAll()
-	coroutine.resume(suspended :: thread)
-	expectLog(goneLog, "1 done", "DisconnectAll while suspended")
+	gone:Fire()
+	expectLog(goneLog, "", "DisconnectAll while suspended")
+	assert(coroutine.status(suspended :: thread) == "suspended", "still waiting")
 end
 
 -- 7. ConnectAsync listeners follow the same rules
@@ -468,4 +469,5 @@ do
 	expectLog(log, "a1 b1 a2 a3", "disconnect the second listener mid-batch")
 end
 
+finished()
 print("signal_mutation.spec: all signal mutation tests passed")

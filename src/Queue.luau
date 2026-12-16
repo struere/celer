@@ -7,12 +7,15 @@ Queue.__index = Queue
 
 local bufCreate = buffer.create
 local bufCopy = buffer.copy
+local tableMove = table.move
 local writeu8 = buffer.writeu8
 local writeu16 = buffer.writeu16
 local stringFind = string.find
 
 local MAX_CALLS_PER_PACKET = 65535
 local MAX_RUN_COUNT = 255
+-- The least a queue starts with, unless its packet limit is smaller.
+local MIN_CAPACITY = 8
 
 local function isOobError(err: any): boolean
 	return type(err) == "string" and stringFind(err, "buffer access out of bounds", 1, true) ~= nil
@@ -42,11 +45,34 @@ local function closeRun(self: any)
 	end
 end
 
-function Queue.new(maxPacketSize: number, initialCapacity: number?, largeBufferThreshold: number?, idleReleaseFrames: number?)
-	local initCap = math.min(initialCapacity or 256, maxPacketSize)
-	if initCap < 8 then
-		initCap = math.max(2, maxPacketSize)
+-- Reading a value can run user code (for example a struct's __index).
+-- Keep the open packet and its Instance list private until the attempt ends,
+-- even if the encoder raises or needs another attempt in a larger buffer.
+local function tryEncode(self: any, fn: (...any) -> ...any, ...: any): (boolean, any)
+	self._encoding = true
+	local ok, result = pcall(fn, ...)
+	self._encoding = false
+	return ok, result
+end
+
+local function checkWritable(self: any)
+	if self._encoding then
+		error("Celer: cannot write to the same queue while encoding a call")
 	end
+end
+
+-- `onLargeGrowth` runs when the working buffer grows past the threshold, before
+-- the call that needed it is written: that call may still raise, and its caller
+-- must keep flushing until the buffer is released either way.
+function Queue.new(
+	maxPacketSize: number,
+	initialCapacity: number?,
+	largeBufferThreshold: number?,
+	idleReleaseFrames: number?,
+	onLargeGrowth: (() -> ())?
+)
+	-- The call count takes two bytes, even under a limit no call fits in.
+	local initCap = math.max(2, math.min(math.max(initialCapacity or 256, MIN_CAPACITY), maxPacketSize))
 	return setmetatable({
 		buf = bufCreate(initCap),
 		capacity = initCap,
@@ -58,7 +84,13 @@ function Queue.new(maxPacketSize: number, initialCapacity: number?, largeBufferT
 		initialCapacity = initCap,
 		largeBufferThreshold = largeBufferThreshold or 4096,
 		idleReleaseFrames = math.max(1, idleReleaseFrames or 2),
+		onLargeGrowth = onLargeGrowth,
+		_encoding = false,
 		_idleFrames = 0,
+		-- Idle long enough, with nothing to send or release when last flushed.
+		-- Only a call can end that without clearing this, so a flush may pass
+		-- over a settled queue with no calls.
+		_settled = false,
 		_reusablePacket = nil :: buffer?,
 		_reusablePacketSize = 0,
 		_runEventId = 0,
@@ -82,6 +114,15 @@ function Queue:grow(minCap: number)
 	bufCopy(newBuf, 0, self.buf, 0, self.offset)
 	self.buf = newBuf
 	self.capacity = newCap
+	if newCap > self.largeBufferThreshold then
+		self._settled = false
+		if self.onLargeGrowth ~= nil then
+			local ok, reason = tryEncode(self, self.onLargeGrowth)
+			if not ok then
+				error(reason, 0)
+			end
+		end
+	end
 	return true
 end
 
@@ -89,6 +130,7 @@ function Queue:sealCurrent()
 	if self.callCount == 0 then
 		return
 	end
+	local runCountOff = self._runCountOff
 	closeRun(self)
 	local size = self.offset
 	writeu16(self.buf, 0, self.callCount)
@@ -103,13 +145,18 @@ function Queue:sealCurrent()
 	sealed[#sealed + 1] = {
 		buf = pkt,
 		instances = insts,
-		size = size,
 		callCount = self.callCount,
+		-- closeRun wrote the run's count beside its event id. Only the
+		-- position is needed to reopen it if the next write fails.
+		runCountOff = runCountOff,
 	}
 	self.offset = 2
 	self.callCount = 0
+	self._settled = false
 end
 
+-- Reopens the last sealed packet as it was, so the next call can still join its
+-- last run. Drops whatever the packet after it holds.
 function Queue:undoLastSeal()
 	local sealed = self.sealedPackets
 	local count = #sealed
@@ -118,18 +165,51 @@ function Queue:undoLastSeal()
 	end
 	local entry = sealed[count]
 	sealed[count] = nil
-	if self.capacity < entry.size then
-		self:grow(entry.size)
+	local size = buffer.len(entry.buf)
+	if self.capacity < size then
+		self:grow(size)
 	end
-	bufCopy(self.buf, 0, entry.buf, 0, entry.size)
-	self.offset = entry.size
+	bufCopy(self.buf, 0, entry.buf, 0, size)
+	self.offset = size
 	self.callCount = entry.callCount
 	self.instances = entry.instances or {}
-	self._runEventId = 0
-	self._runCount = 0
-	self._runCountOff = 0
+	local runCountOff = entry.runCountOff
+	self._runCountOff = runCountOff
+	self._runEventId = if runCountOff > 0 then buffer.readu8(entry.buf, runCountOff - 1) else 0
+	self._runCount = if runCountOff > 0 then buffer.readu8(entry.buf, runCountOff) else 0
 end
 
+-- Answers a failed attempt to encode a call, so the next attempt differs from it:
+-- grows the buffer, or seals the packet so the call starts a new one. Returns
+-- whether a packet is now sealed for this call alone. When neither can help,
+-- undoes that seal and raises. The caller has rolled the side list back.
+local function makeRoom(self: any, ok: boolean, res: any, specSealed: boolean): boolean
+	local instanceLimit = not ok and isInstanceLimitError(res)
+	if not ok and not instanceLimit then
+		if not isOobError(res) then
+			if specSealed then
+				self:undoLastSeal()
+			end
+			error(res, 0)
+		elseif self.capacity < self.maxPacketSize and self:grow(self.capacity * 2) then
+			return specSealed
+		end
+	end
+	if self.callCount > 0 and not specSealed then
+		self:sealCurrent()
+		return true
+	end
+	if specSealed then
+		self:undoLastSeal()
+	end
+	if instanceLimit then
+		error(res, 0)
+	end
+	error("Celer: payload exceeds maximum packet size")
+end
+
+-- Changes no queue state: the call may still fail, and the open run must then go
+-- on. Writing that run's count early is harmless, as closing it writes it again.
 local function writeStartHeader(self: any, buf: buffer, off: number, isEvent: boolean, continuing: boolean, eventId: number, reqHeader: number?)
 	if isEvent then
 		if not continuing then
@@ -140,7 +220,6 @@ local function writeStartHeader(self: any, buf: buffer, off: number, isEvent: bo
 			writeu8(buf, off + 1, 1)
 		end
 	else
-		closeRun(self)
 		writeu8(buf, off, eventId)
 		writeu16(buf, off + 1, reqHeader :: number)
 	end
@@ -195,11 +274,15 @@ local function commitRun(self: any, isEvent: boolean, continuing: boolean, event
 			self._runCount = 1
 			self._runCountOff = savedOffset + 1
 		end
+	else
+		closeRun(self)
 	end
 end
 
 function Queue:writeVar(eventId: number, reqHeader: number?, encodeFn: (...any) -> number, ...: any)
+	checkWritable(self)
 	local isEvent = reqHeader == nil
+	local specSealed = false
 	if isEvent and self.callCount < MAX_CALLS_PER_PACKET then
 		local offset = self.offset
 		local continuing = self._runEventId == eventId and self._runCount < MAX_RUN_COUNT
@@ -215,61 +298,30 @@ function Queue:writeVar(eventId: number, reqHeader: number?, encodeFn: (...any) 
 				writeu8(buf, offset, eventId)
 				writeu8(buf, offset + 1, 1)
 			end
+			self._encoding = true
 			local ok, result = pcall(encodeFn, buf, offset + headerBytes, instances, ...)
+			self._encoding = false
 			if ok and result <= self.maxPacketSize then
 				commitRun(self, true, continuing, eventId, offset, result)
 				return
 			end
 			rollbackInstances(instances, savedCount)
+			specSealed = makeRoom(self, ok, result, false)
 		end
 	end
 
-	local specSealed = false
 	while true do
 		local nextSpec, savedOffset, savedInstCount, continuing, headerBytes =
 			beginVarRetry(self, isEvent, eventId, specSealed)
 		specSealed = nextSpec
 		writeStartHeader(self, self.buf, savedOffset, isEvent, continuing, eventId, reqHeader)
-		local ok, res = pcall(encodeFn, self.buf, savedOffset + headerBytes, self.instances, ...)
-		if ok then
-			if res <= self.maxPacketSize then
-				commitRun(self, isEvent, continuing, eventId, savedOffset, res)
-				return
-			end
-			rollbackInstances(self.instances, savedInstCount)
-			if self.callCount > 0 and not specSealed then
-				self:sealCurrent()
-				specSealed = true
-			else
-				if specSealed then
-					self:undoLastSeal()
-				end
-				error("Celer: payload exceeds maximum packet size")
-			end
-		else
-			rollbackInstances(self.instances, savedInstCount)
-			if isOobError(res) then
-				if self.capacity < self.maxPacketSize and self:grow(self.capacity * 2) then
-					-- Retry with expanded capacity.
-				elseif self.callCount > 0 and not specSealed then
-					self:sealCurrent()
-					specSealed = true
-				else
-					if specSealed then
-						self:undoLastSeal()
-					end
-					error("Celer: payload exceeds maximum packet size")
-				end
-			elseif isInstanceLimitError(res) and self.callCount > 0 and not specSealed then
-				self:sealCurrent()
-				specSealed = true
-			else
-				if specSealed then
-					self:undoLastSeal()
-				end
-				error(res, 0)
-			end
+		local ok, res = tryEncode(self, encodeFn, self.buf, savedOffset + headerBytes, self.instances, ...)
+		if ok and res <= self.maxPacketSize then
+			commitRun(self, isEvent, continuing, eventId, savedOffset, res)
+			return
 		end
+		rollbackInstances(self.instances, savedInstCount)
+		specSealed = makeRoom(self, ok, res, specSealed)
 	end
 end
 
@@ -280,6 +332,8 @@ function Queue:writeVar1(
 	hasInstance: boolean,
 	a1: any
 )
+	checkWritable(self)
+	local specSealed = false
 	if self.callCount < MAX_CALLS_PER_PACKET then
 		local offset = self.offset
 		local continuing = self._runEventId == eventId and self._runCount < MAX_RUN_COUNT
@@ -295,7 +349,9 @@ function Queue:writeVar1(
 				writeu8(buf, offset, eventId)
 				writeu8(buf, offset + 1, 1)
 			end
+			self._encoding = true
 			local ok, result = pcall(encode1, buf, offset + headerBytes, a1, instances)
+			self._encoding = false
 			if ok and result <= self.maxPacketSize then
 				commitRun(self, true, continuing, eventId, offset, result)
 				return
@@ -303,70 +359,39 @@ function Queue:writeVar1(
 			if hasInstance then
 				rollbackInstances(instances, savedCount)
 			end
+			specSealed = makeRoom(self, ok, result, false)
 		end
 	end
 
-	local specSealed = false
 	while true do
 		local nextSpec, savedOffset, savedInstCount, continuing, headerBytes =
 			beginVarRetry(self, true, eventId, specSealed)
 		specSealed = nextSpec
 		writeStartHeader(self, self.buf, savedOffset, true, continuing, eventId, nil)
-		local ok, res = pcall(encode1, self.buf, savedOffset + headerBytes, a1, self.instances)
-		if ok then
-			if res <= self.maxPacketSize then
-				commitRun(self, true, continuing, eventId, savedOffset, res)
-				return
-			end
-			if hasInstance then
-				rollbackInstances(self.instances, savedInstCount)
-			end
-			if self.callCount > 0 and not specSealed then
-				self:sealCurrent()
-				specSealed = true
-			else
-				if specSealed then
-					self:undoLastSeal()
-				end
-				error("Celer: payload exceeds maximum packet size")
-			end
-		else
-			if hasInstance then
-				rollbackInstances(self.instances, savedInstCount)
-			end
-			if isOobError(res) then
-				if self.capacity < self.maxPacketSize and self:grow(self.capacity * 2) then
-					-- Retry with expanded capacity.
-				elseif self.callCount > 0 and not specSealed then
-					self:sealCurrent()
-					specSealed = true
-				else
-					if specSealed then
-						self:undoLastSeal()
-					end
-					error("Celer: payload exceeds maximum packet size")
-				end
-			elseif isInstanceLimitError(res) and self.callCount > 0 and not specSealed then
-				self:sealCurrent()
-				specSealed = true
-			else
-				if specSealed then
-					self:undoLastSeal()
-				end
-				error(res, 0)
-			end
+		local ok, res = tryEncode(self, encode1, self.buf, savedOffset + headerBytes, a1, self.instances)
+		if ok and res <= self.maxPacketSize then
+			commitRun(self, true, continuing, eventId, savedOffset, res)
+			return
 		end
+		if hasInstance then
+			rollbackInstances(self.instances, savedInstCount)
+		end
+		specSealed = makeRoom(self, ok, res, specSealed)
 	end
 end
 
--- Zero-pcall 1-arg path when the exact encoded byte size can be computed up front (no Instances).
+-- An optional protected writer returns pcall's result and never raises.
+type TrySized = (buffer, number, any) -> (boolean, any)
+
+-- One-argument path when the exact size is known before writing (no Instances).
 function Queue:writeSized1(
 	eventId: number,
-	sizeFn: (any) -> number?,
+	sizeFn: (any) -> (number?, boolean?, TrySized?),
 	encode1: (buffer, number, any, { any }) -> number,
 	a1: any
 )
-	local sz = sizeFn(a1)
+	checkWritable(self)
+	local sz, plain, trySized = sizeFn(a1)
 	if sz == nil then
 		self:writeVar1(eventId, encode1, false, a1)
 		return
@@ -402,94 +427,156 @@ function Queue:writeSized1(
 		writeu8(buf, savedOffset + 1, 1)
 	end
 
-	if not specSealed then
-		self.offset = encode1(buf, savedOffset + headerBytes, a1, self.instances)
-		self.callCount += 1
-		if continuing then
-			self._runCount += 1
-		else
-			self._runEventId = eventId
-			self._runCount = 1
-			self._runCountOff = savedOffset + 1
-		end
+	-- Only flat primitive arrays without a metatable opt out of protection.
+	if plain and not specSealed then
+		local finish = encode1(buf, savedOffset + headerBytes, a1, self.instances)
+		commitRun(self, true, continuing, eventId, savedOffset, finish)
 		return
 	end
-
-	local ok, res = pcall(encode1, buf, savedOffset + headerBytes, a1, self.instances)
+	local ok, res
+	if trySized then
+		-- The codec already protects all user accesses and returns its status.
+		self._encoding = true
+		ok, res = trySized(buf, savedOffset + headerBytes, a1)
+		self._encoding = false
+	else
+		ok, res = tryEncode(self, encode1, buf, savedOffset + headerBytes, a1, self.instances)
+	end
 	if not ok then
-		self:undoLastSeal()
+		if specSealed then
+			self:undoLastSeal()
+		end
+		if isOobError(res) then
+			self:writeVar1(eventId, encode1, false, a1)
+			return
+		end
 		error(res, 0)
+	end
+	if res > self.maxPacketSize then
+		if specSealed then
+			self:undoLastSeal()
+		end
+		self:writeVar1(eventId, encode1, false, a1)
+		return
 	end
 	commitRun(self, true, continuing, eventId, savedOffset, res)
 end
 
-function Queue:writeFixed(
-	eventId: number,
-	reqHeader: number?,
-	fixedSize: number,
-	hasInstance: boolean,
-	encodeFn: (...any) -> number,
-	...: any
-)
-	local isEvent = reqHeader == nil
-	local minHdr = if isEvent then 2 else 3
-	if 2 + minHdr + fixedSize > self.maxPacketSize then
-		error("Celer: payload exceeds maximum packet size")
-	end
+-- Choose once at registration. A scalar event cannot invoke user code, but
+-- it can still raise a type error, so a speculative seal still needs rollback.
+local function makeFixedWriter(scalar: boolean)
+	return function(
+		self: any,
+		eventId: number,
+		reqHeader: number?,
+		fixedSize: number,
+		hasInstance: boolean,
+		encodeFn: (...any) -> number,
+		...: any
+	)
+		checkWritable(self)
+		local isEvent = reqHeader == nil
+		local minHdr = if isEvent then 2 else 3
+		if 2 + minHdr + fixedSize > self.maxPacketSize then
+			error("Celer: payload exceeds maximum packet size")
+		end
 
-	local continuing = isEvent and self._runEventId == eventId and self._runCount < MAX_RUN_COUNT
-	local headerBytes = if isEvent then (if continuing then 0 else 2) else 3
-	local callSize = headerBytes + fixedSize
+		local continuing = isEvent and self._runEventId == eventId and self._runCount < MAX_RUN_COUNT
+		local headerBytes = if isEvent then (if continuing then 0 else 2) else 3
+		local callSize = headerBytes + fixedSize
 
-	local specSealed = false
-	if self.callCount >= MAX_CALLS_PER_PACKET or (self.callCount > 0 and self.offset + callSize > self.maxPacketSize) then
-		self:sealCurrent()
-		specSealed = true
-		continuing = false
-		headerBytes = minHdr
-		callSize = minHdr + fixedSize
-	end
-
-	local savedOffset = self.offset
-	local savedInstCount = #self.instances
-	local needed = savedOffset + callSize
-	if needed > self.capacity then
-		self:grow(needed)
-	end
-
-	writeStartHeader(self, self.buf, savedOffset, isEvent, continuing, eventId, reqHeader)
-	if not specSealed and not hasInstance then
-		-- Zero-pcall fast path when we did not seal and schema cannot mutate instances.
-		local newOff = encodeFn(self.buf, savedOffset + headerBytes, self.instances, ...)
-		commitRun(self, isEvent, continuing, eventId, savedOffset, newOff)
-		return
-	end
-
-	local ok, res = pcall(encodeFn, self.buf, savedOffset + headerBytes, self.instances, ...)
-	if not ok then
-		rollbackInstances(self.instances, savedInstCount)
-		if isInstanceLimitError(res) and self.callCount > 0 and not specSealed then
-			-- Start a new packet with an empty side list and try once more.
+		local specSealed = false
+		if self.callCount >= MAX_CALLS_PER_PACKET or (self.callCount > 0 and self.offset + callSize > self.maxPacketSize) then
 			self:sealCurrent()
-			self:writeFixed(eventId, reqHeader, fixedSize, hasInstance, encodeFn, ...)
+			specSealed = true
+			continuing = false
+			headerBytes = minHdr
+			callSize = minHdr + fixedSize
+		end
+
+		local savedOffset = self.offset
+		local savedInstCount = if hasInstance then #self.instances else 0
+		local needed = savedOffset + callSize
+		if needed > self.capacity then
+			self:grow(needed)
+		end
+
+		writeStartHeader(self, self.buf, savedOffset, isEvent, continuing, eventId, reqHeader)
+		if scalar and not specSealed then
+			local finish = encodeFn(self.buf, savedOffset + headerBytes, self.instances, ...)
+			commitRun(self, isEvent, continuing, eventId, savedOffset, finish)
 			return
 		end
-		if specSealed then
-			self:undoLastSeal()
+		local ok, res = tryEncode(self, encodeFn, self.buf, savedOffset + headerBytes, self.instances, ...)
+		if not ok then
+			if hasInstance then
+				rollbackInstances(self.instances, savedInstCount)
+			end
+			if isInstanceLimitError(res) and self.callCount > 0 and not specSealed then
+				-- Start a new packet with an empty side list and try once more. The
+				-- buffer had room for the call after the others, so it has here.
+				self:sealCurrent()
+				specSealed = true
+				continuing = false
+				headerBytes = minHdr
+				savedOffset = self.offset
+				writeStartHeader(self, self.buf, savedOffset, isEvent, false, eventId, reqHeader)
+				ok, res = tryEncode(self, encodeFn, self.buf, savedOffset + headerBytes, self.instances, ...)
+				if not ok then
+					-- A flush inside the retry may have sent the seal, leaving
+					-- undoLastSeal with no earlier side list to restore.
+					rollbackInstances(self.instances, 0)
+				end
+			end
+			if not ok then
+				if specSealed then
+					self:undoLastSeal()
+				end
+				error(res, 0)
+			end
 		end
-		error(res, 0)
+		commitRun(self, isEvent, continuing, eventId, savedOffset, res)
 	end
-	commitRun(self, isEvent, continuing, eventId, savedOffset, res)
 end
 
--- Appends a pre-encoded event argument slice `[srcOff .. srcOff + len - 1]` (without event header) and no Instances.
-function Queue:appendRaw(eventId: number, srcBuf: buffer, srcOff: number, len: number)
-	if 4 + len > self.maxPacketSize then
-		error("Celer: payload exceeds maximum packet size")
+Queue.writeFixed = makeFixedWriter(false)
+local writeScalar = makeFixedWriter(true)
+
+local SCALAR = { u8 = true, u16 = true, u32 = true, i8 = true, i16 = true, i32 = true, f32 = true, f64 = true, bool = true }
+
+function Queue.fixedWriter(tuple: any)
+	for _, codec in tuple.codecs do
+		if not SCALAR[codec.primKind] then
+			return Queue.writeFixed
+		end
 	end
+	return writeScalar
+end
+
+-- Appends an event call that another queue with the same packet limit has just
+-- encoded: `len` argument bytes at `srcOff` of `srcBuf`, and the `instCount`
+-- Instances after the first `srcBase` of `srcInsts`. The bytes hold side-list
+-- indices, so a call with Instances can only be reused where it gets the same
+-- ones. Otherwise this does nothing and returns false, and the caller encodes
+-- the call into this queue. The source may be this queue's own last call.
+function Queue:appendCopy(
+	eventId: number,
+	srcBuf: buffer,
+	srcOff: number,
+	len: number,
+	srcInsts: { any },
+	srcBase: number,
+	instCount: number
+): boolean
+	checkWritable(self)
 	local continuing = self._runEventId == eventId and self._runCount < MAX_RUN_COUNT
 	local headerBytes = if continuing then 0 else 2
-	if self.callCount >= MAX_CALLS_PER_PACKET or (self.callCount > 0 and self.offset + headerBytes + len > self.maxPacketSize) then
+	local mustSeal = self.callCount >= MAX_CALLS_PER_PACKET
+		or (self.callCount > 0 and self.offset + headerBytes + len > self.maxPacketSize)
+	if instCount > 0 and (if mustSeal then 0 else #self.instances) ~= srcBase then
+		return false
+	end
+	if mustSeal then
 		self:sealCurrent()
 		continuing = false
 		headerBytes = 2
@@ -510,18 +597,57 @@ function Queue:appendRaw(eventId: number, srcBuf: buffer, srcOff: number, len: n
 	if len > 0 then
 		bufCopy(buf, savedOffset + headerBytes, srcBuf, srcOff, len)
 	end
+	if instCount > 0 then
+		tableMove(srcInsts, srcBase + 1, srcBase + instCount, srcBase + 1, self.instances)
+	end
 	commitRun(self, true, continuing, eventId, savedOffset, needed)
+	return true
 end
 
-function Queue:flush(sendFn: (...any) -> (), target: any): boolean
+-- Whether a working buffer or packet is still to be released by idle flushes.
+function Queue:holdsExcess(): boolean
+	local threshold = self.largeBufferThreshold
+	return (self.capacity > threshold and self.capacity > self.initialCapacity) or self._reusablePacketSize > threshold
+end
+
+-- Only the transport call is recoverable here. A rejected packet is consumed
+-- once, like a successful send. Keep the first error (even nil or false) until
+-- the rest of the queues have drained.
+type SendFailure = { reason: any }
+
+-- Use a single protected call for a batch of sealed packets. Clearing each
+-- entry before delivery also marks how far we got if the transport raises.
+local function sendSealed(sendFn: (...any) -> (), target: any, sealed: { any }, first: number, last: number)
+	if target ~= nil then
+		for i = first, last do
+			local entry = sealed[i]
+			sealed[i] = nil
+			sendFn(target, entry.buf, entry.instances)
+		end
+	else
+		for i = first, last do
+			local entry = sealed[i]
+			sealed[i] = nil
+			sendFn(entry.buf, entry.instances)
+		end
+	end
+end
+
+function Queue:tryFlush(sendFn: (...any) -> (), target: any): (boolean, SendFailure?)
 	local sealed = self.sealedPackets
 	local sealedCount = #sealed
+	-- A nested flush can drain sealed packets, but must neither send nor
+	-- shrink the working buffer while an encoder still holds it.
+	if self._encoding and sealedCount == 0 then
+		return false, nil
+	end
 	if self.callCount == 0 and sealedCount == 0 then
 		self._idleFrames += 1
 		if self._idleFrames >= self.idleReleaseFrames then
-			-- Release oversized buffers after idle frames.
-			if self.capacity > self.largeBufferThreshold then
-				local resetCap = self.initialCapacity
+			-- Release oversized buffers after idle frames. The initial capacity may
+			-- itself be over the threshold, so replace only a buffer that grew.
+			local resetCap = self.initialCapacity
+			if self.capacity > self.largeBufferThreshold and self.capacity > resetCap then
 				self.buf = bufCreate(resetCap)
 				self.capacity = resetCap
 			end
@@ -529,24 +655,30 @@ function Queue:flush(sendFn: (...any) -> (), target: any): boolean
 				self._reusablePacket = nil
 				self._reusablePacketSize = 0
 			end
+			self._settled = true
 		end
-		return false
+		return false, nil
 	end
 	self._idleFrames = 0
+	self._settled = false
 
+	local failure: SendFailure? = nil
 	if sealedCount > 0 then
-		for i = 1, sealedCount do
-			local entry = sealed[i]
-			sealed[i] = nil
-			if target ~= nil then
-				sendFn(target, entry.buf, entry.instances)
-			else
-				sendFn(entry.buf, entry.instances)
+		self.sealedPackets = {}
+		local first = 1
+		while first <= sealedCount do
+			local ok, reason = pcall(sendSealed, sendFn, target, sealed, first, sealedCount)
+			if ok then
+				break
 			end
+			failure = failure or { reason = reason }
+			repeat
+				first += 1
+			until first > sealedCount or sealed[first] ~= nil
 		end
 	end
 
-	if self.callCount > 0 then
+	if self.callCount > 0 and not self._encoding and #self.sealedPackets == 0 then
 		closeRun(self)
 		local size = self.offset
 		writeu16(self.buf, 0, self.callCount)
@@ -555,6 +687,8 @@ function Queue:flush(sendFn: (...any) -> (), target: any): boolean
 			pkt = bufCreate(size)
 			self._reusablePacket = pkt
 			self._reusablePacketSize = size
+			-- A flush made by the sends above may have settled the queue.
+			self._settled = false
 		end
 		bufCopy(pkt, 0, self.buf, 0, size)
 		local insts: { any }? = nil
@@ -564,14 +698,26 @@ function Queue:flush(sendFn: (...any) -> (), target: any): boolean
 		end
 		self.offset = 2
 		self.callCount = 0
+		local ok, reason
 		if target ~= nil then
-			sendFn(target, pkt, insts)
+			ok, reason = pcall(sendFn, target, pkt, insts)
 		else
-			sendFn(pkt, insts)
+			ok, reason = pcall(sendFn, pkt, insts)
+		end
+		if not ok and not failure then
+			failure = { reason = reason }
 		end
 	end
 
-	return true
+	return true, failure
+end
+
+function Queue:flush(sendFn: (...any) -> (), target: any): boolean
+	local sent, failure = self:tryFlush(sendFn, target)
+	if failure then
+		error(failure.reason, 0)
+	end
+	return sent
 end
 
 return Queue

@@ -27,22 +27,51 @@ local stringRep = string.rep
 local clamp = math.clamp
 local btest = bit32.btest
 local rshift = bit32.rshift
+local stringFind = string.find
 
-local U8_SLICE = 4096
+local U8_CHAR_SLICE = 512
+local U8_DECODE_SLICE = 4096
 local STR_SLICE = 512
+local PACK_CHUNK = 36
 
-local BOOL_ROWS: { { boolean } } = {}
-for b = 0, 255 do
-	BOOL_ROWS[b] = {
-		btest(b, 1),
-		btest(b, 2),
-		btest(b, 4),
-		btest(b, 8),
-		btest(b, 16),
-		btest(b, 32),
-		btest(b, 64),
-		btest(b, 128),
-	}
+local BOOL_ROWS: { { boolean } }? = nil
+local function getBoolRows(): { { boolean } }
+	if BOOL_ROWS == nil then
+		local rows: { { boolean } } = {}
+		for b = 0, 255 do
+			rows[b] = {
+				btest(b, 1),
+				btest(b, 2),
+				btest(b, 4),
+				btest(b, 8),
+				btest(b, 16),
+				btest(b, 32),
+				btest(b, 64),
+				btest(b, 128),
+			}
+		end
+		BOOL_ROWS = rows
+	end
+	return BOOL_ROWS :: { { boolean } }
+end
+
+local U8_B0: { number }? = nil
+local U8_B1: { number }? = nil
+local U8_B2: { number }? = nil
+local U8_B3: { number }? = nil
+
+local function getU8Luts(): ({ number }, { number }, { number }, { number })
+	if U8_B0 == nil then
+		local b0, b1, b2, b3 = tableCreate(256), tableCreate(256), tableCreate(256), tableCreate(256)
+		for v = 0, 255 do
+			b0[v] = v
+			b1[v] = v * 256
+			b2[v] = v * 65536
+			b3[v] = v * 16777216
+		end
+		U8_B0, U8_B1, U8_B2, U8_B3 = b0, b1, b2, b3
+	end
+	return U8_B0 :: { number }, U8_B1 :: { number }, U8_B2 :: { number }, U8_B3 :: { number }
 end
 
 local FMT_S1: { [number]: string } = {}
@@ -53,6 +82,24 @@ local function getFmtS1(n: number): string
 		FMT_S1[n] = f
 	end
 	return f
+end
+
+local function writePackedStrings(buf: buffer, o: number, col: { any }, i: number, j: number): number
+	local format = getFmtS1(PACK_CHUNK)
+	while i + PACK_CHUNK - 1 <= j do
+		local packed = stringPack(format, tableUnpack(col, i, i + PACK_CHUNK - 1))
+		local plen = #packed
+		writestring(buf, o, packed, plen)
+		o += plen
+		i += PACK_CHUNK
+	end
+	if i <= j then
+		local packed = stringPack(getFmtS1(j - i + 1), tableUnpack(col, i, j))
+		local plen = #packed
+		writestring(buf, o, packed, plen)
+		o += plen
+	end
+	return o
 end
 
 local function slowClampU8(v: any, label: string): number
@@ -73,7 +120,10 @@ local function makeColumnField(key: string, elemCodec: any, config: any, hints: 
 	local primKind = elemCodec.primKind
 
 	if primKind == "u8" then
-		local useStr = hints.useStringForU8Array == true
+		local encodeMode = hints.u8EncodeMode or (if hints.useStringForU8Array then "char" else "loop")
+		local useStrDec = if hints.useStringForU8Decode ~= nil
+			then hints.useStringForU8Decode
+			else (hints.useStringForU8Array == true)
 		local function writeSlice(buf: buffer, o: number, col: { any }, s: number, e: number): number
 			for i = s, e do
 				local x = col[i]
@@ -85,33 +135,55 @@ local function makeColumnField(key: string, elemCodec: any, config: any, hints: 
 			end
 			return o
 		end
+		local function writeLut(buf: buffer, o: number, col: { any }, count: number): number
+			local b0, b1, b2, b3 = getU8Luts()
+			local n8 = count - count % 8
+			for i = 1, n8, 8 do
+				writeu32(buf, o, b0[col[i]] + b1[col[i + 1]] + b2[col[i + 2]] + b3[col[i + 3]])
+				writeu32(buf, o + 4, b0[col[i + 4]] + b1[col[i + 5]] + b2[col[i + 6]] + b3[col[i + 7]])
+				o += 8
+			end
+			for i = n8 + 1, count do
+				writeu8(buf, o, b0[col[i]] + 0)
+				o += 1
+			end
+			return o
+		end
+		local function writeChars(buf: buffer, o: number, col: { any }, count: number): number
+			local i = 1
+			while i <= count do
+				local j = i + U8_CHAR_SLICE - 1
+				if j > count then
+					j = count
+				end
+				local slen = j - i + 1
+				writestring(buf, o, stringChar(tableUnpack(col, i, j)), slen)
+				o += slen
+				i = j + 1
+			end
+			return o
+		end
+		local writeFast = if encodeMode == "char" then writeChars else writeLut
 		return {
 			hasInstance = false,
 			minBytes = function(count: number): number
 				return count
 			end,
 			encode = function(buf: buffer, off: number, col: { any }, count: number): number
-				if not useStr then
+				if count == 0 then
+					return off
+				end
+				if encodeMode == "loop" then
 					return writeSlice(buf, off, col, 1, count)
 				end
-				local o = off
-				local i = 1
-				while i <= count do
-					local j = i + U8_SLICE - 1
-					if j > count then
-						j = count
-					end
-					local slen = j - i + 1
-					local ok, s = pcall(stringChar, tableUnpack(col, i, j))
-					if ok then
-						writestring(buf, o, s, slen)
-						o += slen
-					else
-						o = writeSlice(buf, o, col, i, j)
-					end
-					i = j + 1
+				local ok, res = pcall(writeFast, buf, off, col, count)
+				if ok then
+					return res
 				end
-				return o
+				if type(res) == "string" and stringFind(res, "buffer access out of bounds", 1, true) ~= nil then
+					error(res, 0)
+				end
+				return writeSlice(buf, off, col, 1, count)
 			end,
 			decode = function(buf: buffer, off: number, limit: number, count: number): ({ number }, number)
 				local nextOff = off + count
@@ -121,15 +193,15 @@ local function makeColumnField(key: string, elemCodec: any, config: any, hints: 
 				if count == 0 then
 					return {}, off
 				end
-				if useStr and count <= U8_SLICE then
+				if useStrDec and count <= U8_DECODE_SLICE then
 					return { stringByte(readstring(buf, off, count), 1, count) }, nextOff
-				elseif useStr then
+				elseif useStrDec then
 					local out = tableCreate(count)
 					local o = off
 					local rem = count
 					local dst = 1
 					while rem > 0 do
-						local chunk = if rem > U8_SLICE then U8_SLICE else rem
+						local chunk = if rem > U8_DECODE_SLICE then U8_DECODE_SLICE else rem
 						local t = { stringByte(readstring(buf, o, chunk), 1, chunk) }
 						tableMove(t, 1, chunk, dst, out)
 						o += chunk
@@ -147,6 +219,7 @@ local function makeColumnField(key: string, elemCodec: any, config: any, hints: 
 		}
 	elseif primKind == "bool" then
 		local useRows = hints.useRowsForBoolDecode == true
+		local boolRows: { { boolean } }? = nil
 		return {
 			hasInstance = false,
 			minBytes = function(count: number): number
@@ -201,14 +274,19 @@ local function makeColumnField(key: string, elemCodec: any, config: any, hints: 
 				local fullBytes = rshift(count, 3)
 				local dst = 1
 				if useRows then
+					local rows = boolRows
+					if rows == nil then
+						rows = getBoolRows()
+						boolRows = rows
+					end
 					for _ = 1, fullBytes do
-						tableMove(BOOL_ROWS[readu8(buf, o)], 1, 8, dst, out)
+						tableMove(rows[readu8(buf, o)], 1, 8, dst, out)
 						o += 1
 						dst += 8
 					end
 					local rem = count - dst + 1
 					if rem > 0 then
-						tableMove(BOOL_ROWS[readu8(buf, o)], 1, rem, dst, out)
+						tableMove(rows[readu8(buf, o)], 1, rem, dst, out)
 					end
 				else
 					for _ = 1, fullBytes do
@@ -356,7 +434,12 @@ local function makeColumnField(key: string, elemCodec: any, config: any, hints: 
 		}
 	elseif primKind == "str" then
 		local maxStrLen = elemCodec.maxStrLen or config.MaxStringLength
-		local useStr = hints.useStringForStringArray == true
+		local useStrEnc = if hints.useStringForStringArrayEncode ~= nil
+			then hints.useStringForStringArrayEncode
+			else (hints.useStringForStringArray == true)
+		local useStrDec = if hints.useStringForStringArrayDecode ~= nil
+			then hints.useStringForStringArrayDecode
+			else (hints.useStringForStringArray == true)
 		local strEnc = elemCodec.encode
 		local strDec = elemCodec.decode
 		return {
@@ -369,14 +452,15 @@ local function makeColumnField(key: string, elemCodec: any, config: any, hints: 
 					return off
 				end
 				local o = off
-				if useStr and maxStrLen >= 255 and count <= STR_SLICE then
-					local okPack, packed = pcall(stringPack, getFmtS1(count), tableUnpack(col, 1, count))
+				if useStrEnc and maxStrLen >= 255 and count <= STR_SLICE then
+					local okPack, result = pcall(writePackedStrings, buf, o + 5, col, 1, count)
 					if okPack then
 						writeu8(buf, o, 0)
-						local plen = #packed
-						writeu32(buf, o + 1, plen)
-						writestring(buf, o + 5, packed, plen)
-						return o + 5 + plen
+						writeu32(buf, o + 1, result - o - 5)
+						return result
+					end
+					if type(result) == "string" and stringFind(result, "buffer access out of bounds", 1, true) ~= nil then
+						error(result, 0)
 					end
 				end
 				local shortCap = if maxStrLen < 255 then maxStrLen else 255
@@ -403,12 +487,12 @@ local function makeColumnField(key: string, elemCodec: any, config: any, hints: 
 						if j > count then
 							j = count
 						end
-						if useStr then
-							local packed = stringPack(getFmtS1(j - i + 1), tableUnpack(col, i, j))
-							local plen = #packed
-							writeu32(buf, o, plen)
-							writestring(buf, o + 4, packed, plen)
-							o += 4 + plen
+						if useStrEnc then
+							local lenOff = o
+							o += 4
+							local sStart = o
+							o = writePackedStrings(buf, o, col, i, j)
+							writeu32(buf, lenOff, o - sStart)
 						else
 							local lenOff = o
 							o += 4
@@ -448,7 +532,7 @@ local function makeColumnField(key: string, elemCodec: any, config: any, hints: 
 					if o + count > limit then
 						error("Celer: buffer underrun")
 					end
-					if useStr and count <= STR_SLICE then
+					if useStrDec and count <= STR_SLICE then
 						if o + 4 > limit then
 							error("Celer: buffer underrun")
 						end
@@ -463,9 +547,11 @@ local function makeColumnField(key: string, elemCodec: any, config: any, hints: 
 							error("Celer: corrupt string column slice")
 						end
 						out[count + 1] = nil
-						for k = 1, count do
-							if #out[k] > maxStrLen then
-								error("Celer: decoded string exceeds limit")
+						if maxStrLen < 255 then
+							for k = 1, count do
+								if #out[k] > maxStrLen then
+									error("Celer: decoded string exceeds limit")
+								end
 							end
 						end
 						return out, o
@@ -482,15 +568,17 @@ local function makeColumnField(key: string, elemCodec: any, config: any, hints: 
 						if sliceByteLen > limit - o or sliceByteLen < sliceLen or sliceByteLen > sliceLen * 256 then
 							error("Celer: invalid string column slice length")
 						end
-						if useStr then
+						if useStrDec then
 							local tmp = { stringUnpack(getFmtS1(sliceLen), readstring(buf, o, sliceByteLen)) }
 							o += sliceByteLen
 							if tmp[sliceLen + 1] ~= sliceByteLen + 1 then
 								error("Celer: corrupt string column slice")
 							end
-							for k = 1, sliceLen do
-								if #tmp[k] > maxStrLen then
-									error("Celer: decoded string exceeds limit")
+							if maxStrLen < 255 then
+								for k = 1, sliceLen do
+									if #tmp[k] > maxStrLen then
+										error("Celer: decoded string exceeds limit")
+									end
 								end
 							end
 							tableMove(tmp, 1, sliceLen, idx, out)
@@ -720,6 +808,7 @@ function ReceiveModes.compileRefilledArray(
 		fixedSize = nil,
 		minSize = 2,
 		hasInstance = baseStructCodec.hasInstance,
+		sizeFn = arrayCodec.sizeFn,
 		encode = arrayCodec.encode,
 		decode = function(buf: buffer, off: number, limit: number, instances: { any }?): ({ any }, number)
 			if off + 2 > limit then
@@ -822,16 +911,31 @@ function ReceiveModes.compileView(
 		return self._count
 	end
 
-	function View:get(index: number, fieldName: string): any
-		if type(index) ~= "number" or index < 1 or index > self._count or index ~= math.floor(index) then
-			error(`Celer: view index {tostring(index)} out of bounds 1..{self._count}`)
+	if isAllU8 then
+		-- Every byte is a valid u8 and `decode` checked the length, so a field is
+		-- read without calling its codec.
+		function View:get(index: number, fieldName: string): any
+			if type(index) ~= "number" or index < 1 or index > self._count or index ~= math.floor(index) then
+				error(`Celer: view index {tostring(index)} out of bounds 1..{self._count}`)
+			end
+			local fOff = fieldOffsets[fieldName]
+			if fOff == nil then
+				error(`Celer: unknown field '{tostring(fieldName)}' on view`)
+			end
+			return readu8(self._buf, self._base + (index - 1) * stride + fOff)
 		end
-		local fOff = fieldOffsets[fieldName]
-		if fOff == nil then
-			error(`Celer: unknown field '{tostring(fieldName)}' on view`)
+	else
+		function View:get(index: number, fieldName: string): any
+			if type(index) ~= "number" or index < 1 or index > self._count or index ~= math.floor(index) then
+				error(`Celer: view index {tostring(index)} out of bounds 1..{self._count}`)
+			end
+			local fOff = fieldOffsets[fieldName]
+			if fOff == nil then
+				error(`Celer: unknown field '{tostring(fieldName)}' on view`)
+			end
+			local val = fieldDecoders[fieldName](self._buf, self._base + (index - 1) * stride + fOff, self._limit, self._insts)
+			return val
 		end
-		local val = fieldDecoders[fieldName](self._buf, self._base + (index - 1) * stride + fOff, self._limit, self._insts)
-		return val
 	end
 
 	function View:readInto(index: number, dst: { [string]: any }): { [string]: any }
@@ -866,6 +970,7 @@ function ReceiveModes.compileView(
 		fixedSize = nil,
 		minSize = 2,
 		hasInstance = baseStructCodec.hasInstance,
+		sizeFn = arrayCodec.sizeFn,
 		encode = arrayCodec.encode,
 		decode = function(buf: buffer, off: number, limit: number, instances: { any }?): (any, number)
 			if off + 2 > limit then

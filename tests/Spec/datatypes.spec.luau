@@ -206,6 +206,8 @@ do
 	assert(Schema.hashSchemas({ Data.fixed(0, 10, 8) }) ~= Schema.hashSchemas({ Data.fixed(0, 10, 16) }), "fixed bits change schema hash")
 	assert(not pcall(Data.fixed, 10, 5, 16), "min >= max rejected")
 	assert(not pcall(Data.fixed, 0, 10, 12 :: any), "unsupported bit width rejected")
+	assert(not pcall(Data.fixed, -1e308, 1e308, 16), "overflowing Data.fixed range rejected")
+	assert(not pcall(Data.fixed, 0, 1e-310, 32), "subnormal Data.fixed range rejected")
 end
 
 print("datatypes.spec: all Milestone 2 datatype and quantized codec tests passed")

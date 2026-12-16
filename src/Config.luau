@@ -28,6 +28,11 @@ export type Config = {
 	BoolEncodeMode: "auto" | "tree" | "branch",
 	U8EncodeMode: "auto" | "char" | "lut" | "loop",
 	MaxSchemaDepth: number,
+	-- Values one Data.Any argument may hold, counting tables and their contents.
+	MaxAnyNodes: number,
+	-- Keeps every schema registered from here on, so that Celer:measure can name the
+	-- fields inside an argument.
+	KeepSchemas: boolean,
 }
 
 local Config: Config = {
@@ -54,6 +59,8 @@ local Config: Config = {
 	BoolEncodeMode = "auto",
 	U8EncodeMode = "auto",
 	MaxSchemaDepth = 32,
+	MaxAnyNodes = 8192,
+	KeepSchemas = false,
 }
 
 return Config

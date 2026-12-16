@@ -10,6 +10,7 @@ them. A missing section or benchmark row stops the build. Standard library only.
 
 import csv
 import html
+import posixpath
 import re
 import shutil
 import statistics
@@ -79,19 +80,35 @@ def section(text: str, heading: str, source: str) -> str:
     return "\n".join(body).strip()
 
 
-def site_links(text: str) -> str:
-    """Point repository-relative links at the matching site page or at GitLab."""
-    pages = {"docs/API.md": "api.md", "docs/DESIGN.md": "design.md"}
+# Repository files with a page of their own, and what to call them where the
+# source shows the bare path.
+PAGES = {
+    "docs/API.md": ("api.md", "the API reference"),
+    "docs/DESIGN.md": ("design.md", "the design notes"),
+    "docs/SCHEMA_CHECK.md": ("schema-check.md", "the schema check"),
+    "docs/UPGRADING.md": ("upgrading.md", "the upgrade guide"),
+    "examples/player-state/README.md": ("example.md", "the example"),
+    "CHANGELOG.md": ("changelog.md", "the changelog"),
+}
+
+
+def site_links(text: str, folder: str = "") -> str:
+    """Point links at the matching site page or at GitLab. They are relative to
+    `folder`, where the source file is."""
+    site_pages = {page for page, _ in PAGES.values()}
 
     def swap(match: re.Match) -> str:
         label, target = match.group(1), match.group(2)
         path, _, anchor = target.partition("#")
-        if not path or "://" in path:
+        if not path or "://" in path or path in site_pages:
             return match.group(0)
-        if label == path and path in pages:
-            label = {"api.md": "the API reference", "design.md": "the design notes"}[pages[path]]
-        if path in pages:
-            url = pages[path] + (f"#{anchor}" if anchor else "")
+        if label == path and path in PAGES:
+            label = PAGES[path][1]
+        path = posixpath.normpath(posixpath.join(folder, path))
+        if path in PAGES:
+            url = PAGES[path][0] + (f"#{anchor}" if anchor else "")
+        elif not (ROOT / path).exists():
+            raise SystemExit(f"a link to {target} from {folder or 'the repository root'} leads nowhere")
         else:
             url = f"{REPO}/-/blob/main/{path}"
         return f"[{label}]({url})"
@@ -375,6 +392,9 @@ Release: [v{version}]({REPO}/-/releases/v{version}). [Source on GitLab]({REPO}).
 ## Where next
 
 - [Getting started](getting-started.md): install it and switch from QuickNet.
+- [Example](example.md): a small working game, to read or to start from.
+- [Schema check](schema-check.md): find mismatched events before you start the game.
+- [Upgrading from 0.1.2](upgrading.md): what to change, and what to deploy together.
 - [API reference](api.md): every method, schema, receive mode and limit.
 - [Benchmarks](benchmarks.md): how it compares, and how that was measured.
 - [Design](design.md): the architecture, security rules and performance findings.
@@ -383,12 +403,22 @@ Release: [v{version}]({REPO}/-/releases/v{version}). [Source on GitLab]({REPO}).
 
 def getting_started_page(readme: str) -> str:
     parts = ["# Getting started"]
-    for heading in ("## Install", "## Quick start", "## Coming from QuickNet", "## Large struct arrays"):
+    for heading in ("## Install", "## Quick start", "## Example, schema check and upgrading", "## Coming from QuickNet", "## Large struct arrays"):
         parts.append(f"{heading}\n\n{section(readme, heading, 'README.md')}")
     return site_links("\n\n".join(parts))
 
 
+def example_page() -> str:
+    """The example's README, then its files as they are."""
+    folder = "examples/player-state"
+    parts = [site_links(read(f"{folder}/README.md"), folder), "## Source"]
+    for name in ("shared/Declarations.luau", "shared/Rules.luau", "server/PlayerState.luau", "client/PlayerView.luau"):
+        parts.append(f"### `{name}`\n\n```lua\n{read(f'{folder}/{name}').rstrip()}\n```")
+    return "\n\n".join(parts)
+
+
 def design_page(design: str) -> str:
+    design = site_links(design, "docs")
     architecture = section(design, "## Architecture", "docs/DESIGN.md")
     security = section(design, "## Security", "docs/DESIGN.md")
     findings = section(design, "## Performance findings", "docs/DESIGN.md")
@@ -419,6 +449,7 @@ def benchmarks_page(readme: str, design: str) -> str:
     described = "\n".join(f"| {name} | {what} |" for name, what in WORKLOADS.items())
     five_interp = rows[("fivearg", "interpreted", "FiveArgs")]
     five_native = rows[("fivearg", "native", "FiveArgs")]
+    design = site_links(design, "docs")
     where_frame_goes = section(design, "### Where the frame goes in Studio", "docs/DESIGN.md")
     entities_literal = section(design, "### Entities: literal keys", "docs/DESIGN.md")
     u8_arrays = section(design, "### `u8` arrays: three encoders", "docs/DESIGN.md")
@@ -548,7 +579,10 @@ def main() -> None:
     readme, design = read("README.md"), read("docs/DESIGN.md")
     write("index.md", index_page(readme, read_version()))
     write("getting-started.md", getting_started_page(readme))
-    write("api.md", read("docs/API.md"))
+    write("example.md", example_page())
+    write("schema-check.md", site_links(read("docs/SCHEMA_CHECK.md"), "docs"))
+    write("upgrading.md", site_links(read("docs/UPGRADING.md"), "docs"))
+    write("api.md", site_links(read("docs/API.md"), "docs"))
     write("design.md", design_page(design))
     write("benchmarks.md", benchmarks_page(readme, design))
     write("changelog.md", read("CHANGELOG.md"))

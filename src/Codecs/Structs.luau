@@ -486,6 +486,8 @@ function Structs.compileU8StructArray(structCodec: any, config: any, hints: any,
 	-- Six-field rows without type() calls: bit32 ops truncate floats and raise on
 	-- non-numbers, and `encodeLoop` redoes bad rows with the checked loop.
 	local function writeUsualRowsNative(buf: buffer, o: number, val: { any }, n: number): number
+		writeu16(buf, o, n)
+		o += 2
 		local lk1, lk2, lk3, lk4, lk5, lk6 = k1, k2, k3, k4, k5, k6
 		for i = 1, n do
 			local item = val[i]
@@ -511,6 +513,8 @@ function Structs.compileU8StructArray(structCodec: any, config: any, hints: any,
 	-- LUT-packed 6-u8 rows (6 writeu32 per 4 structs): skips clamping comparisons
 	-- when all fields are integers 0..255; bad/fractional/OOB values raise and fall back.
 	local function writeUsualRowsLut(buf: buffer, o: number, val: { any }, n: number): number
+		writeu16(buf, o, n)
+		o += 2
 		local lk1, lk2, lk3, lk4, lk5, lk6 = k1, k2, k3, k4, k5, k6
 		local b0, b1, b2, b3 = U8_B0, U8_B1, U8_B2, U8_B3
 		local n4 = n - (n % 4)
@@ -563,6 +567,18 @@ function Structs.compileU8StructArray(structCodec: any, config: any, hints: any,
 		return o
 	end
 
+	-- A sized write has already validated a plain outer array. The rows
+	-- can still have metamethods. Return the status of the existing protected
+	-- writes to the queue so it need not nest another pcall around them.
+	local function tryRows6(buf: buffer, off: number, val: any, count: number?): (boolean, any)
+		local n = count or rawlen(val)
+		local ok, last = pcall(if useLutEncode then writeUsualRowsLut else writeUsualRowsNative, buf, off, val, n)
+		if ok or (type(last) == "string" and stringFind(last, "buffer access out of bounds", 1, true) ~= nil) then
+			return ok, last
+		end
+		return pcall(writeChecked6, buf, off + 2, val, n)
+	end
+
 	local function encode(buf: buffer, off: number, val: any): number
 		if type(val) ~= "table" then
 			error(`Celer: expected table for array, got {typeof(val)}`)
@@ -571,18 +587,15 @@ function Structs.compileU8StructArray(structCodec: any, config: any, hints: any,
 		if n > maxArrayLen then
 			error(`Celer: array length {n} exceeds limit {maxArrayLen}`)
 		end
-		writeu16(buf, off, n)
-		local o = off + 2
 		if fieldCount == 6 then
-			local ok, last = pcall(if useLutEncode then writeUsualRowsLut else writeUsualRowsNative, buf, o, val, n)
-			if ok then
-				return last
-			end
-			if type(last) == "string" and stringFind(last, "buffer access out of bounds", 1, true) ~= nil then
+			local ok, last = tryRows6(buf, off, val, n)
+			if not ok then
 				error(last, 0)
 			end
-			return writeChecked6(buf, o, val, n)
+			return last
 		end
+		writeu16(buf, off, n)
+		local o = off + 2
 		for i = 1, n do
 			local item = val[i]
 			if type(item) ~= "table" then
@@ -691,14 +704,14 @@ function Structs.compileU8StructArray(structCodec: any, config: any, hints: any,
 		fixedSize = nil,
 		minSize = 2,
 		hasInstance = false,
-		sizeFn = function(val: any): number?
+		sizeFn = function(val: any)
 			if type(val) == "table" then
 				local n = #val
 				if n <= maxArrayLen then
-					return 2 + n * fieldCount
+					return 2 + n * fieldCount, false, if fieldCount == 6 and getmetatable(val) == nil then tryRows6 else nil
 				end
 			end
-			return nil
+			return nil, nil, nil
 		end,
 		encode = encode,
 		decode = if useStrDec then decodeStrByte else decodeLoop,

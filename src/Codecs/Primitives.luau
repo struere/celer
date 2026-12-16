@@ -42,7 +42,8 @@ local cos = math.cos
 local huge = math.huge
 
 -- Cache EnumType -> stripped name (handles both "Enum.Material" in Lune and "Material" in Roblox).
-local enumTypeNameCache: { [any]: string } = {}
+-- Weak keys: an EnumType is not guaranteed to be the same object each time it is read.
+local enumTypeNameCache: { [any]: string } = setmetatable({}, { __mode = "k" }) :: any
 local enumObjByName: { [string]: any }? = nil
 local enumItemsByName: { [string]: { [string]: EnumItem } } = {}
 

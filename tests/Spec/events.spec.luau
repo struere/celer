@@ -388,7 +388,8 @@ do
 		"client listener error warned with message/traceback")
 end
 
--- 11. Yielding sync Connect listener suspends packet in order; ConnectAsync never blocks
+-- 11. A yielding listener, ordinary or Async, holds up neither the other
+-- listeners nor the later calls of its packet.
 do
 	local pair = FakeNetwork.createPair()
 	local s, c, net = pair.server, pair.client, pair.net
@@ -410,16 +411,16 @@ do
 
 	syncC:FireServer(1)
 	syncC:FireServer(2)
-	net.task.spawn(function()
-		c:flush()
-	end)
-	assert(#log == 1 and log[1] == "L1_start:1", "yielding Connect suspends packet mid-call")
+	c:flush()
+	assert(
+		table.concat(log, " ") == "L1_start:1 L2:1 L1_start:2 L2:2",
+		`yielding Connect holds up nothing: {table.concat(log, " ")}`
+	)
 	net.advance(0.05)
-	assert(#log == 4 and log[2] == "L1_end:1" and log[3] == "L2:1" and log[4] == "L1_start:2",
-		"first call resumes L2 then advances to call 2")
-	net.advance(0.05)
-	assert(#log == 6 and log[5] == "L1_end:2" and log[6] == "L2:2",
-		"call 2 arrives in strict order after call 1 resumes")
+	assert(
+		table.concat(log, " ") == "L1_start:1 L2:1 L1_start:2 L2:2 L1_end:1 L1_end:2",
+		`each call resumes: {table.concat(log, " ")}`
+	)
 
 	local asyncLog = {}
 	asyncS.OnServerEvent:ConnectAsync(function(_p, n)
@@ -649,7 +650,7 @@ do
 		`listener mutation mid-run stayed exact: {table.concat(mutLog, ",")}`
 	)
 
-	-- Yielding inside single-listener run suspends and resumes in order.
+	-- Yielding inside a single-listener run does not hold up the rest of it.
 	local yS = s:register("RunYield", s.Data.NumberU8)
 	local yC = c:register("RunYield", c.Data.NumberU8)
 	net.flushDeferred()
@@ -663,11 +664,97 @@ do
 	end)
 	yC:FireServer(1)
 	yC:FireServer(2)
-	net.task.spawn(function()
-		c:flush()
-	end)
-	assert(#yLog == 1 and yLog[1] == "s1", "yielding mid-run suspends call 2")
+	c:flush()
+	assert(table.concat(yLog, " ") == "s1 s2 e2", `call 2 runs while call 1 waits: {table.concat(yLog, " ")}`)
 	net.advance(0.05)
-	assert(#yLog == 4 and yLog[2] == "e1" and yLog[3] == "s2" and yLog[4] == "e2", "yielding mid-run resumes call 2 in order")
+	assert(table.concat(yLog, " ") == "s1 s2 e2 e1", `call 1 resumes: {table.concat(yLog, " ")}`)
 	print("events.spec: run-length & batch dispatch passed")
+end
+
+-- SetRateLimit rejects NaN / non-finite windows, and 6+-arg tuples clear scratch between calls
+do
+	local pair = FakeNetwork.createPair()
+	local s, c, net = pair.server, pair.client, pair.net
+	local evS = s:register(
+		"SixArgs",
+		s.Data.NumberU8,
+		s.Data.optional(s.Data.String),
+		s.Data.optional({ a = s.Data.NumberU8 }),
+		s.Data.Boolean,
+		s.Data.optional(s.Data.NumberU16),
+		s.Data.optional(s.Data.String)
+	)
+	local evC = c:register(
+		"SixArgs",
+		c.Data.NumberU8,
+		c.Data.optional(c.Data.String),
+		c.Data.optional({ a = c.Data.NumberU8 }),
+		c.Data.Boolean,
+		c.Data.optional(c.Data.NumberU16),
+		c.Data.optional(c.Data.String)
+	)
+	net.flushDeferred()
+
+	assert(not pcall(function() evS:SetRateLimit(0 / 0, 1) end), "NaN maxCalls rejected")
+	assert(not pcall(function() evS:SetRateLimit(1, 0 / 0) end), "NaN windowSeconds rejected")
+	assert(not pcall(function() evS:SetRateLimit(1, math.huge) end), "infinite windowSeconds rejected")
+
+	local received = {}
+	evS.OnServerEvent:Connect(function(_p, ...)
+		table.insert(received, table.pack(...))
+	end)
+	evC:FireServer(1, "hi", { a = 9 }, true, 300, "tail")
+	evC:FireServer(2, nil, nil, false, nil, nil)
+	c:flush()
+	assert(#received == 2, "two 6-arg calls received")
+	assert(received[1].n == 6 and received[1][1] == 1 and received[1][2] == "hi" and received[1][3].a == 9 and received[1][6] == "tail", "first 6-arg call")
+	assert(received[2].n == 6 and received[2][1] == 2 and received[2][2] == nil and received[2][3] == nil and received[2][4] == false and received[2][5] == nil and received[2][6] == nil, "second 6-arg call keeps nils cleanly")
+end
+
+-- Missing replicated Instance map key skips pair cleanly; forged index-0 key still errors
+do
+	local pair = FakeNetwork.createPair()
+	local s, c, net = pair.server, pair.client, pair.net
+	local mapS = s:register("InstMap", { [s.Data.Instance] = s.Data.NumberU8 })
+	local mapC = c:register("InstMap", { [c.Data.Instance] = c.Data.NumberU8 })
+	local afterS = s:register("InstMapAfter", s.Data.NumberU8)
+	local afterC = c:register("InstMapAfter", c.Data.NumberU8)
+	net.flushDeferred()
+
+	local gotMap, afterLog = nil :: any, {}
+	mapC.OnClientEvent:Connect(function(m)
+		gotMap = m
+	end)
+	afterC.OnClientEvent:Connect(function(n)
+		table.insert(afterLog, n)
+	end)
+
+	local unseen = Instance.new("Part")
+	local seen = Instance.new("Part")
+	mapS:FireClient(pair.player1, { [unseen] = 1, [seen] = 9 })
+	afterS:FireClient(pair.player1, 77)
+	local q = s._runtime._playerQueues[pair.player1].reliable
+	q:flush(function(buf: buffer, instances: { any }?)
+		local filtered: { any } = {}
+		if instances ~= nil then
+			for idx, inst in instances do
+				filtered[idx] = if inst == unseen then false else inst
+			end
+		end
+		net.sendRawToClient(false, buf, filtered)
+	end)
+	local mapKeys = 0
+	for _ in gotMap do
+		mapKeys += 1
+	end
+	assert(gotMap ~= nil and gotMap[seen] == 9 and mapKeys == 1, "missing Instance map key skipped cleanly while keeping seen key")
+	assert(#afterLog == 1 and afterLog[1] == 77, "trailing call preserved after skipped Instance map key")
+
+	local mapCodec = c._Compiler.compileType({ [c.Data.Instance] = c.Data.NumberU8 }, c.Config)
+	local forged = buffer.create(8)
+	buffer.writeu16(forged, 0, 1)
+	buffer.writeu16(forged, 2, 0) -- index 0 (explicit nil Instance)
+	buffer.writeu8(forged, 4, 5)
+	local okZero, errZero = pcall(mapCodec.decode, forged, 0, 5, {})
+	assert(not okZero and string.find(tostring(errZero), "invalid nil or NaN map key", 1, true) ~= nil, `index-0 key rejected: {errZero}`)
 end

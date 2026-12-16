@@ -66,7 +66,7 @@ class Studio:
             listing = self._text("list_roblox_studios", {})
             try:
                 for studio in json.loads(listing)["studios"]:
-                    if studio.get("file") == place:
+                    if place in (studio.get("file"), studio.get("name")):
                         return studio["id"]
             except (ValueError, KeyError):
                 pass

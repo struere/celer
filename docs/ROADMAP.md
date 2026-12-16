@@ -15,7 +15,7 @@ releasing.
 |2|Celer leads or ties QuickNet² on every test in Studio; Booleans is a draw within the bench's resolution (see `DESIGN.md`). Entities trails Courier.|
 |3|Done.|
 |4|Done (`v0.1.0` released).|
-|5|Item 1 is on the hub's `celer-network` branch and passes its Lune smoke test; it needs a Studio run before merging. Items 2 and 3 wait for the maintainer.|
+|5|Item 1 is on the hub's `celer-network` branch and passes its Lune smoke test; it needs a Studio run before merging. Items 2 and 3 wait for the maintainer. An example, a schema check and an upgrade guide from 0.1.2 are in the repository (13 December 2026).|
 
 ## Where Celer stands (review of 712730e)
 

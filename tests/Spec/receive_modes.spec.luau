@@ -182,6 +182,68 @@ do
 	local mv = mixedView.decode(buf, 0, em, {})
 	assert(mv:get(1, "hp") == 500 and mv:get(1, "pos") == Vector3.new(1, 2, 3), "mixed fixed struct view")
 
+	-- `get` agrees with the decoded array and `readInto` for every field of
+	-- all-u8 and mixed rows, wherever the rows start in the packet.
+	local u8 = Data.NumberU8
+	local layouts: { { [string]: any } } = {
+		{ only = u8 },
+		{ b = u8, a = u8 },
+		{ id = u8, x = u8, y = u8, z = u8, vx = u8, vy = u8 },
+		{ g = u8, f = u8, e = u8, d = u8, c = u8, b = u8, a = u8 },
+		{ a = u8, b = Data.NumberU16, c = u8 },
+		{ a = u8, on = Data.Boolean },
+	}
+	for which, fields in layouts do
+		local rows = {}
+		for i = 1, 40 do
+			rows[i] = {}
+			for name, field in fields do
+				local value = (i * 37 + string.byte(name) * 11) % 256
+				rows[i][name] = if field == Data.Boolean then value % 2 == 0 else value
+			end
+		end
+		local asView = Compiler.compileType(Data.view(fields), Celer.Config)
+		local asArray = Compiler.compileType({ fields }, Celer.Config)
+		for _, start in { 0, 1, 13 } do
+			local stop = asView.encode(buf, start, rows, {})
+			local rowView, viewStop = asView.decode(buf, start, stop, {})
+			local decoded, arrayStop = asArray.decode(buf, start, stop, {})
+			assert(viewStop == stop and arrayStop == stop and rowView:len() == 40, `layout {which}: length`)
+			local scratch = {}
+			for i = 1, 40 do
+				rowView:readInto(i, scratch)
+				for name in fields do
+					local value = rowView:get(i, name)
+					assert(value == rows[i][name] and value == decoded[i][name] and value == scratch[name], `layout {which}: row {i} {name}`)
+					assert(select("#", rowView:get(i, name)) == 1, "get returns one value")
+				end
+			end
+			local known = next(fields) :: string
+			for _, bad in { 0, 41, -1, 1.5, 0 / 0, math.huge, "1", false } :: { any } do
+				local ok, err = pcall(rowView.get, rowView, bad, known)
+				assert(
+					not ok and string.find(tostring(err), `Celer: view index {tostring(bad)} out of bounds 1..40`, 1, true) ~= nil,
+					`layout {which}: index {tostring(bad)}: {err}`
+				)
+			end
+			for _, bad in { "nope", "", 1, "get" } :: { any } do
+				local ok, err = pcall(rowView.get, rowView, 1, bad)
+				assert(
+					not ok and string.find(tostring(err), `Celer: unknown field '{bad}' on view`, 1, true) ~= nil,
+					`layout {which}: field {bad}: {err}`
+				)
+			end
+		end
+	end
+
+	-- Fields with invalid bytes are still refused, when they are read.
+	local flagged = Compiler.compileType(Data.view({ a = u8, on = Data.Boolean }), Celer.Config)
+	local flagEnd = flagged.encode(buf, 0, { { a = 1, on = true } }, {})
+	buffer.writeu8(buf, 3, 2)
+	local flagView = flagged.decode(buf, 0, flagEnd, {})
+	assert(flagView:get(1, "a") == 1, "the field before the invalid byte")
+	expectError(function() flagView:get(1, "on") end, "an invalid boolean byte")
+
 	-- Cross-side FakeNetwork: client sends `{ entStruct }`, server receives `Data.view(entStruct)`
 	local pair = FakeNetwork.createPair()
 	local s, c, net = pair.server, pair.client, pair.net
@@ -232,4 +294,104 @@ do
 	local out = refilled.decode(one, 0, oneLen, {})
 	assert(#out == 1 and out[2] == nil and out[4] == nil, `stale rows after a failed decode: #{#out}`)
 	print("receive_modes.spec: failed refilled decode leaves no rows behind")
+end
+
+-- 4. Data.columns u8 modes (lut/char/loop > 512), string chunks (> 36 and > 512, bounded limit),
+--    and Data.refilled / Data.view sizeFn forwarding (including mutating __len).
+do
+	local buf = buffer.create(65536)
+	local u8ColSchema = Data.columns({ n = Data.NumberU8 })
+	local u8In = { n = table.create(600) }
+	for i = 1, 600 do
+		u8In.n[i] = i % 256
+	end
+	local wireByMode = {}
+	for _, u8Mode in { "lut", "char", "loop" } do
+		for _, fastMode in { "string", "loop" } do
+			Celer.Config.U8EncodeMode = u8Mode
+			Celer.Config.FastPathMode = fastMode
+			local c = Compiler.compileType(u8ColSchema, Celer.Config)
+			local last = c.encode(buf, 0, u8In, {})
+			local w = buffer.readstring(buf, 0, last)
+			wireByMode[u8Mode .. ":" .. fastMode] = w
+			local decoded, readOff = c.decode(buf, 0, last, {})
+			assert(readOff == last and #decoded.n == 600, `columns u8 {u8Mode}/{fastMode} count`)
+			for i = 1, 600 do
+				assert(decoded.n[i] == u8In.n[i], `columns u8 {u8Mode}/{fastMode} idx {i}`)
+			end
+			expectError(function()
+				c.encode(buf, 0, { n = { "bad" } }, {})
+			end, `columns u8 {u8Mode}/{fastMode} invalid element`)
+		end
+	end
+	for _, w in wireByMode do
+		assert(w == wireByMode["loop:loop"], "columns u8 wire parity across modes")
+	end
+
+	-- String column > 36 and > 512 items across string/loop modes + bounded string(5) hostile decode
+	local strColSchema = Data.columns({ s = Data.String })
+	local strIn = { s = table.create(600) }
+	for i = 1, 600 do
+		strIn.s[i] = `word_{i}`
+	end
+	local strWires = {}
+	for _, fastMode in { "string", "loop" } do
+		Celer.Config.FastPathMode = fastMode
+		local sc = Compiler.compileType(strColSchema, Celer.Config)
+		local last = sc.encode(buf, 0, strIn, {})
+		strWires[fastMode] = buffer.readstring(buf, 0, last)
+		local decoded, readOff = sc.decode(buf, 0, last, {})
+		assert(readOff == last and #decoded.s == 600, `columns str {fastMode} count`)
+		for i = 1, 600 do
+			assert(decoded.s[i] == strIn.s[i], `columns str {fastMode} idx {i}`)
+		end
+	end
+	assert(strWires.string == strWires.loop, "columns str wire parity")
+
+	Celer.Config.FastPathMode = "string"
+	local boundedCol = Compiler.compileType(Data.columns({ s = Data.string(5) }), Celer.Config)
+	local unboundedCol = Compiler.compileType(Data.columns({ s = Data.String }), Celer.Config)
+	local badLast = unboundedCol.encode(buf, 0, { s = { "ok", "too_long" } }, {})
+	expectError(function()
+		boundedCol.decode(buf, 0, badLast, {})
+	end, "bounded string column enforces maxStrLen < 255 on decode")
+
+	Celer.Config.U8EncodeMode = "auto"
+	Celer.Config.FastPathMode = "auto"
+
+	-- sizeFn forwarded on compileRefilledArray and compileView for 6-u8 structs
+	local entRow = { id = Data.NumberU8, x = Data.NumberU8, y = Data.NumberU8, z = Data.NumberU8, vx = Data.NumberU8, vy = Data.NumberU8 }
+	local refCodec = Compiler.compileType(Data.refilled({ entRow }), Celer.Config)
+	local viewCodec = Compiler.compileType(Data.view(entRow), Celer.Config)
+	assert(refCodec.sizeFn ~= nil and viewCodec.sizeFn ~= nil, "refilled and view forward sizeFn")
+
+	local pair = FakeNetwork.createPair()
+	local s, c, net = pair.server, pair.client, pair.net
+	local function mkEnt(D: any)
+		return { id = D.NumberU8, x = D.NumberU8, y = D.NumberU8, z = D.NumberU8, vx = D.NumberU8, vy = D.NumberU8 }
+	end
+	local sRef = s:register("SizedRef", s.Data.refilled({ mkEnt(s.Data) }))
+	local cRef = c:register("SizedRef", c.Data.refilled({ mkEnt(c.Data) }))
+	local sView = s:register("SizedView", s.Data.view(mkEnt(s.Data)))
+	local cView = c:register("SizedView", c.Data.view(mkEnt(c.Data)))
+	net.flushDeferred()
+	local gotRefCount, gotViewCount = 0, 0
+	sRef.OnServerEvent:Connect(function(_, list) gotRefCount = #list end)
+	sView.OnServerEvent:Connect(function(_, vw) gotViewCount = vw:len() end)
+	local sampleRows = {}
+	for i = 1, 10 do
+		sampleRows[i] = { id = i, x = 1, y = 2, z = 3, vx = 4, vy = 5 }
+	end
+	local reads = 0
+	local mutRows = setmetatable(table.clone(sampleRows), {
+		__len = function()
+			reads += 1
+			return if reads == 1 then 1 else 10
+		end,
+	})
+	cRef:FireServer(mutRows)
+	reads = 0
+	cView:FireServer(mutRows)
+	c:flush()
+	assert(gotRefCount == 10 and gotViewCount == 10, "refilled and view send cleanly through Queue writeSized1")
 end

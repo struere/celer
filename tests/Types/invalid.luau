@@ -23,6 +23,7 @@ local function wrong(player: Player)
 	else
 		result:Unpack() -- error: failed invokes have no results
 	end
+	Celer:measureSchema(Data.String, "a"):Format("deep") -- error: depth is a number
 	print(text, player)
 end
 

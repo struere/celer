@@ -10,6 +10,7 @@ local Structs = require(script.Structs)
 local Collections = require(script.Collections)
 local ReceiveModes = require(script.ReceiveModes)
 local Compact = require(script.Compact)
+local Dynamic = require(script.Dynamic)
 
 local clock = os.clock
 
@@ -416,7 +417,32 @@ local function runLoadProbe()
 	}
 end
 
-local probeResults = runLoadProbe()
+-- The probe takes about 75 ms in Studio. A place that loads several copies of
+-- Celer (one per player, say) runs it once per VM: the first copy keeps its
+-- results in `shared` for the rest. Bump the version when the probe's fields
+-- change. Outside Roblox every copy probes, so tests stay independent.
+local PROBE_KEY = "__CelerLoadProbe1"
+
+local function loadProbe(): any
+	local store = if typeof(game) == "Instance" and type(shared) == "table" then shared else nil
+	if store ~= nil then
+		local cached = rawget(store, PROBE_KEY)
+		if
+			type(cached) == "table"
+			and type(cached.u8EncodeMode) == "string"
+			and cached.hasVector3Builtin == detectVector3Builtin()
+		then
+			return cached
+		end
+	end
+	local results = runLoadProbe()
+	if store ~= nil then
+		rawset(store, PROBE_KEY, table.freeze(results))
+	end
+	return results
+end
+
+local probeResults = loadProbe()
 Codecs.probeResults = probeResults
 
 function Codecs.getHints(config: any)
@@ -463,6 +489,47 @@ function Codecs.getHints(config: any)
 		useRowsForBoolDecode = useRows,
 		useIpairsForVec3Encode = if useStrOverride ~= nil then useStrOverride else probeResults.useIpairsForVec3Encode,
 	}
+end
+
+-- Compiled Data.Any codecs, by descriptor: one holds about 9 KB, and a program that
+-- forwards untyped values registers the same descriptor many times. A descriptor is
+-- frozen when it is made, and the codec keeps nothing of a value after a call, so
+-- events can share it. Only the last codec of a descriptor is kept, with every
+-- setting it was compiled from; other settings compile a new one, and events keep
+-- the one they registered with. Keys are weak and the codec does not refer to its
+-- descriptor, so both go when nothing else holds them.
+local anyCodecs: { [any]: any } = setmetatable({}, { __mode = "k" }) :: any
+
+local function compileAny(schema: any, config: any, hints: any): any
+	local made = anyCodecs[schema]
+	if
+		made ~= nil
+		and made.maxString == config.MaxStringLength
+		and made.maxBuffer == config.MaxBufferLength
+		and made.maxArray == config.MaxArrayLength
+		and made.maxMap == config.MaxMapLength
+		and made.maxInstances == config.MaxInstancesPerPacket
+		and made.maxDepth == config.MaxSchemaDepth
+		and made.maxNodes == config.MaxAnyNodes
+		and made.vectorBuiltin == hints.hasVector3Builtin
+	then
+		return made.codec
+	end
+	local codec = Dynamic.compileAny(config, hints, schema.enums, schema.unsupportedNil == true)
+	if table.isfrozen(schema) then
+		anyCodecs[schema] = {
+			codec = codec,
+			maxString = config.MaxStringLength,
+			maxBuffer = config.MaxBufferLength,
+			maxArray = config.MaxArrayLength,
+			maxMap = config.MaxMapLength,
+			maxInstances = config.MaxInstancesPerPacket,
+			maxDepth = config.MaxSchemaDepth,
+			maxNodes = config.MaxAnyNodes,
+			vectorBuiltin = hints.hasVector3Builtin,
+		}
+	end
+	return codec
 end
 
 function Codecs.compile(schema: any, config: any, hints: any): any
@@ -518,6 +585,22 @@ function Codecs.compile(schema: any, config: any, hints: any): any
 				end
 			end
 			return Structs.compileUnion(tagField, names, compiled)
+		elseif a == "any" then
+			return compileAny(schema, config, hints)
+		elseif a == "oneof" then
+			local variants = schema.variants
+			local entries = table.create(#variants)
+			for i = 1, #variants do
+				local variant = variants[i]
+				local vKind, vTag = Schema.classify(variant, config.MaxSchemaDepth)
+				entries[i] = {
+					kind = vKind,
+					tag = if vKind == "descriptor" then vTag else nil,
+					schema = variant,
+					codec = Codecs.compile(variant, config, hints),
+				}
+			end
+			return Dynamic.compileOneOf(entries, config)
 		elseif a == "columns" then
 			local keys: { string } = schema.keys
 			local fieldCodecs = table.create(#keys)

@@ -2,6 +2,8 @@
 -- Signal tests: Connect, ConnectAsync (pooling + yield), Once, Wait, Disconnect.
 
 local Loader = require("../Harness/Loader")
+local Gate = require("../Harness/Gate")
+local finished = Gate.watchdog()
 local task = require("@lune/task")
 
 local Celer = Loader.new({ task = task }):require("src/init.luau")
@@ -153,7 +155,8 @@ do
 	assert(#asyncThreads == tBefore + 1 and asyncThreads[#asyncThreads] == asyncThreads[1],
 		"ConnectAsync keeps pooled thread healthy after listener error")
 
-	-- Blocking Connect preserves listener execution order across yields
+	-- A yielding Connect holds up neither Fire nor the listeners after it; they
+	-- still start in connection order.
 	local ordSig = WarnSignal.new()
 	local ordLog = {}
 	ordSig:Connect(function(tag: string)
@@ -164,12 +167,11 @@ do
 	ordSig:Connect(function(tag: string)
 		ordLog[#ordLog + 1] = "2:" .. tag
 	end)
-	task.spawn(function()
-		ordSig:Fire("x")
-	end)
-	assert(#ordLog == 1 and ordLog[1] == "1a:x", "yielding Connect suspends remaining listeners until resume")
+	ordSig:Fire("x")
+	assert(table.concat(ordLog, " ") == "1a:x 2:x", "the second listener does not wait for the first")
 	task.wait(0.04)
-	assert(#ordLog == 3 and ordLog[2] == "1b:x" and ordLog[3] == "2:x", "Connect resumes remaining listeners in order")
+	assert(table.concat(ordLog, " ") == "1a:x 2:x 1b:x", "the first listener resumes on its own")
 end
 
+finished()
 print("signal.spec: all signal tests passed")

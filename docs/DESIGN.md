@@ -50,8 +50,10 @@ Move:SetRateLimit(60, 1)      -- calls per window, server side
 Ask:SetResponseTimeout(10)
 ```
 
-Signals offer `Connect`, `ConnectAsync`, `Once` and `Wait`; connections offer
-`Disconnect`. Schema values: numbers (`NumberU8/U16/U32`, `NumberI8/I16/I32`,
+Signals offer `Connect`, `ConnectAsync`, `Once` and `Wait`. Each callback
+starts on its own execution thread and can yield independently. Connections
+offer `Disconnect` and `Connected`. Schema values include numbers
+(`NumberU8/U16/U32`, `NumberI8/I16/I32`,
 `NumberF32/F64`), `Boolean`, `String`, `Buffer`, `Vector3F32`, `Vector2F32`,
 `CFrameF32`, `Instance`, `EnumItem`, arrays `{T}`, string-keyed structs
 `{ field = T }`, maps `{ [K] = V }`, `Data.optional(T)` and `Data.literal(...)`.
@@ -69,8 +71,20 @@ More types come after milestone 1.
 - **Queues.** One reliable and one unreliable queue per player (server) or
   per side (client). A queue owns a growable buffer: encode into it; if a
   write runs past the end (Luau raises "buffer access out of bounds"), grow
-  and retry the call. A failed encode leaves the queue as it was (offset and
-  Instance list rolled back).
+  and retry the call. A failed encode restores the offset, Instance list,
+  packet boundary and open event run. Each sealed packet records the offset
+  of the open run's count so rollback can read the event id and count from
+  its header. A request closes the run only once encoding succeeds.
+- **Transport errors.** Flush consumes each packet before calling the remote.
+  One protected call covers the sealed packets on the normal path. If it
+  raises, sending resumes at the first unconsumed packet. The working packet,
+  other channel and remaining recipients still get a turn before the caller
+  sees the first error.
+- **Broadcasts.** `FireClients`, `FireAllClients` and `FireAllExcept` encode a
+  call into the first recipient's queue and copy its argument bytes, and its
+  Instances, into the others. The bytes hold side-list indices, so a call with
+  Instances is encoded again for a recipient whose side list has a different
+  length. Nothing is kept between calls.
 - **Frames.** A send starts with a little-endian u16 call count. A run of
   1–255 consecutive calls to the same event shares a u8 event id and a u8
   run length, followed by each call's arguments. A function call or reply
@@ -79,8 +93,27 @@ More types come after milestone 1.
   900 bytes (Roblox drops
   UnreliableRemoteEvent payloads over 1000).
 - **Packet reuse.** Remotes serialize their arguments when fired, so the
-  packet buffer is reused when the next one is the same size. Release large
-  buffers after an idle frame.
+  packet buffer is reused when the next one is the same size. Large buffers are
+  released after `IdleReleaseFrames` idle frames; a working buffer is replaced
+  only when that makes it smaller. Growing past `LargeBufferThreshold` starts the
+  frame connection (`onLargeGrowth`), before the call that needed the room is
+  written, so a call that then raises still has its memory released. The
+  connection stays until no queue holds anything to release.
+- **Flushing during encoding.** Reading a payload can call a metamethod that
+  flushes the runtime. While an encoder holds the working buffer, the queue
+  can send sealed packets but leaves its open run, Instance list and idle
+  count alone. It rejects another write to the same queue before changing
+  the header. Protected calls clear `_encoding` on success, retry or error.
+  Fixed events consisting only of numbers and Booleans, and plain byte and
+  Boolean arrays without metatables, cannot call user code while writing.
+  They keep the direct encoder path unless a seal may need to be undone.
+- **Idle players.** The server still scans the player map. It skips both queue
+  flushes for a player when both queues have finished their idle cleanup and
+  neither has an open call. Each queue records that cleanup in `_settled`.
+  Sealing a packet clears the flag because the open call count returns to
+  zero. Growing past the release threshold also clears it, even if encoding
+  later fails. Checking the open call counts at flush time avoids an extra
+  flag write on every send.
 - **Instances** travel in a side list passed as the remote's second
   argument; the payload holds an index. Decode non-Instance entries as nil.
 - **Functions.** Request ids are 15 bits; a reply sets the top bit of the
@@ -94,16 +127,10 @@ More types come after milestone 1.
   call on, keep later packets behind it, and resume one `task.defer` after the
   next registration. Each channel has a packet and buffer-byte budget. When
   either fills, newer arrivals are dropped first. Held packets expire after
-  10 seconds of waiting for a registration by default. While a held packet
-  drains, the channel's expiry clock stops (for at most one more window per
-  packet), so a listener that yields costs no one a call. New packets queue
-  only behind packets still waiting on a registration: once the one left is
-  just running, traffic dispatches directly again, as it does whenever a
-  listener yields. A listener still blocking after a full window is
-  detached once the packet behind it could run: the rest of its packet is
-  dropped and the queue drains. While that packet itself still waits on a
-  registration, the listener is left to finish and the packet expires on its
-  own. Servers drop unknown ids at once.
+  10 seconds of waiting for a registration by default. New packets queue
+  behind packets that are waiting on a registration. An event listener can
+  yield while the drain delivers subsequent calls. Servers drop unknown ids
+  at once.
 - **Where the remotes live.** `ReplicatedStorage.CelerRemotes` for the one
   shared copy. A copy with the `CelerLocalRemotes` attribute keeps the folder
   inside its own ModuleScript, for packages that are cloned.
@@ -343,6 +370,57 @@ Allocation is for both sides together. These are one full run on a quiet
 machine: code that had not changed ran 10-20% faster than in the previous
 baseline, so compare runs made in the same session. Earlier pairs of runs
 agreed within 7.5%.
+
+### Queue rollback and flush errors (14 December 2026)
+
+Compared with the checkout after the initial queue lifecycle fixes, using
+pinned `paired.luau --group send --pairs 21` in both directions and a
+same-source control. Across seven workloads in each Lune mode, no enqueue
+or total time exceeded a 5% slowdown in both directions. Total here sums
+enqueue, flush and delivery within each pair before comparing the two sides.
+
+With protected transport calls, flush alone crossed that line in eight of
+14 cases. After caching the queue function and moving the client/server
+branch outside the sealed packet loop, two still crossed it. The median
+paired cost was 0.05 µs per frame for interpreted reliable Any + String and
+0.30–0.40 µs for native unreliable Any 300 ones + String. The identical-code
+control also moved by 0.40 µs in the latter case. These short phases are
+noisy. This targeted check leaves the full performance gate and Roblox timing
+open. Raw pairs from both versions are in the local `build/queue-audit-1214/`
+and `revised/` folders.
+
+The separate native Boolean check covers all queue work from before the
+lifecycle fixes (`12ace6bb0eef` to `daf0fcc59e00`). In shared-process Lune
+the frame change was +0.02% (95% interval −1.19% to +1.67%). Flush alone
+rose 30.79% (+15.76% to +38.86%), about 0.99 µs per frame. The absolute
+figure is the median of 12 block differences, averaging the two load orders
+within each block. Eleven blocks had a positive difference. The controls
+passed. This comparison does not isolate the cost of individual fixes.
+See `build/queue-audit-1214/revised/confirm/verdict.md` (seed 14032619,
+`--rounds 0`, no separate-process test).
+
+### Skipping settled server queues (14 December 2026)
+
+Compared `daf0fcc59e00` with `d0f139418152`. In interpreted Studio with one
+real client and 63 stand-ins, server enqueue and flush took 55% less time
+with one active recipient. The first study could not establish the effect
+on rotating recipients or broadcasts. Callback order changed even the
+identical copies' timings.
+
+A separate study balanced callback order within each Play session. With
+64 logical recipients the median saving per step was 16.89 µs for one active
+recipient and 8.86 µs for four rotating recipients with periodic broadcasts.
+Broadcasting every step cost an estimated 3.01 µs extra, with a 95% interval
+for the relative change of −1.2% to +3.2%. Both studies used 12 Play sessions
+and sent through real remotes to the same client. Native Roblox and 64
+independent connections remain untested.
+
+Both pinned Lune regression gates passed. The unchanged baseline moved
+6.38% on native Numbers, failing the stability check. The separate-process
+benchmark cleared 21 of 24 workloads. Its identical-copy controls were too
+noisy to decide interpreted and native Booleans or native Numbers. The
+original runs and callback order study are in the local `build/iqgate/`
+folder. The simulated transport study is in `build/idle-skip-1214/`.
 
 ### Milestone 1 optimization wins
 
@@ -1068,3 +1146,672 @@ low-allocation receive modes:
   `toTable`).
 
 Receive-mode timings are in the Lune benchmark results above.
+
+## Listener dispatch (Roblox-style `Connect`, 10 December 2026)
+
+Every `Connect`, `ConnectAsync` and `Once` callback starts on its own coroutine,
+as an `RBXScriptSignal` listener does, so a callback that yields holds up neither
+the other listeners nor the rest of its packet. One idle worker is kept: a worker
+returns itself only after its callback finishes, so one suspended inside a
+callback never takes another call. Celer enters its own workers with
+`coroutine.resume`; in Studio that took about half the time of `task.spawn`
+(2,048 one-listener packet calls 1.01 → 0.52 ms, eight listeners 8.24 → 3.75 ms,
+seven paired rounds). A cached worker is reused only while it is still suspended,
+so a callback that keeps its thread and cancels it after returning cannot break
+the next delivery. A larger idle pool was not tried: with one idle worker a burst
+of yielding callbacks already completes as fast as native (`burst8` below), and
+after a burst of 32 overlapping callbacks one worker and none of the payloads
+stayed reachable.
+
+**Worker ownership.** Roblox ties a coroutine to the script whose thread created
+it. In a Studio probe, once that script was destroyed the coroutine still read
+`suspended` and still ran, but connections made on it while the script was alive
+stopped firing and still read `Connected`. Celer's reused worker had been
+created on whichever thread first ran a delivery; the client's startup drain
+runs on the thread that called `register`, so destroying that script silently
+killed connections made inside other scripts' listeners. Workers are now created
+on a coroutine that Celer's module owns, which survives (a connection made in a
+module chunk kept firing after the script that first required the module was
+destroyed). `tools/studio/signals` checks this as `SIGNAL_OWNERSHIP_PASS`. Two
+differences from `RBXScriptSignal` remain, as before this change: a destroyed
+script's Celer listeners keep running, and connections made inside them are not
+cleaned up with that script.
+
+Network calls start their listeners inside the engine's RemoteEvent callback,
+with no second `task.defer`, so each listener sees its own `Data.refilled` rows
+on entry. The standalone `Signal:Fire` (internal, used by specs and the probe)
+follows the place's `SignalBehavior` the way `BindableEvent:Fire` does.
+
+**Parity probe.** `tools/studio/signal_place.py` builds a place that runs a
+native `BindableEvent` and RemoteEvent beside Celer under `SignalBehavior`
+`Immediate` and `Deferred`. Both modes pass:
+
+- Under Deferred, no callback starts before `Fire` returns, as native; under
+  Immediate, a callback that yields lets `Fire` return.
+- `Once` reads disconnected on entry and as soon as `Fire` returns; of two queued
+  fires it receives only the first, and `Disconnect` before delivery cancels it.
+- A listener connected after `Fire` does not receive that fire, and `Wait` with
+  two fires queued returns the first, as native. Interior and trailing `nil`
+  arguments survive.
+- Client to server and server to client, one listener receives two calls of the
+  same packet while the first is still suspended, as with a RemoteEvent, and
+  starts during packet dispatch (no extra scheduler hop).
+- `BindableFunction:Invoke`, `Event:Wait` and `task.wait` resume inside a
+  callback, and cancelling a callback's thread after it returns does not affect
+  the next delivery.
+- Roblox does not specify sibling order (native ran the `Connect` listener before
+  the `Once` one in this probe); Celer starts listeners in connection order.
+
+**Timings.** Studio, milliseconds until every callback finished, median of 14
+samples (two sessions × seven paired rounds, variant order alternated each round)
+with the range; `ret` is the time until `Fire` returned when it differs. Old is
+`HEAD` (`52ecaab`). `batchN`: 16 packets of 128 one-byte calls through the real
+receive decoder, `N` listeners. `dispatchN`: 512 standalone fires, `N` listeners.
+`burst8`: 8 fires, 8 listeners that each yield one frame. `churn0`: 512
+connect/disconnect pairs. Every sample checks its delivery count and payload
+checksum.
+
+Immediate:
+
+|Workload|Old `Connect`|Old `ConnectAsync`|New `Connect`|Native `BindableEvent`|
+|---|---|---|---|---|
+|batch1|0.20 (0.19–0.43)|1.22 (1.06–1.50)|0.56 (0.45–0.76)|–|
+|batch8|1.47 (1.33–1.80)|7.62 (7.40–8.90)|3.98 (3.50–4.71)|–|
+|dispatch1|0.09 (0.07–0.11)|0.28 (0.25–0.54)|0.16 (0.15–0.26)|0.70 (0.55–1.26)|
+|dispatch8|0.33 (0.32–0.46)|1.87 (1.79–2.87)|0.88 (0.81–1.23)|2.40 (2.19–3.41)|
+|dispatch64|2.52 (2.35–2.86)|14.88 (14.32–15.89)|6.64 (6.42–7.83)|17.19 (16.39–19.78)|
+|burst8|266.86 (265.76–267.63)|4.12 (3.08–5.04), ret 0.12|4.06 (3.48–5.23), ret 0.10|4.20 (3.17–5.10), ret 0.19|
+|churn0|0.19 (0.17–0.32)|0.18 (0.16–0.30)|0.19 (0.17–0.41)|0.56 (0.50–0.85)|
+
+Deferred:
+
+|Workload|Old `Connect`|Old `ConnectAsync`|New `Connect`|Native `BindableEvent`|
+|---|---|---|---|---|
+|batch1|0.19 (0.18–0.30)|1.06 (1.02–2.04)|0.46 (0.45–0.89)|–|
+|batch8|1.39 (1.34–1.48)|7.53 (7.32–8.09)|3.61 (3.49–3.78)|–|
+|dispatch1|0.08 (0.07–0.11)|0.26 (0.25–0.50)|1.42 (0.92–1.88), ret 0.53|1.01 (0.72–1.53), ret 0.68|
+|dispatch8|0.34 (0.31–0.47)|1.91 (1.78–2.75)|2.04 (1.69–3.62), ret 0.46|4.21 (3.29–5.52), ret 1.85|
+|dispatch64|2.67 (2.31–3.42)|15.56 (14.15–18.14)|8.73 (7.60–10.88), ret 0.61|28.07 (24.92–39.54), ret 10.46|
+|burst8|266.52 (265.27–270.94)|4.58 (3.09–4.97), ret 0.13|4.54 (3.50–4.80), ret 0.03|3.66 (2.83–6.82), ret 0.06|
+|churn0|0.18 (0.16–0.38)|0.18 (0.16–0.29)|0.20 (0.16–0.35)|0.54 (0.44–1.84)|
+
+The cost of parity is on the network path: about 0.13–0.17 µs more per delivery
+than the old inline `Connect` (`batch1`, `batch8`), and about half the cost of
+the old `ConnectAsync`. The old `Connect` serializes yielding callbacks
+(`burst8`: 267 ms against 4 ms). Under Deferred the old signal still delivered
+standalone fires immediately, so its `dispatch` rows are not comparable there;
+the new standalone `Fire` queues one `task.defer` per fire, which costs more than
+native with one listener but is on no production path.
+
+**Throughput.** Courier's bench in Studio at 4× load (`--fires 1000`, 8 runs × 4
+rounds, one session), with the new source in two slots (`Celer`, `CelerAA`) beside
+`HEAD` (`CelerHead`) so the slot bias shows. Mean paired FPS difference against
+`HEAD`, 95% bootstrap CI:
+
+|Test|`Celer` − `HEAD`|`CelerAA` − `HEAD`|`Celer` − `CelerAA` (A/A)|
+|---|---|---|---|
+|Booleans|−3.8 `[−7.9, +0.5]` (−6.2%)|−6.1 `[−10.1, −1.6]` (−10.1%)|+2.4 `[−1.4, +5.8]` (+4.4%)|
+|Dict|−0.2 `[−0.6, +0.0]` (−1.4%)|+0.5 `[+0.1, +0.9]` (+2.9%)|−0.8 `[−1.0, −0.4]` (−4.2%)|
+|Entities|−1.4 `[−2.0, −0.6]` (−4.3%)|−0.8 `[−1.4, −0.1]` (−2.3%)|−0.6 `[−1.5, +0.2]` (−2.0%)|
+|Numbers|−2.0 `[−3.2, −0.8]` (−3.3%)|−1.5 `[−3.1, +0.1]` (−2.4%)|−0.5 `[−3.1, +1.6]` (−0.8%)|
+|Strings|−0.1 `[−0.8, +0.6]` (−0.6%)|−0.5 `[−1.2, +0.0]` (−2.2%)|+0.4 `[−0.1, +1.0]` (+1.7%)|
+|Vectors|+2.0 `[+0.4, +3.5]` (+2.2%)|+2.9 `[+1.9, +4.0]` (+3.1%)|−0.9 `[−2.1, +0.4]` (−0.9%)|
+
+Both new slots trail `HEAD` by 2–4% on Numbers and Entities and lead it by 2–3% on
+Vectors; Booleans is too noisy to read (the A/A pair alone differs by 4.4%). That
+fits a small per-call cost of a few percent at this load, no larger than the slot
+bias. Client bytes allocated per message and loss (0.0%) were identical for all
+three slots. Absolute FPS in this session ran at roughly 60% of the 9 December
+session (Numbers 62 against 102.5 for `HEAD`), so only the pairs are comparable.
+
+## `Data.Any` and `Data.oneOf` (10 December 2026)
+
+`Data.Any` writes a type byte and then the value: integers as u8, i16 or i32, other
+numbers as f32 when that gives them back exactly (NaN and infinities included),
+else f64; Roblox datatypes through their own exact codecs, except `CFrame`, which
+sends its twelve f32 components (or only its position when it has no rotation)
+so it comes back exactly. A table's values from index 1 up to the first `nil` go
+as a list and any other keys as pairs, so `table.pack(...)` keeps `n` and its
+`nil`s. The common types (numbers, strings, booleans, `nil`, vectors, tables) are
+handled inline in one function, and list loops read and write numbers inline:
+each extra function call cost about as much as the work itself. Depth
+(`MaxSchemaDepth`), list and map length, and `MaxAnyNodes` values per argument
+bound both directions.
+
+`Data.oneOf` picks a variant by `type()` (then `typeof()` for userdata), then the
+first variant in declaration order that carries the value unchanged: an integer
+range check, a string or buffer length check, an in-place f32 round trip, or a
+round trip through the variant's codec. Range-checked integers and floats are
+written and read directly rather than through the variant's codec.
+
+Studio, Edit datamodel, interpreted, encode plus decode in microseconds (median of
+five passes, best of five timings each), bytes in parentheses. QuickNet² is its
+`Any` type (`951804d`, v0.6.2), called directly.
+
+|Value|`Data.Any`|QuickNet² `Any`|Typed Celer|
+|---|---|---|---|
+|5|**0.090** (2)|0.153 (2)|0.090 (1, `NumberU8`)|
+|0.1|**0.118** (9)|0.153 (9)|0.079 (8, `NumberF64`)|
+|`"hello world"`|**0.164** (13)|0.216 (13)|0.135 (12)|
+|`Vector3`|**0.144** (13)|0.188 (13)|0.093 (12)|
+|rotated `CFrame`|**0.488** (49, exact)|0.571 (26)|0.333 (24, `CFrameF32`, lossy)|
+|`table.pack("InputBegan", nil, Vector3, nil)`|1.46 (35)|1.59 (37)|–|
+|100 floats|**13.7** (792)|16.3 (793)|10.1 (802, `{ NumberF64 }`)|
+|`{ Hit, Target, X, Y, Key }` input map|3.57 (95)|raised (`Serialize:1597`)|–|
+
+A second session (`tools/studio/any_bench.py`, three passes) agreed within 10% on
+every row except packed arguments, which came out 1.50 against 1.45: call that
+one a tie.
+
+`Data.oneOf(Data.NumberU8, Data.NumberU16, Data.NumberF64)` sends 300 in 3 bytes
+for 0.209 µs against 0.092 µs for `Data.NumberU16` alone, and
+`Data.oneOf(Data.NumberF32, Data.NumberF64)` sends 0.1 for 0.215 µs against 0.082
+µs for `Data.NumberF64`: the choice costs about 0.12 µs a value. Every Roblox
+datatype `Data.Any` supports came back exactly in the engine, including rotated
+CFrames, `Color3.new(0.1, …)`, `Region3int16`, `Faces` and `Axes`.
+
+## Signal published as Nuntiare (10 December 2026)
+
+`src/Signal.luau` is [Nuntiare](https://gitlab.com/adiont/iterum/nuntiare)'s
+`src/init.luau`, vendored unmodified and pinned in `docs/nuntiare-upstream.json`
+(`tools/tests/nuntiare_vendor.spec.luau`). The signal moved out so other
+libraries (a Mouse replacement first) can share its behaviour. Nuntiare makes
+public what Celer used internally: `FireImmediate` is `_deliver` (Celer's packet
+path still calls `_deliver`) and `Nuntiare.runOwned` is `_runOwned`; the other
+underscore members Celer reads (`_spawn`, `_warnFn`, `_singleFn`,
+`_setFireBehavior`) stay, documented there as unstable. Celer's signal specs
+stay here too, so Celer keeps testing the copy it ships; Nuntiare has the same
+specs without the one case that runs through Celer's network. Change the
+signal in Nuntiare and copy it back.
+
+## Converter readiness fixes (10 December 2026)
+
+**Celer's own thread.** The worker fix above covered listener threads only.
+Celer's frame connection (`ensureHeartbeat`) was also made lazily, on the thread
+of whatever first sent; if that script was destroyed while the connection was
+live, the connection stopped firing but `_hbConn` stayed set, so Celer never
+sent again. The startup drain's `task.defer`, the early-queue expiry timer and
+invoke timeouts were made the same way. All of them, and the listener workers,
+now run through one coroutine created by `Signal.luau`'s chunk (`runOwned`). In
+Studio, `tools/studio/signals` sends first from a disposable script, destroys
+it, and checks a later call still goes out (`SIGNAL_FLUSH_OWNER`): `HEAD`
+(`52ecaab`) sent nothing, the fix sent it, in both `SignalBehavior` modes. A
+reply to an invoke whose caller died now skips the dead thread instead of
+raising inside packet dispatch, which dropped the rest of the packet (Lune spec
+in `invoke_outcomes.spec.luau`). After the change, four of five Studio runs kept
+1 worker thread reachable after a 32-callback burst; one run kept 32, probably
+a garbage collection that had not finished.
+
+**Probe cache.** `Codecs` timed its encoders when it loaded, about 75 ms in
+Studio. The first copy in a VM now keeps the results in `shared` and later copies
+reuse them (outside Roblox every copy still probes). Five copies in a row, three
+sessions: 63–66 ms, then about 22 ms (every session), then about 1 ms each, once
+23 ms. The 22 ms is Studio compiling the modules' source, which it does for some
+copies and not for others; it is there without any probe. The section below
+records a later attempt to move the timing to the first registration that needs
+it, and why it was withdrawn.
+
+**`Data.Any` types and listed enums.** `Ray`, `Region3`, `NumberSequence`,
+`ColorSequence`, both keypoints, `PhysicalProperties` (with
+`AcousticAbsorption` when both sides have it), `DateTime`, `TweenInfo` and `Font`
+all came back exactly in Studio; `Region3` sends its center and size, which is
+all it keeps. With the converter's 18 enums listed, all 402 of their items took 3
+bytes and came back exactly, and an input snapshot (`KeyCode`, `UserInputType`,
+`UserInputState`, position, delta) took 94 bytes instead of 142.
+
+## Broadcasts, packet limits, probes and views (11 December 2026)
+
+Every "before" here is the working tree as it stood before this work (`52ecaab`
+with the sections above), not a release. Studio's Edit VM, a live Studio server
+and Lune are separate measurements. Native code was off in both Studio ones
+(`--!native` ran at 1.00×), so the native columns are Lune's only. Times are
+medians of 21 alternating pairs after 7 warm-up rounds; `docs/BENCHMARKING.md` has
+the commands.
+
+**A broadcast encodes once.** A schema that can hold Instances, which `Data.Any`
+always can, was encoded again for every recipient. Now the first recipient's queue
+encodes the call and the others copy the bytes (`Queue:appendCopy`). The bytes
+depend on the recipient only through the side-list indices, so a call that did
+put Instances in the list is copied, with its Instances, where the list has the
+same length, and encoded again where it has not. `fireTargets` works out where the
+call's bytes are from the first queue's offset and run, so no value is walked
+twice and nothing outlives the call. Enqueue time of 32 calls, milliseconds:
+
+|32 calls to 32 recipients|Edit VM|Lune interpreted|Lune native|
+|---|---|---|---|
+|`Any`, 100 integers|8.22 → 0.61 (-93%)|18.45 → 1.18 (-94%)|2.96 → 0.25 (-92%)|
+|`Any`, `table.pack("InputBegan", nil, Vector3, nil)`|0.96 → 0.35 (-67%)|2.24 → 0.67 (-71%)|0.51 → 0.18 (-66%)|
+|`Any`, nested maps|3.40 → 0.42 (-88%)|8.82 → 0.93 (-90%)|1.57 → 0.20 (-87%)|
+|`Any`, maps holding Instances|3.53 → 0.62 (-82%)|9.07 → 1.15 (-88%)|1.74 → 0.34 (-81%)|
+|the same, every side list a different length|3.85 → 4.06 (+4%)|9.35 → 9.88 (+4%)|1.87 → 1.89 (+1%)|
+|`{ Data.NumberU8 }`, 100 integers|0.36 → 0.33 (-12%)|0.73 → 0.70 (-6%)|0.21 → 0.17 (-20%)|
+|`Data.String`|0.35 → 0.30 (-13%)|0.70 → 0.64 (-8%)|0.20 → 0.15 (-26%)|
+
+With 8 recipients the first four fall by 51–84%. With one recipient every case is
+within 5% of before, except that interpreted Lune takes 6% (80 ns a call) longer
+to send a `Data.String`. Flushing, delivery and allocation do not change. On a live
+Studio server, sending through real remotes to one client named 8 times: integers
+1.57 → 0.29 ms, maps 0.71 → 0.18, packed arguments 0.24 → 0.13, a string
+0.125 → 0.094; all 33,152 calls of each tree arrived, and none of the values the
+client compared (one in 16) was wrong. 10,034 random packets from sequences of
+broadcasts, single sends, removed players and splits on both channels were
+byte-identical to the old ones, side lists included.
+
+*Tried:* encoding into a scratch buffer first and copying to everyone. It is as
+fast for plain values at 8 and 32 recipients, but 15–35% slower for small values
+at one recipient, and 2–8 times slower for values with Instances, whose scratch
+indices fit nobody once the side lists are in use.
+
+**A broadcast that never returned.** The old typed path grew its scratch buffer in
+a loop that never updated its own copy of the capacity. A `FireAllClients` (or
+`FireClients`, `FireAllExcept`) to two or more players, with a schema that cannot
+hold Instances and a payload over twice the scratch size (512 bytes the first
+time), allocated buffers forever and froze the server. 0.1.0, 0.1.1 and 0.1.2 have
+it. The function is gone; `broadcast.spec.luau` covers it.
+
+**Packets that fit exactly.** `Data.oneOf` tried an F32 in place, four bytes past
+its tag, even when a shorter schema would take the value, so a call that ended a
+packet could raise "payload exceeds maximum packet size" with room to spare. It
+now tries in the module's 64-byte scratch. With `Data.oneOf(Data.NumberF32,
+Data.literal(0.1), Data.NumberF64)` behind a buffer, packets of 897 to 900 bytes
+arrive on a real unreliable remote and 901 is refused. Interpreted, a call that
+takes the F32 costs about 10 ns more (0–7% of the smallest possible call); native
+shows nothing.
+
+**One answer per failed encode.** The queue's fast attempt used to fail and then
+repeat in the general loop, which failed the same way before it grew the buffer or
+started a packet. It now acts on the first failure:
+
+|Encode attempts|Before|After|
+|---|---|---|
+|1,000 calls of 20 bytes, unreliable|1,044|1,022|
+|100 calls, 4 to a packet|148|124|
+|100 calls, 1 to a packet|298|199|
+|one 8 KB call into a new reliable queue|7|6|
+
+Enqueue falls by 14–25% for calls that fit four to a packet and 27–34% for one to
+a packet, in all three environments; ordinary calls stay within 4%.
+
+Before changing calibration, read the [experiment log](CALIBRATION_EXPERIMENTS.md)
+for the smaller-batch trials, u8 input bias and conditions for repeating a test.
+
+**The probes stay at load.** `Codecs` times every codec family when it is
+required, as in 0.1.2, and keeps the answers in `shared` for later copies in the
+VM. A rewrite that timed each of six families when a registration first read one
+of its answers (races of 15 µs passes, a per-family cache, forced settings timing
+nothing) was built, measured, and withdrawn on 11 December because the Lune
+throughput gate would not pass with it. The rewrite is not in the tree; its
+sources are in `build/perf-recheck-40cbf1a8/after/src` and, with the rest of the
+working tree before this fix, in `build/perf-fix-snapshot-20261211-184120`.
+
+*What it bought* (the rewrite against the original, 41 alternating pairs, Lune
+0.10.4; "Now" is the original's time in that run, which the restored probes match:
+58.8, 36.3, 98.5 and 38.3 ms in their own run):
+
+|Milliseconds, require to second receive|Rewrite|Now|
+|---|---|---|
+|interpreted, scalars|0.56|56.5|
+|native, scalars|0.93|36.2|
+|interpreted, all six families|26.0|97.3|
+|native, all six families|32.1|37.1|
+
+(Studio's Edit VM, on the earlier measurement of the rewrite: scalars 48.9 → 7.4,
+all six 52.4 → 38.8; a family timed on first use cost 0.7–5 ms on a live server.)
+The restored probes give all of it back: a game of scalars pays 36–57 ms in
+`require` again, and the shared cache still spares the second copy.
+
+*What it cost.* Against the original tree, three full default runs of the Lune
+suite flagged the rewrite 6, 5 and 5 times, and 5 more with `--heap 64`: native
+Booleans +21–28%, native Entities +7–9%, Numbers +6–17% in both modes. None of it
+is in code that changed. A paired study of all 24 workloads, 8 alternating
+workers a side per workload (`build/perf-fix-882ff586/final/ab-all24.csv`), median
+change of the frame time from the original; the A/A column is the original
+against a second copy of itself:
+
+|Frame time|Rewrite|A/A|Restored probes|
+|---|---|---|---|
+|native Booleans|+22.8%|+3.4%|+1.4%|
+|native Entities|+10.7%|+0.2%|+3.6%|
+|interpreted Numbers|+9.6%|-4.1%|-2.1%|
+|interpreted Entities|+8.8%|+1.6%|-2.4%|
+|native Entities (AoS)|+8.6%|0.0%|-0.5%|
+|native Numbers|+6.7%|+1.2%|-2.7%|
+|interpreted Entities (AoS)|+6.5%|+0.3%|-1.9%|
+|native Entities (refilled)|+4.4%|0.0%|-1.6%|
+|interpreted Booleans|+3.3%|+4.4%|+7.0%|
+|`view:get`, interpreted and native|-25%, -38%|0%, -1%|-24%, -39%|
+|the other 13 workloads|-1.6% to +2.6%|-1.0% to +3.3%|-2.0% to +1.1%|
+
+With 24 workers a side the Entities workloads that recur in the failed runs read
+-0.3% to +1.1% for the original against itself and -3.1% to +3.3% for the restored
+probes (native Entities +0.8%, native Entities (AoS) +3.3%, interpreted Entities
++1.6%, interpreted Entities (AoS) -3.1%; `ab-entities.csv`). With `--heap 64` and
+16 workers native Entities moves +5.5% against itself and +4.5% with the restored
+probes, and interpreted Entities (AoS) -1.8% and -0.9% (`ab-entities-heap64.csv`). Interpreted Booleans is the one workload where
+the restored probes sit above their A/A (+7.0% with 4 of 8 over 5%; A/A +4.4%);
+no full run flagged it.
+
+*What decides it.* The codecs are the same (the functions and hints each worker
+picks are identical, checked outside the timed region), and so is the page-fault
+count of a whole worker (22.8 thousand, equal). What differs is how the collector
+settles. The worker allocates 1.2 MB a frame; in one cycle the heap peaks near
+4.2 MB and the collector finishes about 90 times in 200 frames, in the other it
+peaks near 5.7 MB and finishes 105–123 times, and decoding is 10–25% faster. Which
+cycle a worker lands in depends on how loading went, and nothing in the
+benchmark's own 100 warm-up frames moves it. Native Booleans, 30 to 60 workers of
+each, share of workers in the faster cycle:
+
+|Source loaded|Faster cycle|Frame time against the original|
+|---|---|---|
+|the original tree|38%|(60 workers)|
+|restored probes, rest of the tree new|73%|-2.9%|
+|the rewrite|0%|+17% to +27%|
+|the rewrite, every family timed at load|0%|+11% to +13%|
+|the original probes, timed on first use|0%|+9%|
+|the original probes, timed at load by the new structure|3%|+5.7%|
+|the rewrite and 100,000 small tables made and dropped at load*|13%|-2.0%|
+|the rewrite and 400 boolean arrays made and dropped at load*|—|+2.9%|
+|the rewrite and 400 buffers, or 400 strings, at load*|—|+8.0%, +14.2%|
+
+*Diagnostics only: dummy garbage is not a fix, and none of it is in the tree.
+
+Garbage made of tables at load puts a worker back in the original's range, and
+other garbage does not. The original probe code at the same point of loading with
+the new structure around it put a worker there 3% of the time; the same code in
+its own file, with the rest of the tree new, 73%. What separates those two is the
+heap at the end of loading (4.13 MB against 3.77) and nothing a probe can be
+told to do. It is the collector's cycle
+settling from tiny differences at the start, in a process that holds 1.6 MB, and
+`--heap 64` ends it for Booleans (-1.6% and -1.3% against the original for the
+rewrite and for the rewrite timed at load). That is why this is not repaired in the codecs, and why
+a fix that depends on what probes allocate would be luck: the rewrite's smaller
+probes (they allocate less, which is part of their startup gain) land in the slower
+cycle every time.
+
+*The gate is a coin the restored probes still flip.* `compare.luau` at 5% compares
+one worker's frame time per round (the mean of the second to fourth fastest of 11).
+Seven full runs against the original (`build/perf-fix-882ff586/final/gate-*.out`;
+exit codes are the comparator's; the saved ones of the rewrite are in `build/`):
+
+|Run|Slower than 5%|Exit|
+|---|---|---|
+|default, original first|native Booleans +7.7%, native Entities +5.2%|1|
+|default, restored probes first|native Entities +5.7%, Numbers +11.7%, Dict +6.2%, Vectors +5.1%, Entities (AoS) +7.9%, (columns) +7.2%|1|
+|default, original first, again|none (3 faster)|0|
+|default, restored probes first, again|none (7 faster)|0|
+|`--heap 64`, original first|none|0|
+|`--heap 64`, restored probes first|interpreted Entities (AoS) +7.6%|1|
+|default, the original against a copy of itself|none|0|
+
+The restored tree fails three of its six runs, on different workloads each time
+(the ones that recur, native Entities and Entities (AoS), are within A/A in the
+paired study above), and the saved A/A of the original, run against itself, failed
+too (4 slower). The rewrite failed all three runs it had, native Entities in each
+and native Booleans in both default runs. **The gate is not clean and is not marked passed.** What is left open:
+why the second cycle is stable only some of the time (and what in a game, which
+holds far more than 1.6 MB, decides it); whether another per-family design could
+land in it (none of the five variants above did); and what moves native Entities
+under `--heap 64`, where the original differs from itself by 5%. A follow-up has
+to show 24 workers a side per workload and an A/A, not one pair of full runs.
+
+*Correction, 12 December: those processes were not pinned.* The scripts behind the
+tables above (`build/perf-fix-882ff586/lab/scripts`) asked Windows for the
+performance cores with a call that fails silently, so long runs could move to
+efficiency cores, where a frame takes twice as long. Really pinned, the gate on the
+current sources against themselves exits 0 in both orders. The current tree
+against the original exits 0 in one order and 1 in the other, on a workload that
+had not failed before: interpreted Booleans, +5.8%. In 48 paired workers that
+workload reads +3.0% [-3.6, +6.5] (the original against itself -0.9%), which
+settles nothing, and the three old failures are gone (native Booleans -4.3%,
+Entities -1.8%, Numbers -1.5%, all within noise). So the gate is
+still not marked passed against the original, with one open row.
+
+*Shorter probes at load were tried and rejected.* Probing at load with less work (smaller batches,
+an early stop where every round agrees, fewer calls in passes that allocate
+nothing) saved 11 to 13 of 54 ms interpreted and 5 of 21 ms native from require to second
+receive, with the same interpreted choices on 80 of 80 loads. 23 of the 24
+workloads were clean, and native Booleans in a fresh process was slower in two
+independent blocks (+8.0%, then +7.6% [+2.1, +9.2] over 96 rounds; the reference
+against itself +0.3%). With `--heap 64` it was +0.9% [-0.7, +2.7]. The gate runs
+without that, so nothing was promoted. Neither the time spent at load nor the
+garbage it leaves predicts which variant is slower. The
+[experiment log](CALIBRATION_EXPERIMENTS.md) has every variant, including those
+that looked clean once.
+
+*Shared VM and Studio.* With both trees in one process (`paired.luau --group
+typed`, 40 pairs, both orders) no decoder moves beyond the A/A noise, which is up
+to 9% on these rows: 1000 native `u8` enqueue read +6.8% and +7.3% in the two
+orders, then +0.6%, -1.3%, +1.5% and +1.3% when repeated at 80 pairs, and the
+original against itself -1.8% and -6.4%. Studio, ten Play sessions per tree
+where each server loads one tree only, on *the rewrite* (simulated transport, no
+real remotes, Studio's native execution not checked): the archived log's
+percentages came from a pooled lower median, which is not the estimator
+`tools/studio/paired.py` uses. It pairs the sessions by workload, takes the median
+log ratio of each loading order, and exponentiates their mean. Recomputed from
+`build/studio-fresh.csv` (`build/perf-fix-882ff586/studio-recomputed.csv`), change
+of the rewrite from the original:
+
+|Workload|Frame, archived|Frame, recomputed|Delivery, archived|Delivery, recomputed|
+|---|---|---|---|---|
+|100 map entries|-1.1%|+0.4%|-1.6%|+0.0%|
+|100 rows of six `u8`|-4.3%|-0.8%|-2.5%|+4.2%|
+|100 strings|-3.3%|+0.4%|-2.1%|+2.7%|
+|100 vectors|+0.6%|+0.5%|-0.5%|+2.4%|
+|1000 `u8`|-0.5%|+1.1%|+0.2%|+1.7%|
+|1000 booleans|-1.1%|+1.5%|-2.6%|+2.5%|
+
+Frames move -0.8% to +1.5% and delivery +0.0% to +4.2%, where the archive read -4.3%
+to +0.6% and -2.6% to +0.2%. Ten pairs a case do not settle 3%. These sessions
+were not repeated: no Studio place with the MCP server was open (the server listed
+no studios), and the new tree is not the one they measured.
+
+**The paired benchmark could not fail.** Its broadcast and send listeners counted a
+call and then asserted that the value was right, and `Signal` catches and warns
+about a listener that raises. With the expected value deliberately wrong, the
+worker logged four warnings and the worker and the parent both exited 0 and
+printed timings. Listeners now record the first mismatch (a comparison that
+raises counts), and the check frame asserts after delivery that every value was
+validated and none was wrong; the timed frames are as before. `--fault
+first|last|throw` changes only what a check frame expects, so packets and call
+counts stay identical, and `tools/tests/paired_validation.spec.luau` shows the
+worker and the parent exit nonzero naming the case and the value, with a passing
+control, for both a send and a broadcast. The Studio path runs the same
+`Paired.run`; its fresh-session script now stops on a failed check, and
+`paired.py fresh` reports it.
+
+**Views read `u8` rows directly.** When every field of a `Data.view` row is a `u8`,
+`view:get` reads the byte at an offset computed from the schema instead of calling
+the field's decoder. Index and field checks and their errors stay, and other
+layouts still decode, and validate, on each read. 250 messages of 100 six-`u8`
+rows, milliseconds to receive and sum:
+
+|Read|Edit VM|Lune interpreted|Lune native|
+|---|---|---|---|
+|`view:get`, one field a row|2.46 → 1.52 (-40%)|6.79 → 4.25 (-39%)|2.48 → 1.07 (-57%)|
+|`view:get`, all six fields|15.90 → 8.20 (-48%)|40.05 → 25.00 (-38%)|14.12 → 5.15 (-63%)|
+|`view:readInto`, all six fields|3.81 → 3.83|9.40 → 9.45|2.61 → 2.61|
+
+With all fields read, `readInto` is still the fastest way through a view. Plain
+arrays, refilled rows and columns do not change.
+
+Not checked: native code inside Roblox, the MicroProfiler (frame cost above is
+`os.clock` around each step), and more than one real client.
+
+## String maps: a study that changed nothing (12 December 2026)
+
+Two ways to make an ordinary interpreted `{ [String]: NumberU8 }` cheaper were
+built and tested. Neither is in the code. The full record is
+[DICT_EXPERIMENTS.md](DICT_EXPERIMENTS.md).
+
+**Where the time goes.** 57% of an interpreted frame of 200-key maps is sending, and
+almost all of that is one loop. Copying the keys and writing their lengths takes about
+half of the loop, checks and offsets three tenths, and the values an eighth. Values that
+change on every send cost the same as values that do not.
+
+**Remembering encoded keys** works. A map sent again with the same keys in the same
+order is compared with a remembered copy, gets its values written into it and is copied
+out whole. With every value changed, the frame fell 30% and 28% in two blocks of 48
+fresh Lune processes and 29.5% in 12 blocks of Studio sessions, with identical bytes.
+It was still rejected: native Booleans, which it does not touch, became 6.0% slower
+[+2.4, +8.4] in 96 rounds. A module that is required and never called costs the same
+(+6.3%). The added code moves fresh processes to the slower of two garbage collection
+cycles. A default-heap loss counts here whatever causes it, so the gates were not run.
+
+**A second version (D3)** charges layouts only while their codec lives, and loads the
+module with the first codec that can use it, on a thread of its own, so a load that
+suspends cannot let two registrations of one name through. The gain stayed (−29.2% and
+−30.0%). Native Booleans alone were 5.3% slower than the checkout and 6.5% faster than
+v0.1.2, which had been accepted beforehand. But booleans sent *after* maps in the same
+VM were 6.9% and 10.8% slower with native code, and that had not been. Not adopted;
+Studio and the gates were not run. It can come back if a Roblox server that really runs
+native code does not show that loss.
+
+**Clamping out-of-range numbers inside the loop**, instead of starting the map again in
+the checked loop, saves up to 46% on maps that hold one, and costs every other
+200-key map about 2%. Rejected.
+
+## What a listener thread per call costs (12 December 2026)
+
+Starting every call's listener on its own pooled thread ("Listener dispatch" above)
+is why this version takes longer than v0.1.2 when maps and Boolean arrays share a
+session. In Lune, native, 40 alternating pairs take 11 to 15% longer and a median
+frame of mixed maps 18 to 21%, in four blocks of 48 rounds. Nothing else in the work
+since `52ecaab` contributes: each part was added to that commit and taken out of this
+version in turn. The record is the M-series in [DICT_EXPERIMENTS.md](DICT_EXPERIMENTS.md).
+
+**Most of that is Lune.** Lune replaces `coroutine.resume` with a function of its own
+scheduler. Handing a call to an idle worker takes about 0.9 µs there and 0.14 µs in the
+stock Luau VM, which agrees with the 0.13 to 0.17 µs a delivery measured in Studio. On
+the stock VM the same maps cost 2 to 3% more, not 16%. **Do not read a Lune time with
+many small messages as a Roblox time.**
+
+**Lune's Booleans hide it.** In a nearly empty process this dispatch happens to land on
+the cheaper garbage collection cycle, so Booleans without maps between them measure up
+to 20% *faster* than in v0.1.2. With 64 MB held they are 14 to 34% slower.
+
+**Sharing one thread among a run's calls** until a listener yields or raises brings the
+cost back down without changing what a listener can do: 206 to 59 ns a one-byte call in
+runs of 240 on the stock VM, and the Lune loss above is gone. It is not in the code. Booleans
+after maps became 25 to 28% slower than now under the default heap (level with v0.1.2,
+and faster with memory held), and the gate failed in one of its two orders. The patch
+and its spec are kept; a test on runs of small calls in Studio would decide whether it
+is worth coming back to.
+
+That test was run the next day (SR1): in interpreted Studio it saves 27 µs a step at 240
+one-byte calls and 3.3 µs at 60. A second version that shares only for runs of eight or
+more calls of one to five numbers or booleans (SR2) keeps maps and alternating traffic
+level with today, but Booleans after maps in native Lune were not shown clean (+1.6%,
+then +4.6% [+1.5, +7.6]), so it was not adopted either and its own Studio gain was not
+measured. Both are closed in [DICT_EXPERIMENTS.md](DICT_EXPERIMENTS.md).
+
+## Feature interactions, a schema check and an example (13 December 2026)
+
+**Already there.** Registration timeouts, early-call holding, invoke outcomes, player
+lifecycle, schema refusal and listener delivery each had specs. What nothing tested was
+two of them at once, so `tests/Spec/interactions.spec.luau` has 13 such sequences.
+Outcomes are recorded in callbacks and asserted outside them, since Celer catches
+listener errors. 23 deliberately broken copies of the runtime were run against it: 22
+fail. The one that passes resumes a timed-out `register` whose listener is already
+gone, which changes nothing a game can see.
+
+**Two defects**, both in v0.1.2 as well, both shown failing on the starting checkout and
+passing after the fix, on the fake network and in Studio with real remotes (one client,
+Immediate and Deferred signals):
+
+| What failed | Where | Fix |
+| --- | --- | --- |
+| A client already waiting in `register` was refused at `:Unreliable()`, "not marked Unreliable on the server" | Immediate signals only. It resumes on the event's id, before the server's next attribute has arrived | Such a client skips the instant check. The deferred check, which already compared `Response` this way, now compares this modifier in both directions |
+| `register` after a cancelled one raised "already registered" | Both signal modes | A name held only by a dead waiting thread is free |
+
+The other 11 sequences passed unchanged. Nothing on the send, receive or codec path, the
+wire format or a default changed.
+
+**The throughput check has not passed.** It compared the starting `src/` (A, and a
+second copy A') with the fixed one, pinned (mask 0x5555), by the rule in
+[CALIBRATION_EXPERIMENTS.md](CALIBRATION_EXPERIMENTS.md), planned before the first run
+and with nothing repeated:
+
+| Row | Block 1 | Block 2 | Verdict |
+| --- | ---: | ---: | --- |
+| Booleans after maps: before, middle, after, turns | -2.7, -3.6, -3.3, -3.6% | -6.4, -2.1, -4.1, -0.2% | clean |
+| native Numbers | -0.6% | +1.0% | clean |
+| native Booleans | +5.5% [-3.0, +8.5] | +4.3% [-4.6, +7.0] | **inconclusive** |
+
+A' measured +2.7% and +0.9% on that last row. `compare.luau` at 5% **failed** with the
+new copy after the old one (native Booleans +19.7%, the only row flagged) and passed
+with it before (native Booleans -5.4%). This is the row that moves when a nearly empty
+Lune process settles into another collector cycle, and this change adds no code that a
+delivery runs, but neither fact is a pass. The fixes are in the tree because they repair
+broken behavior; accepting them without a clean row is a release decision. New evidence
+would be a Studio server that runs native code, or a Lune check that does not depend on
+the starting heap.
+
+**Left as they are**, and now in [API.md](API.md):
+
+- A call the client cannot decode takes the rest of its packet with it. A call carries
+  no length, so there is nowhere to resume. Adding one would change the wire format for
+  everyone.
+- A call for an event the client never registers holds its later reliable calls, invoke
+  replies included, for up to 10 seconds, and then they are dropped. Delivering past it
+  would break the order that reliable calls promise.
+
+**The schema check** (`tools/schema_check.luau`, [SCHEMA_CHECK.md](SCHEMA_CHECK.md))
+registers each side's declarations with a real Celer on a minimal fake server and
+compares the attributes that registration publishes, which is what a client compares. No
+tool did this before. Its spec runs the command as a process, takes every verdict to a
+real server and client runtime, and compares its hashes with the fixed ones in
+`wire_compatibility.spec.luau`. Rejected: reading Luau source (it cannot follow a
+schema built by code), a second list of schemas (it goes stale), a check in the runtime
+(it costs every player), and computing both versions' hashes with the current
+`Schema.luau` (it would hide the `Data.literal` change). The spec keeps the tagged
+`Schema.luau` and `Config.luau`, pinned by hash, and runs the whole tag where Git has it.
+
+Between v0.1.2 and this source, over 54 schemas that cover every 0.1.2 kind, only those
+that contain a `Data.literal` changed their hash, and none changed the bytes of the one
+value tried for each.
+
+**The example** (`examples/player-state`) was run on the fake network and in an isolated
+Studio place with one real client (both signal modes) and with two (Deferred, through
+`StudioTestService`): both saw each other, a refused move was corrected for its sender
+alone, and the other client saw the accepted emote. Its smoke test found one mistake
+while it was written: a marker that stopped between two reports never sent where. 13 broken copies
+of the example and 15 of the checker all fail their specs. Not tested: more than two
+real clients, a published place, and real packet loss.
+
+## Shared `Data.Any` codecs and `measure` (15 December 2026)
+
+[CODEC_EXPERIMENTS.md](CODEC_EXPERIMENTS.md) has the criteria, hashes, tables, rejected
+variants and what would reopen them. In short:
+
+**One compiled `Data.Any` per descriptor.** A compiled `Data.Any` holds about 9 KB, and a
+program that forwards untyped values uses one descriptor for every event.
+`Codecs.compile` keeps the last codec of each descriptor with all eight settings it was
+compiled from, in a table with weak keys. It is read only while registering, so sending
+and receiving are unchanged. Changed settings compile a new codec, and earlier events keep
+theirs. The schema hash is not the key because it leaves out the limits and the
+`unsupported` policy. Other codecs are small or not repeated, and are not shared.
+
+**`Celer:measure`** encodes once with the event's own codecs into a private buffer, then
+walks the bytes with the schema. It never reads the value a second time for the
+breakdown, as a field may have code behind it. `src/Measure.luau` knows each container's
+layout, so **a change to a wire layout has to be made there too**: the walk raises if it
+does not end where the codec did, and `measure.spec` compares every family and random
+schemas with real packets. The module is required on first use. Events keep no schemas
+unless `Config.KeepSchemas` is set.
+
+**Speed of everything else.** This tree passed the throughput gate against the previous one
+in both orders. The closer check of native Booleans was inconclusive (+3.9% [−1.0, +9.2]
+and +2.0% [−1.2, +5.9] in fresh Lune processes), so a small loss there is not ruled out.
+
+**Not adopted: `Data.packed`**, an argument list with an explicit count and `nil`s anywhere.
+It made calls of one to five plain arguments 7 bytes smaller and 37–61% faster to encode
+and decode than `Data.Any`, but the gate failed three of four runs with it. An identical
+copy failed one too, so the cause is not proven. The experiments file says what would
+reopen it.
+
+## Correctness, leak and codec-alignment follow-up (15 December 2026)
+
+Pinned paired Lune checks (`benchmarks/paired.luau`) comparing before/after `src/` on P-cores:
+
+- `--group receive` (21 pairs): interpreted and native `array`, `refilled`, `columns` and `view` tied baseline within noise (native `columns, no reads` 1.6740 → 1.5504 ms, `view readInto, x of each row` 2.3767 → 1.9484 ms; `columns` string encoding now chunks `string.pack` by 36 and `u8` uses 512-byte slices/`u8EncodeMode`, with lazy lookup tables and forwarded `sizeFn` on `refilled`/`view`).
+- `--group typed` (41 pairs on `100 vectors` and `1000 booleans`): `100 vectors` tied (`enqueue` 2.1214 → 2.1568 ms interpreted, 0.6455 → 0.6627 ms native; `deliver` 1.6966 → 1.7607 ms interpreted, 0.5147 → 0.5093 ms native) after switching native `Vector3` array validation in `Collections.luau` to `vector.magnitude`; `1000 booleans` tied (`enqueue` 4.2011 → 4.2327 ms interpreted, 0.3895 → 0.3878 ms native). All remaining `--group typed` workloads stayed within 21-pair measurement noise.

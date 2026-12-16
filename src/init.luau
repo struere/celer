@@ -118,7 +118,11 @@ export type Data = {
 	Region3int16: Schema,
 	Faces: Schema,
 	Axes: Schema,
+	Any: Schema,
 	optional: (inner: Schema) -> Schema,
+	oneOf: (...Schema) -> Schema,
+	-- `enums` is checked when called: a { Enum } type would refuse { Enum.KeyCode }.
+	any: (options: { enums: { any }?, unsupported: ("error" | "nil")? }) -> Schema,
 	literal: (...any) -> Schema,
 	flags: (...string) -> Schema,
 	fixed: (min: number, max: number, bits: number?) -> Schema,
@@ -141,12 +145,49 @@ export type View<T> = {
 	toTable: (self: View<T>, index: number) -> T,
 }
 
+-- One part of a measured value. The same field of every array item or map entry
+-- is added up, `Count` times in all.
+export type MeasuredField = {
+	Name: string,
+	Type: string,
+	Bytes: number,
+	Count: number,
+	-- Bytes that are in none of `Fields`: tags, lengths and the field's map key.
+	OwnBytes: number,
+	Fields: { MeasuredField }?,
+}
+
+-- Result of `Celer:measure` and `Celer:measureSchema`. With `Success` false only
+-- `Reason` is set: why the value could not be sent.
+export type Measurement = {
+	Success: boolean,
+	Reason: string?,
+	Name: string,
+	Bytes: number,
+	FixedBytes: number,
+	VariableBytes: number,
+	InstanceCount: number,
+	Fields: { MeasuredField },
+	-- Where the bytes go; they add up to `Bytes`. nil when the schema is not known.
+	Values: number?,
+	Tags: number?,
+	Lengths: number?,
+	Keys: number?,
+	Strings: { { Text: string, Count: number, Bytes: number } }?,
+	-- nil from `measure`; set by `measureSchema`.
+	Type: string?,
+	OwnBytes: number?,
+	-- nil from `measureSchema`.
+	Framing: { Packet: number, Call: number, Limit: number, Fits: boolean }?,
+	Format: (self: Measurement, depth: number?) -> string,
+}
+
 -- Schema.Data is filled by a loop, so its fields are declared here for checking
 -- and autocomplete.
 local data: Data = Schema.Data :: any
 
 local Celer = {
-	VERSION = "0.1.2",
+	VERSION = "0.2.0",
 	Data = data,
 }
 
@@ -181,6 +222,19 @@ function Celer:flush()
 		error("Celer: Roblox DataModel (game) is required to flush queues")
 	end
 	Protocol.flush(runtime)
+end
+
+-- What a call would cost on the wire, without sending it. The module is loaded
+-- the first time one of these is used.
+function Celer:measure(event: any, ...: any): Measurement
+	if runtime == nil then
+		error("Celer: Roblox DataModel (game) is required to measure events")
+	end
+	return (require(script.Measure) :: any).event(runtime, event, ...)
+end
+
+function Celer:measureSchema(schema: Schema, value: any): Measurement
+	return (require(script.Measure) :: any).schema(schema, value)
 end
 
 return Celer

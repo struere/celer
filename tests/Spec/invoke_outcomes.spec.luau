@@ -312,4 +312,34 @@ do
 	assert(evS.TryInvokeClient == nil and evC.TryInvokeServer == nil, "plain events have no TryInvoke")
 end
 
+-- A reply whose caller died while it waited (its script destroyed, or the
+-- thread closed) is dropped, and the calls after it in the packet still arrive.
+do
+	local pair = FakeNetwork.createPair()
+	local s, c, net = pair.server, pair.client, pair.net
+	local askS = s:register("AskDead", s.Data.NumberU8):Response(s.Data.NumberU8)
+	local afterS = s:register("AfterDead", s.Data.NumberU8)
+	local askC = c:register("AskDead", c.Data.NumberU8):Response(c.Data.NumberU8)
+	local afterC = c:register("AfterDead", c.Data.NumberU8)
+	net.flushDeferred()
+	askS.OnServerInvoke = function(_, n)
+		return n + 1
+	end
+	local got = {}
+	afterC.OnClientEvent:Connect(function(n)
+		got[#got + 1] = n
+	end)
+	local caller = coroutine.create(function()
+		return askC:InvokeServer(1)
+	end)
+	coroutine.resume(caller)
+	assert(coroutine.status(caller) == "suspended", "caller waits for the reply")
+	coroutine.close(caller)
+	c:flush()
+	afterS:FireClient(pair.player1, 7)
+	s:flush()
+	assert(#got == 1 and got[1] == 7, "the call after a dead caller's reply arrives")
+	assert(pendingClient(pair) == 0, "the dead caller's entry is released")
+end
+
 print("invoke_outcomes.spec: all invoke outcome tests passed")

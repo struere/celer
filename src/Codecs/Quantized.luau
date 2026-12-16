@@ -225,6 +225,9 @@ function Quantized.compileFixed(minVal: number, maxVal: number, bits: number): a
 	local span = maxVal - minVal
 	local scale = maxInt / span
 	local invScale = span / maxInt
+	if span ~= span or span <= 0 or span == math.huge or scale == math.huge or invScale == 0 then
+		error("Celer: Data.fixed range cannot be represented finitely")
+	end
 
 	return {
 		fixedSize = size,

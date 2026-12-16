@@ -18,6 +18,18 @@ local function cloneBuf(src: any): any
 	return copy
 end
 
+-- Like an engine signal, every listener runs on its own thread: one that yields
+-- holds up neither the other listeners nor the firing thread. Unlike Roblox,
+-- which reports a listener error and carries on, an error is raised to the
+-- caller of Fire so that a spec cannot miss it.
+local function runListener(fn: (...any) -> (), ...: any)
+	local thread = coroutine.create(fn)
+	local ok, err = coroutine.resume(thread, ...)
+	if not ok then
+		error(err, 0)
+	end
+end
+
 local function makeSignal()
 	local listeners = {}
 	local sig = {}
@@ -48,6 +60,10 @@ local function makeSignal()
 		local conn: any
 		conn = self:Connect(function(...: any)
 			conn:Disconnect()
+			-- As in Roblox, a thread cancelled while it waited is just gone.
+			if coroutine.status(running) == "dead" then
+				return
+			end
 			local ok, err = coroutine.resume(running, ...)
 			if not ok then
 				error(err, 0)
@@ -60,7 +76,7 @@ local function makeSignal()
 		for i = 1, #snapshot do
 			local entry = snapshot[i]
 			if entry.connected then
-				entry.fn(...)
+				runListener(entry.fn, ...)
 			end
 		end
 	end
@@ -239,8 +255,17 @@ function FakeNetwork.new(options: { deferPackets: boolean?, warn: ((...any) -> (
 		return entry
 	end
 
+	-- Cancels a delay() handle, or a thread as task.cancel does: the thread is
+	-- closed and any wait() it was in never resumes.
 	function fakeTask.cancel(handle: any)
-		if type(handle) == "table" and handle.cancelled ~= nil then
+		if type(handle) == "thread" then
+			for i = 1, #timers do
+				if timers[i].target == handle then
+					timers[i].cancelled = true
+				end
+			end
+			coroutine.close(handle)
+		elseif type(handle) == "table" and handle.cancelled ~= nil then
 			handle.cancelled = true
 			handle.target = nil
 			handle.args = nil
@@ -286,7 +311,9 @@ function FakeNetwork.new(options: { deferPackets: boolean?, warn: ((...any) -> (
 			local item = table.remove(timers, earliestIdx) :: any
 			if not item.cancelled then
 				now = item.fireAt
-				if type(item.target) == "thread" and item.args.n == 0 then
+				if type(item.target) == "thread" and coroutine.status(item.target) == "dead" then
+					-- Closed while it waited.
+				elseif type(item.target) == "thread" and item.args.n == 0 then
 					local elapsed = now - item.startAt
 					local ok, err = coroutine.resume(item.target, elapsed)
 					if not ok then
@@ -456,6 +483,18 @@ function FakeNetwork.new(options: { deferPackets: boolean?, warn: ((...any) -> (
 	function env.getRemotes(): (any, any)
 		local folder = replicatedStorage:FindFirstChild("CelerRemotes")
 		return folder:FindFirstChild("Reliable"), folder:FindFirstChild("Unreliable")
+	end
+
+	-- Delays and waits that are still going to run.
+	function env.armedTimers(): number
+		local armed = 0
+		for _, entry in timers do
+			local dead = type(entry.target) == "thread" and coroutine.status(entry.target) == "dead"
+			if not entry.cancelled and not dead then
+				armed += 1
+			end
+		end
+		return armed
 	end
 
 	function env.serverHeartbeatCount(): number

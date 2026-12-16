@@ -1,0 +1,33 @@
+{
+  "name": "CelerPlayerState",
+  "tree": {
+    "$className": "DataModel",
+    "Workspace": {
+      "$className": "Workspace",
+      "Floor": {
+        "$className": "Part",
+        "$properties": {
+          "Anchored": true,
+          "Size": [512, 4, 512],
+          "Position": [0, -2, 0]
+        }
+      }
+    },
+    "ReplicatedStorage": {
+      "$className": "ReplicatedStorage",
+      "Celer": { "$path": "../../src" },
+      "Net": { "$path": "shared" }
+    },
+    "ServerScriptService": {
+      "$className": "ServerScriptService",
+      "PlayerState": { "$path": "server" }
+    },
+    "StarterPlayer": {
+      "$className": "StarterPlayer",
+      "StarterPlayerScripts": {
+        "$className": "StarterPlayerScripts",
+        "PlayerState": { "$path": "client" }
+      }
+    }
+  }
+}

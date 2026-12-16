@@ -17,6 +17,9 @@ local REPLY_BIT = 0x8000
 
 local taskSpawn = if type(task) == "table" and type(task.spawn) == "function" then task.spawn else coroutine.resume :: any
 local taskDelay = if type(task) == "table" and type(task.delay) == "function" then task.delay else nil
+-- Timers are made on Celer's own thread, so one still runs (and releases its
+-- pending entry) after the caller's script is destroyed.
+local runOwned = require(script.Parent.Signal)._runOwned
 local taskCancel = if type(task) == "table" and type(task.cancel) == "function" then task.cancel else nil
 
 -- How a pending invoke ended. Set on the entry before its thread resumes, so
@@ -62,7 +65,12 @@ local function settleEntry(pendingMap: { [number]: any }, reqId: number, entry: 
 		pcall(taskCancel, entry.timer)
 	end
 	entry.timer = nil
-	taskSpawn(entry.thread, ...)
+	-- The caller's script may have been destroyed, or the thread cancelled,
+	-- while it waited: a dead thread cannot be resumed, and trying would raise
+	-- inside packet dispatch.
+	if coroutine.status(entry.thread) == "suspended" then
+		taskSpawn(entry.thread, ...)
+	end
 end
 
 local function noopEncode(_buf: buffer, off: number): number
@@ -373,6 +381,9 @@ local function beginInvoke(runtime: any, ev: any, player: any, ...: any): any
 	else
 		q:writeVar(ev._id, reqId, argsCodec.encode, ...)
 	end
+	if isServer and (isPlayerRemoved(runtime, player) or runtime._pendingServerInvokes[player] ~= pendingMap) then
+		return nil
+	end
 	if runtime._hbConn == nil then
 		runtime._ensureHeartbeat(runtime)
 	end
@@ -387,7 +398,7 @@ local function beginInvoke(runtime: any, ev: any, player: any, ...: any): any
 
 	local timeout = ev._responseTimeout or Config.DefaultResponseTimeout
 	if taskDelay ~= nil then
-		entry.timer = taskDelay(timeout, function()
+		entry.timer = runOwned(taskDelay, timeout, function()
 			entry.timer = nil
 			if pendingMap[reqId] == entry then
 				settleEntry(pendingMap, reqId, entry, STATUS_TIMEOUT)

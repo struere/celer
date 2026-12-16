@@ -55,6 +55,81 @@ for name, tag in PRIMITIVE_TAGS do
 	})
 end
 
+-- Any value Data.Any can carry, each with its own type tag.
+Data.Any = table.freeze({
+	[SCHEMA_KEY] = "any",
+})
+
+local MAX_LISTED_ENUMS = 64
+
+-- Data.Any with options. `enums` lists Enum objects (Enum.KeyCode, ...) whose
+-- items are sent as 3 bytes, a tag and the item's Value, instead of by name.
+-- Both sides must list the same enums in the same order: the list is part of
+-- the schema.
+-- `unsupported = "nil"` sends a value Data.Any has no form for (a function, a
+-- thread, a datatype such as SecurityCapabilities) as nil, and leaves out a
+-- table pair whose key is one, as a RemoteEvent does, instead of raising. It
+-- changes only what the sender writes, so it is not part of the schema.
+local UNSUPPORTED_MODES = { error = true, ["nil"] = true }
+
+function Data.any(options: { enums: { any }?, unsupported: ("error" | "nil")? }): any
+	if type(options) ~= "table" then
+		error("Celer: Data.any expects an options table")
+	end
+	for key in options do
+		if key ~= "enums" and key ~= "unsupported" then
+			error(`Celer: unknown Data.any option '{tostring(key)}'`)
+		end
+	end
+	local unsupported = options.unsupported
+	if unsupported ~= nil and not UNSUPPORTED_MODES[unsupported] then
+		error(`Celer: Data.any unsupported must be "error" or "nil", got {tostring(unsupported)}`)
+	end
+	local sendNil = unsupported == "nil"
+	local enums = options.enums
+	if enums == nil then
+		if not sendNil then
+			return Data.Any
+		end
+		return table.freeze({
+			[SCHEMA_KEY] = "any",
+			unsupportedNil = true,
+		})
+	end
+	if type(enums) ~= "table" or #enums == 0 or #enums > MAX_LISTED_ENUMS then
+		error(`Celer: Data.any enums must be a list of 1..{MAX_LISTED_ENUMS} Enums`)
+	end
+	local count = 0
+	for _ in enums do
+		count += 1
+	end
+	if count ~= #enums then
+		error("Celer: Data.any enums must be a list without gaps")
+	end
+	local objects = table.create(count)
+	local names = table.create(count)
+	local seen: { [string]: boolean } = {}
+	for i = 1, count do
+		local enumObject = enums[i]
+		if typeof(enumObject) ~= "Enum" then
+			error(`Celer: Data.any enums[{i}] must be an Enum such as Enum.KeyCode, got {typeof(enumObject)}`)
+		end
+		local name = (string.gsub(tostring(enumObject), "^Enum%.", ""))
+		if seen[name] then
+			error(`Celer: Data.any lists Enum.{name} twice`)
+		end
+		seen[name] = true
+		objects[i] = enumObject
+		names[i] = name
+	end
+	return table.freeze({
+		[SCHEMA_KEY] = "any",
+		enums = table.freeze(objects),
+		enumNames = table.freeze(names),
+		unsupportedNil = if sendNil then true else nil,
+	})
+end
+
 local function isDescriptor(value: any): boolean
 	return type(value) == "table" and value[SCHEMA_KEY] ~= nil
 end
@@ -192,6 +267,13 @@ function Data.fixed(minVal: number, maxVal: number, bits: number?): any
 	if b ~= 8 and b ~= 16 and b ~= 32 then
 		error("Celer: Data.fixed bits must be 8, 16, or 32")
 	end
+	local maxInt = if b == 8 then 255 elseif b == 16 then 65535 else 4294967295
+	local span = maxVal - minVal
+	local scale = maxInt / span
+	local invScale = span / maxInt
+	if span == math.huge or scale == math.huge or invScale == 0 then
+		error("Celer: Data.fixed range cannot be represented finitely")
+	end
 	return table.freeze({
 		[SCHEMA_KEY] = "fixed",
 		min = minVal,
@@ -305,6 +387,43 @@ function Data.union(tagField: string, variants: { [string]: any }): any
 		tagField = tagField,
 		names = table.freeze(names),
 		variants = table.freeze(cleanVariants),
+	})
+end
+
+-- Schemas that only make sense around a whole argument, not as one choice.
+local NOT_VARIANTS: { [string]: string } = {
+	optional = "wrap the whole Data.oneOf in Data.optional instead",
+	oneof = "list its variants in this Data.oneOf instead",
+	columns = "it is a receive mode for a whole argument",
+	refilled = "it is a receive mode for a whole argument",
+	view = "it is a receive mode for a whole argument",
+}
+
+-- One of several schemas, chosen per value and sent with a 1-byte index. See
+-- Codecs/Dynamic.luau for how a value picks its variant.
+function Data.oneOf(...: any): any
+	local count = select("#", ...)
+	if count < 2 or count > 256 then
+		error("Celer: Data.oneOf requires 2..256 variants")
+	end
+	local variants = table.create(count)
+	for i = 1, count do
+		local variant = select(i, ...)
+		local kind, tag = classifyInternal(variant, 1, Config.MaxSchemaDepth)
+		if kind == "descriptor" then
+			local reason = NOT_VARIANTS[tag]
+			if reason ~= nil then
+				error(`Celer: Data.oneOf variant {i} cannot be '{tag}': {reason}`)
+			end
+			if tag == "any" and i ~= count then
+				error("Celer: Data.Any must be the last Data.oneOf variant")
+			end
+		end
+		variants[i] = variant
+	end
+	return table.freeze({
+		[SCHEMA_KEY] = "oneof",
+		variants = table.freeze(variants),
 	})
 end
 
@@ -451,6 +570,28 @@ local function canonicalizeInto(schema: any, parts: { string }, depth: number, m
 				else
 					canonicalizeInto(vSchema, parts, depth + 1, maxDepth)
 				end
+			end
+			parts[#parts + 1] = ")"
+		elseif a == "any" then
+			if schema.enumNames == nil then
+				parts[#parts + 1] = "any"
+			else
+				-- Listed enums, in wire order.
+				parts[#parts + 1] = "any(enums"
+				for _, name in schema.enumNames do
+					parts[#parts + 1] = string.format(",%q", name)
+				end
+				parts[#parts + 1] = ")"
+			end
+		elseif a == "oneof" then
+			-- In wire (declaration) order.
+			parts[#parts + 1] = "oneof("
+			local variants = schema.variants
+			for i = 1, #variants do
+				if i > 1 then
+					parts[#parts + 1] = ","
+				end
+				canonicalizeInto(variants[i], parts, depth + 1, maxDepth)
 			end
 			parts[#parts + 1] = ")"
 		elseif a == "columns" then

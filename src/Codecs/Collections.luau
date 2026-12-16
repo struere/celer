@@ -31,6 +31,7 @@ local btest = bit32.btest
 local rshift = bit32.rshift
 local extract = bit32.extract
 local stringFind = string.find
+local vecMagnitude: any = if type(vector) == "table" then (vector :: any).magnitude else nil
 
 -- string.char builds results up to 512 bytes on the stack; larger slices
 -- spill into a heap buffer every call (1,024 B/msg garbage on Numbers, -5.6 FPS in Studio).
@@ -285,14 +286,14 @@ local function compileU8Array(maxArrayLen: number, encodeMode: string, useString
 		fixedSize = nil,
 		minSize = 2,
 		hasInstance = false,
-		sizeFn = function(val: any): number?
+		sizeFn = function(val: any): (number?, boolean?)
 			if type(val) == "table" then
 				local n = #val
 				if n <= maxArrayLen then
-					return 2 + n
+					return 2 + n, getmetatable(val) == nil
 				end
 			end
-			return nil
+			return nil, nil
 		end,
 		encode = if encodeMode == "loop" then encodeLoop else encodeFast,
 		decode = if useStringDecode then decodeString else decodeLoop,
@@ -743,14 +744,14 @@ local function compileBoolArray(maxArrayLen: number, useRows: boolean, useTree: 
 		fixedSize = nil,
 		minSize = 2,
 		hasInstance = false,
-		sizeFn = function(val: any): number?
+		sizeFn = function(val: any): (number?, boolean?)
 			if type(val) == "table" then
 				local n = #val
 				if n <= maxArrayLen then
-					return 2 + rshift(n + 7, 3)
+					return 2 + rshift(n + 7, 3), getmetatable(val) == nil
 				end
 			end
-			return nil
+			return nil, nil
 		end,
 		encode = if useTree then encodeTree else encodeBranch,
 		decode = if useRows then decodeRows else decodeBtest,
@@ -1181,27 +1182,47 @@ local function compileVector3Array(maxArrayLen: number, useVecBuiltin: boolean, 
 
 	local encodeFn: (buffer, number, any) -> number
 	if useIpairsEncode then
-		-- Speculative ipairs loop verified faster in Studio's interpreter; adding to
-		-- vZero rejects non-vector tables/primitives and falls back to encodeChecked.
+		-- Speculative ipairs loop verified faster in Studio's interpreter; validate each element
+		-- on native vector via vector.magnitude (Luau fastcall, un-spoofable by metatables) or via
+		-- Vector3.__add on userdata Vector3, and fall back to encodeChecked on any mismatch.
 		local vZero: any = if type(Vector3) ~= "nil" then Vector3.new(0, 0, 0) else nil
-		local function writeUsualVec3(buf: buffer, off: number, val: { any }, n: number): number
-			writeu16(buf, off, n)
-			local o = off + 2
-			local expectedEnd = o + n * 12
-			local acc = vZero
-			for _, v in ipairs(val) do
-				acc += v
-				writef32(buf, o, v.X)
-				writef32(buf, o + 4, v.Y)
-				writef32(buf, o + 8, v.Z)
-				o += 12
+		local isNativeVec = type(vZero) == "vector" and type(vecMagnitude) == "function"
+		local writeUsualVec3: (buffer, number, { any }, number) -> number
+		if isNativeVec then
+			writeUsualVec3 = function(buf: buffer, off: number, val: { any }, n: number): number
+				writeu16(buf, off, n)
+				local o = off + 2
+				local expectedEnd = o + n * 12
+				for _, v in ipairs(val) do
+					local _ = vecMagnitude(v)
+					writef32(buf, o, v.X)
+					writef32(buf, o + 4, v.Y)
+					writef32(buf, o + 8, v.Z)
+					o += 12
+				end
+				if o ~= expectedEnd then
+					error("unusual")
+				end
+				return o
 			end
-			-- A plain table with X/Y/Z fields and an __add metamethod gets through `acc += v`
-			-- but leaves a non-Vector3 in acc; one check after the loop sends it to encodeChecked.
-			if o ~= expectedEnd or typeof(acc) ~= "Vector3" then
-				error("unusual")
+		else
+			writeUsualVec3 = function(buf: buffer, off: number, val: { any }, n: number): number
+				writeu16(buf, off, n)
+				local o = off + 2
+				local expectedEnd = o + n * 12
+				local acc = vZero
+				for _, v in ipairs(val) do
+					acc += v
+					writef32(buf, o, v.X)
+					writef32(buf, o + 4, v.Y)
+					writef32(buf, o + 8, v.Z)
+					o += 12
+				end
+				if o ~= expectedEnd or typeof(acc) ~= "Vector3" then
+					error("unusual")
+				end
+				return o
 			end
-			return o
 		end
 		encodeFn = function(buf: buffer, off: number, val: any): number
 			if type(val) ~= "table" then
@@ -1277,7 +1298,7 @@ local function compileStringU8Map(
 	local strDec = strCodec.decode
 	local u8Enc = u8Codec.encode
 	local u8Dec = u8Codec.decode
-	local scratch = tableCreate(DICT_PAIR_SLICE * 2)
+	local scratch: { any } = if useStringEncode then tableCreate(DICT_PAIR_SLICE * 2) else nil :: any
 
 	local shortCap = if maxStrLen < 255 then maxStrLen else 255
 
@@ -1365,6 +1386,7 @@ local function compileStringU8Map(
 				writestring(buf, o, packed, plen)
 				o += plen
 			end
+			tableClear(scratch)
 		else
 			for k, v in val do
 				count += 1
@@ -1689,6 +1711,7 @@ function Collections.compileMap(keyCodec: any, valCodec: any, config: any, hints
 	-- Number keys stay on `{}`: presizing would move them out of the array part
 	-- and change the order the receiver iterates them in.
 	local stringKeys = keyCodec.primKind == "str"
+	local instKeys = keyCodec.primKind == "inst"
 
 	return {
 		fixedSize = nil,
@@ -1725,9 +1748,16 @@ function Collections.compileMap(keyCodec: any, valCodec: any, config: any, hints
 			end
 			local out: { [any]: any } = if stringKeys and count > 0 then newStringMap(count) else {}
 			for _ = 1, count do
+				local missingInstKey = instKeys and o + 2 <= limit and readu16(buf, o) ~= 0
 				local k, v
 				k, o = decK(buf, o, limit, instances)
-				if k == nil or k ~= k then
+				if k == nil then
+					if missingInstKey then
+						_, o = decV(buf, o, limit, instances)
+						continue
+					end
+					error("Celer: invalid nil or NaN map key")
+				elseif k ~= k then
 					error("Celer: invalid nil or NaN map key")
 				end
 				v, o = decV(buf, o, limit, instances)

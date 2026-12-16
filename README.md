@@ -4,11 +4,13 @@ Celer is a runtime-schema networking library for Roblox: events and functions
 declared with Luau schemas, batched into one buffer per frame, with codecs
 built once per event when it is registered.
 
-Release: [v0.1.2](https://gitlab.com/adiont/iterum/celer/-/releases/v0.1.2) · [Docs & benchmarks](https://celer-03641a.gitlab.io/)
+Release: [v0.2.0](https://gitlab.com/adiont/iterum/celer/-/releases/v0.2.0) · [Docs & benchmarks](https://celer-03641a.gitlab.io/)
 
 ## Install
 
 Download `Celer.rbxm` (minified, with `--!native` hints and Luau types preserved) or `Celer-source.rbxm` (readable source) from [GitLab Releases](https://gitlab.com/adiont/iterum/celer/-/releases) and put it in `ReplicatedStorage` under the name `Celer`.
+
+Coming from `v0.1.2`? [Upgrading from 0.1.2](docs/UPGRADING.md) covers the move.
 
 Or build from source:
 
@@ -27,7 +29,7 @@ argon build build/minified/default.project.json -o build/Celer.rbxm
 
 ## Quick start
 
-A shared module declares the events, so both sides register the same schemas:
+A shared ModuleScript declares the events, so both sides register the same schemas:
 
 ```lua
 -- ReplicatedStorage.Net
@@ -63,6 +65,27 @@ local ok = Net.Ask:InvokeServer("hi")
 
 Calls go out together at the end of the frame. [docs/API.md](docs/API.md) lists
 every method, schema, receive mode and limit.
+
+## Example, schema check and upgrading
+
+- [Player state example](examples/player-state/README.md): a small game with
+  checked input, a public snapshot, private replies and a request that can fail.
+- [Schema check](docs/SCHEMA_CHECK.md): a command that finds events a client and a
+  server declare differently, before you start the game.
+- [Upgrading from 0.1.2](docs/UPGRADING.md): what to change, and which schemas
+  need both sides replaced together.
+
+## Finding large payloads
+
+`Celer:measure` and `Celer:measureSchema` report the exact bytes a call would
+take and which fields take them.
+
+```lua
+-- What a value would take on the wire, and which fields take it. Sends nothing.
+print(Celer:measureSchema(Data.Any, inventory):Format())
+```
+
+See [measuring payloads](docs/API.md#measuring-payloads).
 
 ## Coming from QuickNet
 
@@ -160,7 +183,12 @@ Reading one field of every element through a view costs 2.8 ms in total.
 ## Docs
 
 - [docs/API.md](docs/API.md): methods, schemas, receive modes and limits.
+- [docs/UPGRADING.md](docs/UPGRADING.md): moving on from 0.1.2.
+- [docs/SCHEMA_CHECK.md](docs/SCHEMA_CHECK.md): comparing two sets of declarations.
+- [examples/player-state](examples/player-state/README.md): a working example.
 - [docs/DESIGN.md](docs/DESIGN.md): architecture, security and measurements.
+- [docs/CODEC_EXPERIMENTS.md](docs/CODEC_EXPERIMENTS.md): shared codecs, packed arguments
+  and the payload profiler, with what was tried and not kept.
 - [docs/BENCHMARKING.md](docs/BENCHMARKING.md): comparing against Courier and
   others, and the Lune benchmark.
 

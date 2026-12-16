@@ -12,17 +12,20 @@ local Invokes = require(script.Parent.Invokes)
 local Protocol = {}
 
 local readu8 = buffer.readu8
-local writeu8 = buffer.writeu8
 local readu16 = buffer.readu16
-local bufCreate = buffer.create
 local bufLen = buffer.len
+local btest = bit32.btest
 
 local qWriteSized1 = Queue.writeSized1
 local qWriteVar1 = Queue.writeVar1
-local qWriteFixed = Queue.writeFixed
 local qWriteVar = Queue.writeVar
+local qAppendCopy = Queue.appendCopy
+local qTryFlush = Queue.tryFlush
 
-local errorHandler = Signal._errorHandler
+local spawnListener = Signal._spawn
+-- Connections and timers Celer keeps for itself are made on its own thread, so
+-- they do not die with the script that happened to trigger them.
+local runOwned = Signal._runOwned
 local warnFn = Signal._warnFn
 
 local clock = os.clock
@@ -49,24 +52,30 @@ local function isPlayerRemoved(runtime: any, player: any): boolean
 	return false
 end
 
+local function makeQueues(runtime: any): { reliable: any, unreliable: any }
+	return {
+		reliable = Queue.new(
+			Config.MaxPacketSize,
+			Config.InitialQueueCapacity,
+			Config.LargeBufferThreshold,
+			Config.IdleReleaseFrames,
+			runtime._onLargeGrowth
+		),
+		unreliable = Queue.new(
+			Config.MaxUnreliablePacketSize,
+			math.min(Config.InitialQueueCapacity, Config.MaxUnreliablePacketSize),
+			Config.LargeBufferThreshold,
+			Config.IdleReleaseFrames,
+			runtime._onLargeGrowth
+		),
+	}
+end
+
 local function getPlayerQueues(runtime: any, player: any): { reliable: any, unreliable: any }
 	local map = runtime._playerQueues
 	local entry = map[player]
 	if entry == nil then
-		entry = {
-			reliable = Queue.new(
-				Config.MaxPacketSize,
-				Config.InitialQueueCapacity,
-				Config.LargeBufferThreshold,
-				Config.IdleReleaseFrames
-			),
-			unreliable = Queue.new(
-				Config.MaxUnreliablePacketSize,
-				math.min(Config.InitialQueueCapacity, Config.MaxUnreliablePacketSize),
-				Config.LargeBufferThreshold,
-				Config.IdleReleaseFrames
-			),
-		}
+		entry = makeQueues(runtime)
 		map[player] = entry
 	end
 	return entry
@@ -99,38 +108,12 @@ local function checkRateLimit(ev: any, player: any): boolean
 	return true
 end
 
-local function encodeBroadcast(runtime: any, isUnreliable: boolean, encodeFn: (...any) -> number, ...: any): (buffer, number)
-	local maxSize = if isUnreliable then Config.MaxUnreliablePacketSize else Config.MaxPacketSize
-	local bBuf = runtime._broadcastBuf
-	local bCap = runtime._broadcastCap
-	local bInsts = runtime._broadcastInsts
-	while true do
-		local ok, res = pcall(encodeFn, bBuf, 0, bInsts, ...)
-		if ok then
-			if res + 4 > maxSize then
-				error("Celer: payload exceeds maximum packet size")
-			end
-			return bBuf, res
-		end
-		if type(res) == "string" and string.find(res, "buffer access out of bounds", 1, true) ~= nil then
-			if bCap >= maxSize then
-				error("Celer: payload exceeds maximum packet size")
-			end
-			local newCap = math.min(bCap * 2, maxSize)
-			bBuf = bufCreate(newCap)
-			runtime._broadcastBuf = bBuf
-			runtime._broadcastCap = newCap
-		else
-			error(res, 0)
-		end
-	end
-end
-
 local function makeServerFires(runtime: any, ev: any)
 	local tuple = ev._argsCodec
 	local argCount = tuple.argCount
 	local encode = tuple.encode
 	local fixedSize = tuple.fixedSize
+	local qWriteFixed = if fixedSize ~= nil then Queue.fixedWriter(tuple) else nil
 	local hasInstance = tuple.hasInstance
 	local isUnreliable = ev._isUnreliable
 	local eventId = ev._id
@@ -175,73 +158,54 @@ local function makeServerFires(runtime: any, ev: any)
 		end
 	end
 
+	-- Encodes the call into the first recipient's queue; the others copy its
+	-- argument bytes, so a broadcast encodes once. A call holding Instances is
+	-- encoded again for a recipient whose side list would number them
+	-- differently. Nothing is kept between calls.
 	local function fireTargets(targets: { any }, skipPlayer: any, ...: any)
+		local srcBuf: buffer? = nil
+		local srcOff, srcLen = 0, 0
+		local srcInsts: any = nil
+		local srcBase, instCount = 0, 0
 		local count = #targets
-		if count == 0 then
-			return
-		end
-		if hasInstance then
-			local wrote = false
-			for i = 1, count do
-				local p = targets[i]
-				if p ~= skipPlayer and p ~= nil and not isPlayerRemoved(runtime, p) then
-					local q = getTargetQueue(runtime, p, isUnreliable)
-					if fixedSize ~= nil then
-						qWriteFixed(q, eventId, nil, fixedSize, true, encode, ...)
-					elseif enc1 ~= nil then
-						qWriteVar1(q, eventId, enc1, true, ...)
-					else
-						qWriteVar(q, eventId, nil, encode, ...)
-					end
-					wrote = true
-				end
-			end
-			if wrote and runtime._hbConn == nil then
-				ensureHeartbeat(runtime)
-			end
-			return
-		end
-
-		-- Count valid targets first so 1-target avoids extra copy and 0-target is a no-op.
-		local activeCount = 0
-		local singleTarget: any = nil
-		for i = 1, count do
-			local p = targets[i]
-			if p ~= skipPlayer and p ~= nil and not isPlayerRemoved(runtime, p) then
-				activeCount += 1
-				singleTarget = p
-			end
-		end
-		if activeCount == 0 then
-			return
-		end
-		if activeCount == 1 then
-			local q = getTargetQueue(runtime, singleTarget, isUnreliable)
-			if fixedSize ~= nil then
-				qWriteFixed(q, eventId, nil, fixedSize, false, encode, ...)
-			elseif sizeFn1 ~= nil then
-				qWriteSized1(q, eventId, sizeFn1, enc1, ...)
-			elseif enc1 ~= nil then
-				qWriteVar1(q, eventId, enc1, false, ...)
-			else
-				qWriteVar(q, eventId, nil, encode, ...)
-			end
-			if runtime._hbConn == nil then
-				ensureHeartbeat(runtime)
-			end
-			return
-		end
-
-		local bBuf, bLen = encodeBroadcast(runtime, isUnreliable, encode, ...)
+		local wrote = false
 		for i = 1, count do
 			local p = targets[i]
 			if p ~= skipPlayer and p ~= nil and not isPlayerRemoved(runtime, p) then
 				local q = getTargetQueue(runtime, p, isUnreliable)
-				q:appendRaw(eventId, bBuf, 0, bLen)
+				if srcBuf == nil or not qAppendCopy(q, eventId, srcBuf, srcOff, srcLen, srcInsts, srcBase, instCount) then
+					local lastEnd, held = q.offset, #q.instances
+					if fixedSize ~= nil then
+						qWriteFixed(q, eventId, nil, fixedSize, hasInstance, encode, ...)
+					elseif sizeFn1 ~= nil and not hasInstance then
+						qWriteSized1(q, eventId, sizeFn1, enc1, ...)
+					elseif enc1 ~= nil then
+						qWriteVar1(q, eventId, enc1, hasInstance, ...)
+					else
+						qWriteVar(q, eventId, nil, encode, ...)
+					end
+					if not wrote then
+						wrote = true
+						if runtime._hbConn == nil then
+							ensureHeartbeat(runtime)
+						end
+					end
+					if i == count then
+						break -- Nobody is left to copy it for.
+					end
+					-- The arguments follow the header of the run this call opened,
+					-- or the last call of the run it joined. The first call of a
+					-- packet has an empty side list before it.
+					srcLen = q.offset - (if q._runCount == 1 then q._runCountOff + 1 else lastEnd)
+					srcBase = if q.callCount == 1 then 0 else held
+					instCount = if hasInstance then #q.instances - srcBase else 0
+				end
+				-- Copy from the newest one: `targets` may name a player twice, and
+				-- a queue's older bytes can move when it is written again.
+				srcBuf = q.buf
+				srcOff = q.offset - srcLen
+				srcInsts = q.instances
 			end
-		end
-		if runtime._hbConn == nil then
-			ensureHeartbeat(runtime)
 		end
 	end
 
@@ -324,6 +288,7 @@ local function makeClientFire(runtime: any, ev: any)
 	local argCount = tuple.argCount
 	local encode = tuple.encode
 	local fixedSize = tuple.fixedSize
+	local qWriteFixed = if fixedSize ~= nil then Queue.fixedWriter(tuple) else nil
 	local hasInstance = tuple.hasInstance
 	local isUnreliable = ev._isUnreliable
 	local eventId = ev._id
@@ -572,272 +537,87 @@ local function holdEarlyPacket(
 	end
 end
 
--- Pooled batch-dispatch state: avoids per-run closure allocation while staying safe across yields and re-entrancy.
-local freeBatchState: any = nil
-
-local function acquireBatchState()
-	local st = freeBatchState
-	if st ~= nil then
-		freeBatchState = st._next
-		st._next = nil
-		return st
+-- One-listener fast path: decode each call and start the listener on its own
+-- thread (Signal._spawn), with no Fire walk. A listener runs its synchronous
+-- part before the next call decodes, so `Data.refilled` rows are right on
+-- entry. When the listener set changes during a call, the rest of the run
+-- falls back to `_deliver`. Returns the next call index and offset; a decode
+-- error propagates and drops the rest of the packet, as before.
+local function fast0(isServer: boolean, sig: any, player: any, buf: buffer, o: number, limit: number, instances: { any }?, runCount: number, dec: any): (number, number)
+	local fn = sig._singleFn
+	local idx = 1
+	while idx <= runCount do
+		o = dec(buf, o, limit, instances)
+		idx += 1
+		if isServer then spawnListener(fn, player) else spawnListener(fn) end
+		if sig._singleFn ~= fn then break end
 	end
-	return {
-		_next = nil,
-		isServer = false,
-		idx = 0,
-		offset = 0,
-		inListener = false,
-		fn = nil :: any,
-		sig = nil :: any,
-		player = nil :: any,
-		buf = nil :: any,
-		limit = 0,
-		instances = nil :: any,
-		runCount = 0,
-		dec = nil :: any,
-	}
+	return idx, o
 end
 
-local function releaseBatchState(st: any)
-	st.fn = nil
-	st.sig = nil
-	st.player = nil
-	st.buf = nil
-	st.instances = nil
-	st.dec = nil
-	st._next = freeBatchState
-	freeBatchState = st
+local function fast1(isServer: boolean, sig: any, player: any, buf: buffer, o: number, limit: number, instances: { any }?, runCount: number, dec: any): (number, number)
+	local fn = sig._singleFn
+	local idx = 1
+	while idx <= runCount do
+		local v1
+		v1, o = dec(buf, o, limit, instances)
+		idx += 1
+		if isServer then spawnListener(fn, player, v1) else spawnListener(fn, v1) end
+		if sig._singleFn ~= fn then break end
+	end
+	return idx, o
 end
 
-local function runFast0(st: any)
-	local fn, sig, buf, limit, instances, runCount, dec = st.fn, st.sig, st.buf, st.limit, st.instances, st.runCount, st.dec
-	local o = st.offset
-	if st.isServer then
-		local player = st.player
-		while st.idx <= runCount do
-			o = dec(buf, o, limit, instances)
-			st.offset = o
-			st.idx += 1
-			st.inListener = true
-			fn(player)
-			st.inListener = false
-			if sig._singleFn ~= fn then break end
-		end
-	else
-		while st.idx <= runCount do
-			o = dec(buf, o, limit, instances)
-			st.offset = o
-			st.idx += 1
-			st.inListener = true
-			fn()
-			st.inListener = false
-			if sig._singleFn ~= fn then break end
-		end
+local function fast2(isServer: boolean, sig: any, player: any, buf: buffer, o: number, limit: number, instances: { any }?, runCount: number, dec: any): (number, number)
+	local fn = sig._singleFn
+	local idx = 1
+	while idx <= runCount do
+		local v1, v2
+		o, v1, v2 = dec(buf, o, limit, instances)
+		idx += 1
+		if isServer then spawnListener(fn, player, v1, v2) else spawnListener(fn, v1, v2) end
+		if sig._singleFn ~= fn then break end
 	end
+	return idx, o
 end
 
-local function runFast1(st: any)
-	local fn, sig, buf, limit, instances, runCount, dec = st.fn, st.sig, st.buf, st.limit, st.instances, st.runCount, st.dec
-	local o = st.offset
-	local idx = st.idx
-	if st.isServer then
-		local player = st.player
-		while idx <= runCount do
-			local v1
-			v1, o = dec(buf, o, limit, instances)
-			st.offset = o
-			idx += 1
-			st.idx = idx
-			st.inListener = true
-			fn(player, v1)
-			st.inListener = false
-			if sig._singleFn ~= fn then break end
-		end
-	else
-		while idx <= runCount do
-			local v1
-			v1, o = dec(buf, o, limit, instances)
-			st.offset = o
-			idx += 1
-			st.idx = idx
-			st.inListener = true
-			fn(v1)
-			st.inListener = false
-			if sig._singleFn ~= fn then break end
-		end
+local function fast3(isServer: boolean, sig: any, player: any, buf: buffer, o: number, limit: number, instances: { any }?, runCount: number, dec: any): (number, number)
+	local fn = sig._singleFn
+	local idx = 1
+	while idx <= runCount do
+		local v1, v2, v3
+		o, v1, v2, v3 = dec(buf, o, limit, instances)
+		idx += 1
+		if isServer then spawnListener(fn, player, v1, v2, v3) else spawnListener(fn, v1, v2, v3) end
+		if sig._singleFn ~= fn then break end
 	end
+	return idx, o
 end
 
-local function runFast2(st: any)
-	local fn, sig, buf, limit, instances, runCount, dec = st.fn, st.sig, st.buf, st.limit, st.instances, st.runCount, st.dec
-	local o = st.offset
-	if st.isServer then
-		local player = st.player
-		while st.idx <= runCount do
-			local v1, v2
-			o, v1, v2 = dec(buf, o, limit, instances)
-			st.offset = o
-			st.idx += 1
-			st.inListener = true
-			fn(player, v1, v2)
-			st.inListener = false
-			if sig._singleFn ~= fn then break end
-		end
-	else
-		while st.idx <= runCount do
-			local v1, v2
-			o, v1, v2 = dec(buf, o, limit, instances)
-			st.offset = o
-			st.idx += 1
-			st.inListener = true
-			fn(v1, v2)
-			st.inListener = false
-			if sig._singleFn ~= fn then break end
-		end
+local function fast4(isServer: boolean, sig: any, player: any, buf: buffer, o: number, limit: number, instances: { any }?, runCount: number, dec: any): (number, number)
+	local fn = sig._singleFn
+	local idx = 1
+	while idx <= runCount do
+		local v1, v2, v3, v4
+		o, v1, v2, v3, v4 = dec(buf, o, limit, instances)
+		idx += 1
+		if isServer then spawnListener(fn, player, v1, v2, v3, v4) else spawnListener(fn, v1, v2, v3, v4) end
+		if sig._singleFn ~= fn then break end
 	end
+	return idx, o
 end
 
-local function runFast3(st: any)
-	local fn, sig, buf, limit, instances, runCount, dec = st.fn, st.sig, st.buf, st.limit, st.instances, st.runCount, st.dec
-	local o = st.offset
-	if st.isServer then
-		local player = st.player
-		while st.idx <= runCount do
-			local v1, v2, v3
-			o, v1, v2, v3 = dec(buf, o, limit, instances)
-			st.offset = o
-			st.idx += 1
-			st.inListener = true
-			fn(player, v1, v2, v3)
-			st.inListener = false
-			if sig._singleFn ~= fn then break end
-		end
-	else
-		while st.idx <= runCount do
-			local v1, v2, v3
-			o, v1, v2, v3 = dec(buf, o, limit, instances)
-			st.offset = o
-			st.idx += 1
-			st.inListener = true
-			fn(v1, v2, v3)
-			st.inListener = false
-			if sig._singleFn ~= fn then break end
-		end
+local function fast5(isServer: boolean, sig: any, player: any, buf: buffer, o: number, limit: number, instances: { any }?, runCount: number, dec: any): (number, number)
+	local fn = sig._singleFn
+	local idx = 1
+	while idx <= runCount do
+		local v1, v2, v3, v4, v5
+		o, v1, v2, v3, v4, v5 = dec(buf, o, limit, instances)
+		idx += 1
+		if isServer then spawnListener(fn, player, v1, v2, v3, v4, v5) else spawnListener(fn, v1, v2, v3, v4, v5) end
+		if sig._singleFn ~= fn then break end
 	end
-end
-
-local function runFast4(st: any)
-	local fn, sig, buf, limit, instances, runCount, dec = st.fn, st.sig, st.buf, st.limit, st.instances, st.runCount, st.dec
-	local o = st.offset
-	if st.isServer then
-		local player = st.player
-		while st.idx <= runCount do
-			local v1, v2, v3, v4
-			o, v1, v2, v3, v4 = dec(buf, o, limit, instances)
-			st.offset = o
-			st.idx += 1
-			st.inListener = true
-			fn(player, v1, v2, v3, v4)
-			st.inListener = false
-			if sig._singleFn ~= fn then break end
-		end
-	else
-		while st.idx <= runCount do
-			local v1, v2, v3, v4
-			o, v1, v2, v3, v4 = dec(buf, o, limit, instances)
-			st.offset = o
-			st.idx += 1
-			st.inListener = true
-			fn(v1, v2, v3, v4)
-			st.inListener = false
-			if sig._singleFn ~= fn then break end
-		end
-	end
-end
-
-local function runFast5(st: any)
-	local fn, sig, buf, limit, instances, runCount, dec = st.fn, st.sig, st.buf, st.limit, st.instances, st.runCount, st.dec
-	local o = st.offset
-	if st.isServer then
-		local player = st.player
-		while st.idx <= runCount do
-			local v1, v2, v3, v4, v5
-			o, v1, v2, v3, v4, v5 = dec(buf, o, limit, instances)
-			st.offset = o
-			st.idx += 1
-			st.inListener = true
-			fn(player, v1, v2, v3, v4, v5)
-			st.inListener = false
-			if sig._singleFn ~= fn then break end
-		end
-	else
-		while st.idx <= runCount do
-			local v1, v2, v3, v4, v5
-			o, v1, v2, v3, v4, v5 = dec(buf, o, limit, instances)
-			st.offset = o
-			st.idx += 1
-			st.inListener = true
-			fn(v1, v2, v3, v4, v5)
-			st.inListener = false
-			if sig._singleFn ~= fn then break end
-		end
-	end
-end
-
-local function runBatchFast(st: any, runFastFn: (any) -> ()): any
-	local sig = st.sig
-	local runCount = st.runCount
-	while st.idx <= runCount do
-		local ok, err = xpcall(runFastFn, errorHandler, st)
-		if ok then
-			return nil
-		end
-		if not st.inListener then
-			return err
-		end
-		st.inListener = false
-		warnFn("Celer listener error:\n" .. tostring(err))
-		if sig._singleFn ~= st.fn then
-			return nil
-		end
-	end
-	return nil
-end
-
-local function tryFastBatch(
-	isServer: boolean,
-	sig: any,
-	player: any,
-	buf: buffer,
-	offset: number,
-	limit: number,
-	instances: { any }?,
-	runCount: number,
-	dec: any,
-	runFastFn: (any) -> ()
-): (number, number)
-	local st = acquireBatchState()
-	st.isServer = isServer
-	st.idx = 1
-	st.offset = offset
-	st.inListener = false
-	st.fn = sig._singleFn
-	st.sig = sig
-	st.player = player
-	st.buf = buf
-	st.limit = limit
-	st.instances = instances
-	st.runCount = runCount
-	st.dec = dec
-	local decodeErr = runBatchFast(st, runFastFn)
-	local nextIdx = st.idx
-	local nextOff = st.offset
-	releaseBatchState(st)
-	if decodeErr ~= nil then
-		error(decodeErr, 0)
-	end
-	return nextIdx, nextOff
+	return idx, o
 end
 
 local function makeEventDispatch(runtime: any, ev: any)
@@ -852,13 +632,13 @@ local function makeEventDispatch(runtime: any, ev: any)
 			local hasRate = isServer and ev._rateMax ~= nil
 			local idx = 1
 			if not hasRate and sig._singleFn ~= nil then
-				idx, offset = tryFastBatch(isServer, sig, player, buf, offset, limit, instances, runCount, dec, runFast0)
+				idx, offset = fast0(isServer, sig, player, buf, offset, limit, instances, runCount, dec)
 			end
 			for _ = idx, runCount do
 				local allowed = not hasRate or checkRateLimit(ev, player)
 				offset = dec(buf, offset, limit, instances)
 				if allowed and sig._head ~= nil then
-					if isServer then sig:Fire(player) else sig:Fire() end
+					if isServer then sig:_deliver(player) else sig:_deliver() end
 				end
 			end
 			return offset
@@ -869,14 +649,14 @@ local function makeEventDispatch(runtime: any, ev: any)
 			local hasRate = isServer and ev._rateMax ~= nil
 			local idx = 1
 			if not hasRate and sig._singleFn ~= nil then
-				idx, offset = tryFastBatch(isServer, sig, player, buf, offset, limit, instances, runCount, one, runFast1)
+				idx, offset = fast1(isServer, sig, player, buf, offset, limit, instances, runCount, one)
 			end
 			for _ = idx, runCount do
 				local allowed = not hasRate or checkRateLimit(ev, player)
 				local a1
 				a1, offset = one(buf, offset, limit, instances)
 				if allowed and sig._head ~= nil then
-					if isServer then sig:Fire(player, a1) else sig:Fire(a1) end
+					if isServer then sig:_deliver(player, a1) else sig:_deliver(a1) end
 				end
 			end
 			return offset
@@ -886,14 +666,14 @@ local function makeEventDispatch(runtime: any, ev: any)
 			local hasRate = isServer and ev._rateMax ~= nil
 			local idx = 1
 			if not hasRate and sig._singleFn ~= nil then
-				idx, offset = tryFastBatch(isServer, sig, player, buf, offset, limit, instances, runCount, dec, runFast2)
+				idx, offset = fast2(isServer, sig, player, buf, offset, limit, instances, runCount, dec)
 			end
 			for _ = idx, runCount do
 				local allowed = not hasRate or checkRateLimit(ev, player)
 				local a1, a2
 				offset, a1, a2 = dec(buf, offset, limit, instances)
 				if allowed and sig._head ~= nil then
-					if isServer then sig:Fire(player, a1, a2) else sig:Fire(a1, a2) end
+					if isServer then sig:_deliver(player, a1, a2) else sig:_deliver(a1, a2) end
 				end
 			end
 			return offset
@@ -903,14 +683,14 @@ local function makeEventDispatch(runtime: any, ev: any)
 			local hasRate = isServer and ev._rateMax ~= nil
 			local idx = 1
 			if not hasRate and sig._singleFn ~= nil then
-				idx, offset = tryFastBatch(isServer, sig, player, buf, offset, limit, instances, runCount, dec, runFast3)
+				idx, offset = fast3(isServer, sig, player, buf, offset, limit, instances, runCount, dec)
 			end
 			for _ = idx, runCount do
 				local allowed = not hasRate or checkRateLimit(ev, player)
 				local a1, a2, a3
 				offset, a1, a2, a3 = dec(buf, offset, limit, instances)
 				if allowed and sig._head ~= nil then
-					if isServer then sig:Fire(player, a1, a2, a3) else sig:Fire(a1, a2, a3) end
+					if isServer then sig:_deliver(player, a1, a2, a3) else sig:_deliver(a1, a2, a3) end
 				end
 			end
 			return offset
@@ -920,14 +700,14 @@ local function makeEventDispatch(runtime: any, ev: any)
 			local hasRate = isServer and ev._rateMax ~= nil
 			local idx = 1
 			if not hasRate and sig._singleFn ~= nil then
-				idx, offset = tryFastBatch(isServer, sig, player, buf, offset, limit, instances, runCount, dec, runFast4)
+				idx, offset = fast4(isServer, sig, player, buf, offset, limit, instances, runCount, dec)
 			end
 			for _ = idx, runCount do
 				local allowed = not hasRate or checkRateLimit(ev, player)
 				local a1, a2, a3, a4
 				offset, a1, a2, a3, a4 = dec(buf, offset, limit, instances)
 				if allowed and sig._head ~= nil then
-					if isServer then sig:Fire(player, a1, a2, a3, a4) else sig:Fire(a1, a2, a3, a4) end
+					if isServer then sig:_deliver(player, a1, a2, a3, a4) else sig:_deliver(a1, a2, a3, a4) end
 				end
 			end
 			return offset
@@ -937,25 +717,25 @@ local function makeEventDispatch(runtime: any, ev: any)
 			local hasRate = isServer and ev._rateMax ~= nil
 			local idx = 1
 			if not hasRate and sig._singleFn ~= nil then
-				idx, offset = tryFastBatch(isServer, sig, player, buf, offset, limit, instances, runCount, dec, runFast5)
+				idx, offset = fast5(isServer, sig, player, buf, offset, limit, instances, runCount, dec)
 			end
 			for _ = idx, runCount do
 				local allowed = not hasRate or checkRateLimit(ev, player)
 				local a1, a2, a3, a4, a5
 				offset, a1, a2, a3, a4, a5 = dec(buf, offset, limit, instances)
 				if allowed and sig._head ~= nil then
-					if isServer then sig:Fire(player, a1, a2, a3, a4, a5) else sig:Fire(a1, a2, a3, a4, a5) end
+					if isServer then sig:_deliver(player, a1, a2, a3, a4, a5) else sig:_deliver(a1, a2, a3, a4, a5) end
 				end
 			end
 			return offset
 		end
 	else
 		local function fireServerTail(player: any, o: number, ...: any): number
-			sig:Fire(player, ...)
+			sig:_deliver(player, ...)
 			return o
 		end
 		local function fireClientTail(o: number, ...: any): number
-			sig:Fire(...)
+			sig:_deliver(...)
 			return o
 		end
 		ev._dispatchBatch = function(player: any, buf: buffer, offset: number, limit: number, instances: { any }?, runCount: number): number
@@ -1030,7 +810,16 @@ local function dispatchLoop(
 
 		if ev._isFunction then
 			remaining -= 1
-			local allowed = not isServer or ev._rateMax == nil or checkRateLimit(ev, player)
+			local allowed = true
+			if isServer and ev._rateMax ~= nil then
+				if offset + 2 > limit then
+					error("Celer: function header underrun")
+				end
+				-- Replies to InvokeClient do not count against the client's request rate limit.
+				if not btest(readu16(buf, offset), 0x8000) then
+					allowed = checkRateLimit(ev, player)
+				end
+			end
 			offset = ev._dispatch(player, buf, offset, limit, instances, allowed)
 		else
 			if offset + 1 > limit then
@@ -1097,8 +886,11 @@ local function dispatchCalls(
 end
 
 -- Runs held packets in order until one stops at an unregistered event again.
--- A listener may yield (or register, or receive more packets) mid-drain: the
--- head stays in the queue marked in flight and other drains wait for it. New
+-- Event listeners now start on their own threads, so a yielding listener no
+-- longer suspends the drain; the in-flight handling below is kept for any
+-- dispatch that does suspend (a listener's synchronous part may still register
+-- or receive more packets) and for a drain interrupted by an error. While in
+-- flight the head stays in the queue and other drains wait for it. New
 -- packets queue behind it only if something else is held (see receivePacket).
 local function drainChannelEarly(runtime: any, isUnreliable: boolean)
 	local st = earlyState(runtime, isUnreliable)
@@ -1118,9 +910,9 @@ local function drainChannelEarly(runtime: any, isUnreliable: boolean)
 		end
 		entry.inFlight = true
 		st.pauseStart = now
-		-- A listener may yield from here on, possibly inside the expiry timer's
-		-- own callback: keep a timer armed so this head is detached if it never
-		-- comes back.
+		-- Listeners and invoke handlers start on their own threads, so this
+		-- dispatch is not expected to suspend. If it ever does, the armed timer
+		-- detaches the head once it has been in flight for a whole window.
 		if runtime._expiryThread == nil then
 			scheduleEarlyExpiry(runtime)
 		end
@@ -1249,7 +1041,7 @@ scheduleEarlyExpiry = function(runtime: any)
 	if rem == nil then
 		return
 	end
-	runtime._expiryThread = taskDelay(rem, function()
+	runtime._expiryThread = runOwned(taskDelay, rem, function()
 		runtime._expiryThread = nil
 		earliestExpiryDelay(runtime)
 		drainChannelEarly(runtime, false)
@@ -1286,7 +1078,7 @@ scheduleClientDrain = function(runtime: any)
 		return
 	end
 	runtime._drainScheduled = true
-	taskDefer(function()
+	runOwned(taskDefer, function()
 		runtime._drainScheduled = false
 		-- Validate chained modifiers (:Unreliable / :Response) against server attributes.
 		local mismatches: { string } = {}
@@ -1300,6 +1092,8 @@ scheduleClientDrain = function(runtime: any)
 				local message: string? = nil
 				if uAttr == true and not ev._isUnreliable then
 					message = `Celer: event '{ev._name}' is marked Unreliable on the server`
+				elseif uAttr ~= true and ev._isUnreliable then
+					message = `Celer: event '{ev._name}' is not marked Unreliable on the server`
 				elseif rAttr ~= nil and not ev._isFunction then
 					message = `Celer: event '{ev._name}' has Response on the server`
 				elseif rAttr == nil and ev._isFunction then
@@ -1424,9 +1218,6 @@ function Protocol.createRuntime(gameObj: any, remoteParent: any?)
 		_playerQueues = {},
 		_frameCallCounts = {},
 		_removedPlayers = setmetatable({}, { __mode = "k" }),
-		_broadcastBuf = bufCreate(Config.InitialQueueCapacity),
-		_broadcastCap = Config.InitialQueueCapacity,
-		_broadcastInsts = {},
 		_getPlayerQueues = getPlayerQueues,
 		_earlyReliable = {},
 		_earlyUnreliable = {},
@@ -1435,23 +1226,15 @@ function Protocol.createRuntime(gameObj: any, remoteParent: any?)
 		_hbConn = nil,
 		_hadInbound = false,
 		_ensureHeartbeat = ensureHeartbeat,
-		_clientReliable = if not isServer
-			then Queue.new(
-				Config.MaxPacketSize,
-				Config.InitialQueueCapacity,
-				Config.LargeBufferThreshold,
-				Config.IdleReleaseFrames
-			)
-			else nil,
-		_clientUnreliable = if not isServer
-			then Queue.new(
-				Config.MaxUnreliablePacketSize,
-				math.min(Config.InitialQueueCapacity, Config.MaxUnreliablePacketSize),
-				Config.LargeBufferThreshold,
-				Config.IdleReleaseFrames
-			)
-			else nil,
+		_onLargeGrowth = nil,
+		-- A client's queues are made by its first register, which is when Config
+		-- is settled. They are never replaced: each FireServer holds its queue.
+		_clientReliable = nil,
+		_clientUnreliable = nil,
 	}
+	runtime._onLargeGrowth = function()
+		ensureHeartbeat(runtime)
+	end
 
 	runtime._earlyRelState = newEarlyState(runtime._earlyReliable)
 	runtime._earlyUnrelState = newEarlyState(runtime._earlyUnreliable)
@@ -1523,27 +1306,44 @@ function Protocol.flush(runtime: any): boolean
 	local sendRel = runtime._sendRel
 	local sendUnrel = runtime._sendUnrel
 	local didFlush = false
+	local failure = nil
 	if runtime.isServer then
 		for player, pq in runtime._playerQueues do
+			local reliable, unreliable = pq.reliable, pq.unreliable
+			-- Flushing two settled queues without calls would do nothing.
+			if reliable._settled and unreliable._settled and reliable.callCount == 0 and unreliable.callCount == 0 then
+				continue
+			end
 			if not isPlayerRemoved(runtime, player) then
-				if pq.reliable:flush(sendRel, player) then
-					didFlush = true
-				end
-				if pq.unreliable:flush(sendUnrel, player) then
-					didFlush = true
-				end
+				local rel, relError = qTryFlush(reliable, sendRel, player)
+				local unrel, unrelError = qTryFlush(unreliable, sendUnrel, player)
+				didFlush = didFlush or rel or unrel
+				failure = failure or relError or unrelError
 			end
 		end
-		return didFlush
+	elseif runtime._clientReliable ~= nil then
+		local rel, relError = qTryFlush(runtime._clientReliable, sendRel, nil)
+		local unrel, unrelError = qTryFlush(runtime._clientUnreliable, sendUnrel, nil)
+		didFlush = rel or unrel
+		failure = relError or unrelError
 	end
-
-	if runtime._clientReliable:flush(sendRel, nil) then
-		didFlush = true
-	end
-	if runtime._clientUnreliable:flush(sendUnrel, nil) then
-		didFlush = true
+	if failure then
+		error(failure.reason, 0)
 	end
 	return didFlush
+end
+
+-- Whether a queue that `flush` visits still has a large buffer to release.
+local function holdsExcess(runtime: any): boolean
+	if runtime.isServer then
+		for player, pq in runtime._playerQueues do
+			if (pq.reliable:holdsExcess() or pq.unreliable:holdsExcess()) and not isPlayerRemoved(runtime, player) then
+				return true
+			end
+		end
+		return false
+	end
+	return runtime._clientReliable:holdsExcess() or runtime._clientUnreliable:holdsExcess()
 end
 
 ensureHeartbeat = function(runtime: any)
@@ -1553,7 +1353,7 @@ ensureHeartbeat = function(runtime: any)
 	local isServer = runtime.isServer
 	local idleFrames = 0
 	local stepSignal = runtime._RunService.PostSimulation or runtime._RunService.Heartbeat
-	runtime._hbConn = stepSignal:Connect(function()
+	runtime._hbConn = runOwned(stepSignal.Connect, stepSignal, function()
 		local hadInbound = false
 		if isServer then
 			hadInbound = runtime._hadInbound
@@ -1565,7 +1365,9 @@ ensureHeartbeat = function(runtime: any)
 			idleFrames = 0
 		else
 			idleFrames += 1
-			if idleFrames >= math.max(1, Config.IdleReleaseFrames) then
+			-- A queue counts its own idle frames, from the Config it was made with
+			-- and from its own last send, so ask it before stopping.
+			if idleFrames >= math.max(1, Config.IdleReleaseFrames) and not holdsExcess(runtime) then
 				local conn = runtime._hbConn
 				if conn ~= nil then
 					runtime._hbConn = nil
@@ -1579,7 +1381,7 @@ end
 -- Waits for the server to publish an event's id. With Config.ClientRegisterTimeout
 -- set, gives up after that many seconds; the attribute listener and the timer
 -- are gone either way.
-local function waitForEventId(rel: any, idAttr: string, name: string): any
+local function waitForEventId(runtime: any, rel: any, idAttr: string, name: string, ev: any): any
 	local timeout = Config.ClientRegisterTimeout
 	if timeout ~= nil and (type(timeout) ~= "number" or timeout ~= timeout or timeout <= 0) then
 		error("Celer: Config.ClientRegisterTimeout must be a positive number of seconds or nil", 0)
@@ -1598,34 +1400,62 @@ local function waitForEventId(rel: any, idAttr: string, name: string): any
 	local settled = false
 	local conn: any = nil
 	local timer: any = nil
+	local function cleanup()
+		if settled then
+			return
+		end
+		settled = true
+		if conn ~= nil then
+			conn:Disconnect()
+			conn = nil
+		end
+		if timer ~= nil and taskCancel ~= nil then
+			pcall(taskCancel, timer)
+		end
+		timer = nil
+		if runtime._eventsByName[name] == ev then
+			runtime._eventsByName[name] = nil
+		end
+	end
+	ev._cancelWait = cleanup
 	-- The caller's thread may have been cancelled while it waited.
 	local function resume(found: boolean)
 		if coroutine.status(thread) == "suspended" then
 			taskSpawn(thread, found)
+		elseif runtime._eventsByName[name] == ev then
+			runtime._eventsByName[name] = nil
 		end
 	end
-	conn = changed:Connect(function()
+	conn = runOwned(changed.Connect, changed, function()
 		if settled or rel:GetAttribute(idAttr) == nil then
 			return
 		end
 		settled = true
-		conn:Disconnect()
+		if conn ~= nil then
+			conn:Disconnect()
+			conn = nil
+		end
 		if timer ~= nil and taskCancel ~= nil then
 			pcall(taskCancel, timer)
 		end
 		timer = nil
 		resume(true)
 	end)
-	timer = taskDelay(timeout, function()
+	timer = runOwned(taskDelay, timeout, function()
 		timer = nil
 		if settled then
 			return
 		end
 		settled = true
-		conn:Disconnect()
-		resume(false)
+		if conn ~= nil then
+			conn:Disconnect()
+			conn = nil
+		end
+		resume(rel:GetAttribute(idAttr) ~= nil)
 	end)
-	if coroutine.yield() then
+	local found = coroutine.yield()
+	ev._cancelWait = nil
+	if found then
 		return rel:GetAttribute(idAttr)
 	end
 	error(`Celer: timed out after {timeout} seconds waiting for the server to register '{name}'`, 0)
@@ -1635,8 +1465,16 @@ function Protocol.register(runtime: any, name: string, ...: any)
 	if type(name) ~= "string" or #name == 0 then
 		error("Celer: event name must be a non-empty string")
 	end
-	if runtime._eventsByName[name] ~= nil then
-		error(`Celer: event '{name}' is already registered`)
+	local held = runtime._eventsByName[name]
+	-- A register cancelled while it waited for the server leaves its name free.
+	if held ~= nil then
+		if held._waiter == nil or coroutine.status(held._waiter) ~= "dead" then
+			error(`Celer: event '{name}' is already registered`)
+		end
+		if held._cancelWait ~= nil then
+			held._cancelWait()
+			held._cancelWait = nil
+		end
 	end
 	local escaped = escapeAttrName(name)
 	if #escaped + 2 > 100 then
@@ -1647,6 +1485,11 @@ function Protocol.register(runtime: any, name: string, ...: any)
 	local argsCodec = Compiler.compileTuple(schemas, Config)
 	local argsHash = Schema.hashSchemas(schemas, Config.MaxSchemaDepth)
 	local isServer = runtime.isServer
+	if not isServer and runtime._clientReliable == nil then
+		local queues = makeQueues(runtime)
+		runtime._clientReliable = queues.reliable
+		runtime._clientUnreliable = queues.unreliable
+	end
 
 	local ev: any = {
 		_name = name,
@@ -1660,6 +1503,9 @@ function Protocol.register(runtime: any, name: string, ...: any)
 		_rateWindow = nil,
 		_rateBuckets = nil,
 	}
+	if Config.KeepSchemas then
+		ev._schemas = schemas
+	end
 
 	function ev:Unreliable()
 		if self._isFunction then
@@ -1672,8 +1518,11 @@ function Protocol.register(runtime: any, name: string, ...: any)
 				makeServerFires(runtime, self)
 			end
 		else
-			local uAttr = runtime._reliable:GetAttribute("U_" .. self._escaped)
-			if uAttr ~= true then
+			-- A client that waited for the id can resume before the server's
+			-- modifier arrives; the deferred check then compares it, as it
+			-- does for Response.
+			local pending = self._waited and not self._validatedMods
+			if not pending and runtime._reliable:GetAttribute("U_" .. self._escaped) ~= true then
 				error(`Celer: event '{self._name}' is not marked Unreliable on the server`)
 			end
 			if not self._isUnreliable then
@@ -1691,11 +1540,11 @@ function Protocol.register(runtime: any, name: string, ...: any)
 			self._rateBuckets = nil
 			return self
 		end
-		if type(maxCalls) ~= "number" or maxCalls < 0 then
+		if type(maxCalls) ~= "number" or maxCalls ~= maxCalls or maxCalls < 0 then
 			error("Celer: SetRateLimit maxCalls must be a non-negative number")
 		end
 		local win = if windowSeconds == nil then 1 else windowSeconds
-		if type(win) ~= "number" or win <= 0 then
+		if type(win) ~= "number" or win ~= win or win <= 0 or win == math.huge then
 			error("Celer: SetRateLimit windowSeconds must be positive")
 		end
 		self._rateMax = maxCalls
@@ -1735,7 +1584,7 @@ function Protocol.register(runtime: any, name: string, ...: any)
 	end
 
 	function ev:SetResponseTimeout(seconds: number)
-		if type(seconds) ~= "number" or seconds <= 0 then
+		if type(seconds) ~= "number" or seconds ~= seconds or seconds <= 0 or seconds == math.huge then
 			error("Celer: SetResponseTimeout seconds must be a positive number")
 		end
 		self._responseTimeout = seconds
@@ -1768,22 +1617,32 @@ function Protocol.register(runtime: any, name: string, ...: any)
 	local idAttr = "I_" .. escaped
 	local id = rel:GetAttribute(idAttr)
 	if id == nil then
-		local ok, result = pcall(waitForEventId, rel, idAttr, name)
+		ev._waited = true
+		ev._waiter = coroutine.running()
+		local ok, result = pcall(waitForEventId, runtime, rel, idAttr, name, ev)
+		ev._waiter = nil
+		ev._cancelWait = nil
 		if not ok then
 			-- Leave nothing behind, so the same name can be registered again.
-			runtime._eventsByName[name] = nil
+			if runtime._eventsByName[name] == ev then
+				runtime._eventsByName[name] = nil
+			end
 			error(result, 0)
 		end
 		id = result
 	end
 	if type(id) ~= "number" or id < 1 or id > 255 or id ~= math.floor(id) then
-		runtime._eventsByName[name] = nil
+		if runtime._eventsByName[name] == ev then
+			runtime._eventsByName[name] = nil
+		end
 		error(`Celer: invalid server event id for '{name}'`)
 	end
 	local serverHash = rel:GetAttribute("H_" .. escaped)
 	if serverHash ~= argsHash then
 		local message = `Celer: schema mismatch for event '{name}' (server {tostring(serverHash)}, client {argsHash})`
-		runtime._eventsByName[name] = nil
+		if runtime._eventsByName[name] == ev then
+			runtime._eventsByName[name] = nil
+		end
 		refuse(runtime, ev, message)
 		runtime._eventsById[id] = ev
 		scheduleClientDrain(runtime)

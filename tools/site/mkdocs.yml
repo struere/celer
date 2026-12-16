@@ -12,6 +12,9 @@ site_dir: ../../public
 nav:
   - Overview: index.md
   - Getting started: getting-started.md
+  - Example: example.md
+  - Schema check: schema-check.md
+  - Upgrading: upgrading.md
   - API reference: api.md
   - Benchmarks: benchmarks.md
   - Design: design.md

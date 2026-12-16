@@ -1,15 +1,20 @@
 --!strict
 -- Lune throughput benchmark for the six Courier workloads, receive modes, and 5-arg zero-alloc dispatch.
 -- Runs each configuration in a fresh subprocess for isolated heap/GC measurements.
--- Usage: lune run benchmarks/throughput.luau [--rounds N] [--frames N] [--warmup N] [--suite all|core|receive|fivearg] [--mode all|interpreted|native] [--fastpath auto|string|loop] [--out results.csv]
--- For comparable numbers on a hybrid CPU, pin the run to the performance cores first (workers inherit it), e.g. in PowerShell:
---	(Get-Process -Id $PID).ProcessorAffinity = 0x5555; lune run benchmarks/throughput.luau
+-- Usage: lune run benchmarks/throughput.luau [--rounds N] [--frames N] [--warmup N] [--suite all|core|receive|fivearg] [--mode all|interpreted|native] [--fastpath auto|string|loop] [--heap MB] [--out results.csv]
+-- On Windows it pins itself and its workers to the performance cores (lib/pin.luau). Start `--worker` from a script of
+-- your own through benchmarks/pinned.ps1, or Windows will move long runs to the efficiency cores.
+-- A worker holds little memory, so the collector runs often and how often depends
+-- on what loading left behind. `--heap 64` keeps that many MB alive, as a game
+-- does: use it when a change moves decoding that it does not touch.
 
 local fs = require("@lune/fs")
 local luau = require("@lune/luau")
 local process = require("@lune/process")
 local roblox = require("@lune/roblox")
 local task = require("@lune/task")
+
+local Pin = require("./lib/pin")
 
 local DEFAULT_ROUNDS = 11
 local DEFAULT_WARMUP_FRAMES = 15
@@ -432,8 +437,14 @@ local function runWorkerCase(
 	measureFrames: number,
 	warmupFrames: number,
 	runAlloc: boolean,
-	fastPath: string
+	fastPath: string,
+	heapMB: number
 )
+	-- 65,536 values of 16 bytes to the megabyte.
+	local heap = table.create(heapMB)
+	for i = 1, heapMB do
+		heap[i] = table.create(65536, i)
+	end
 	local codegenEnabled = (modeName == "native")
 	local env = makeBenchEnv()
 	local sLoader = makeLoader({ game = env.serverGame, task = task, Instance = env.Instance }, codegenEnabled)
@@ -698,7 +709,12 @@ elseif process.args[1] == "--worker" then
 	local warmupFrames = tonumber(process.args[6]) or DEFAULT_WARMUP_FRAMES
 	local runAlloc = (process.args[7] ~= "noalloc")
 	local fastPath = process.args[8] or "auto"
-	runWorkerCase(suite, modeName, testName, measureFrames, warmupFrames, runAlloc, fastPath)
+	local heapMB = tonumber(process.args[9]) or 0
+	runWorkerCase(suite, modeName, testName, measureFrames, warmupFrames, runAlloc, fastPath, heapMB)
+	return
+end
+
+if Pin.relaunch("benchmarks/throughput.luau") then
 	return
 end
 
@@ -709,6 +725,7 @@ local warmupFrames = DEFAULT_WARMUP_FRAMES
 local suiteFilter = "all"
 local modeFilter = "all"
 local fastPathMode = "auto"
+local heapMB = 0
 local outCsvPath: string? = nil
 
 do
@@ -733,6 +750,9 @@ do
 		elseif arg == "--fastpath" then
 			i += 1
 			fastPathMode = process.args[i] or fastPathMode
+		elseif arg == "--heap" then
+			i += 1
+			heapMB = tonumber(process.args[i]) or heapMB
 		elseif arg == "--out" then
 			i += 1
 			outCsvPath = process.args[i]
@@ -829,6 +849,7 @@ for round = 1, rounds do
 			tostring(warmupFrames),
 			allocFlag,
 			fastPathMode,
+			tostring(heapMB),
 		})
 		local f = parseLineWithPrefix(out, "ROW")
 		if f == nil then

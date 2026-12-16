@@ -343,4 +343,12 @@ do
 		"early InvokeClient drained and returned reply to server")
 end
 
+-- 9. SetResponseTimeout rejects NaN and math.huge
+do
+	local pair = FakeNetwork.createPair()
+	local fn = pair.server:register("TimeoutCheck", pair.server.Data.NumberU8):Response(pair.server.Data.NumberU8)
+	assert(not pcall(function() fn:SetResponseTimeout(0 / 0) end), "NaN SetResponseTimeout rejected")
+	assert(not pcall(function() fn:SetResponseTimeout(math.huge) end), "infinite SetResponseTimeout rejected")
+end
+
 print("functions.spec: all function invoke tests passed")

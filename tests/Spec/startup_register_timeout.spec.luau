@@ -202,7 +202,7 @@ end
 -- 6. A register whose thread is cancelled while it waits: the deadline later
 -- fires without trying to resume a dead thread.
 do
-	local _s, c, net = newPair()
+	local _s, c, net, _player, armedTimers = newPair()
 	c.Config.ClientRegisterTimeout = 1
 	local waiter = coroutine.create(function()
 		c:register("Abandoned", c.Data.NumberU8)
@@ -212,6 +212,42 @@ do
 	coroutine.close(waiter)
 	net.advance(2) -- would raise "cannot resume dead coroutine"
 	net.flushDeferred()
+	assert(armedTimers() == 0, "abandoned waiter timer cleared")
+	assert(idListeners(net, "Abandoned") == 0, "abandoned waiter listener removed on timeout")
+	assert(c._runtime._eventsByName.Abandoned == nil, "abandoned waiter name cleared on timeout")
+end
+
+-- 7. Cancelling a waiting register and retrying immediately cleans up the old
+-- attribute listener and timer instead of leaking them until the old deadline.
+do
+	local s, c, net, player, armedTimers = newPair()
+	c.Config.ClientRegisterTimeout = 30
+	local waiter1 = net.task.spawn(function()
+		c:register("Gone", c.Data.NumberU8)
+	end)
+	assert(idListeners(net, "Gone") == 1, "initial listener")
+	assert(armedTimers() == 1, "initial timer")
+	net.task.cancel(waiter1)
+
+	local ev2
+	net.task.spawn(function()
+		ev2 = c:register("Gone", c.Data.NumberU8)
+	end)
+	assert(idListeners(net, "Gone") == 1, "cancelled waiter listener cleaned up immediately on retry")
+	assert(armedTimers() == 1, "cancelled waiter timer cancelled immediately on retry")
+
+	local goneS = s:register("Gone", s.Data.NumberU8)
+	assert(ev2 ~= nil, "retried register succeeded")
+	assert(idListeners(net, "Gone") == 0, "no listeners remaining")
+	assert(armedTimers() == 0, "no timers remaining")
+	net.flushDeferred()
+	local got
+	ev2.OnClientEvent:Connect(function(v)
+		got = v
+	end)
+	goneS:FireClient(player, 12)
+	s:flush()
+	assert(got == 12, "retried event works")
 end
 
 print("startup_register_timeout.spec: all registration timeout tests passed")

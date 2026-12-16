@@ -168,4 +168,47 @@ do
 	assert(not okBad and string.find(tostring(errBad), "expected string") ~= nil and q.callCount == 1, "writeSized1 fallback raises and preserves state")
 end
 
+-- 7. Starting capacity: what was asked for, at least 8 bytes, never over the packet limit,
+-- and always room for the two-byte call count.
+do
+	local cases: { { number } } = {
+		-- packet limit, initial capacity, expected
+		{ 65536, 1, 8 },
+		{ 65536, 2, 8 },
+		{ 65536, 4, 8 },
+		{ 65536, 7, 8 },
+		{ 65536, 8, 8 },
+		{ 65536, 9, 9 },
+		{ 65536, 16, 16 },
+		{ 65536, 65536, 65536 },
+		{ 900, 7, 8 },
+		{ 900, 8, 8 },
+		{ 900, 8192, 900 },
+		{ 9, 7, 8 },
+		{ 9, 256, 9 },
+		{ 8, 7, 8 },
+		{ 8, 256, 8 },
+		{ 7, 1, 7 },
+		{ 7, 7, 7 },
+		{ 7, 256, 7 },
+		{ 4, 1, 4 },
+		{ 4, 256, 4 },
+		{ 2, 1, 2 },
+		{ 2, 256, 2 },
+		{ 1, 1, 2 },
+		{ 1, 256, 2 },
+	}
+	local wrong = {}
+	for _, case in cases do
+		local limit, initial, want = case[1], case[2], case[3]
+		local q = Queue.new(limit, initial, 4096)
+		if q.capacity ~= want or q.initialCapacity ~= want or buffer.len(q.buf) ~= want then
+			wrong[#wrong + 1] = `limit {limit}, initial {initial}: expected {want}, got {q.capacity}`
+		end
+	end
+	assert(#wrong == 0, `starting capacity:\n  {table.concat(wrong, "\n  ")}`)
+	assert(Queue.new(65536).capacity == 256, "default starting capacity")
+	assert(Queue.new(100).capacity == 100, "default starting capacity under a smaller limit")
+end
+
 print("queue.spec: all queue tests passed")

@@ -190,6 +190,10 @@ function Compiler.compileTuple(schemas: { any }, configOverride: any?): Compiled
 		decoders[i] = codecs[i].decode
 	end
 	local scratch = table.create(argCount)
+	local function unpackAndClear(o: number, ...: any): (number, ...any)
+		table.clear(scratch)
+		return o, ...
+	end
 
 	return {
 		argCount = argCount,
@@ -212,7 +216,7 @@ function Compiler.compileTuple(schemas: { any }, configOverride: any?): Compiled
 				v, o = decoders[i](buf, o, limit, instances)
 				scratch[i] = v
 			end
-			return o, table.unpack(scratch, 1, argCount)
+			return unpackAndClear(o, table.unpack(scratch, 1, argCount))
 		end,
 	}
 end
