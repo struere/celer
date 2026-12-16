@@ -119,14 +119,30 @@ def site_links(text: str, folder: str = "") -> str:
 # ---------------------------------------------------------------- charts
 
 
-def bar_row(label: str, value: float, scale: float, series: str, shown: str, tip: str) -> str:
+def bar_row(label: str, value: float, scale: float, series: str, shown: str, tip: str, focusable: bool = True) -> str:
     share = max(0.0, min(1.0, value / scale))
+    tabindex = ' tabindex="0"' if focusable else ""
     return (
-        f'<div class="viz-row" tabindex="0" data-tip="{html.escape(tip, quote=True)}">'
+        f'<div class="viz-row"{tabindex} data-tip="{html.escape(tip, quote=True)}">'
         f'<span class="viz-label">{html.escape(label)}</span>'
         f'<span class="viz-track"><span class="viz-bar {series}" style="--share:{share:.4f}"></span>'
         f'<span class="viz-value">{html.escape(shown)}</span></span></div>'
     )
+
+
+def demote_headings(text: str, levels: int = 1) -> str:
+    """Shift Markdown ATX headings down outside fenced code blocks."""
+    out, fenced = [], False
+    for line in text.split("\n"):
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+        if not fenced:
+            match = re.match(r"^(#{1,5}) (.+)$", line)
+            if match:
+                hashes = "#" * min(6, len(match.group(1)) + levels)
+                line = f"{hashes} {match.group(2)}"
+        out.append(line)
+    return "\n".join(out)
 
 
 def group(title: str, rows: list) -> str:
@@ -191,7 +207,7 @@ def rivals_charts(rivals: list, mode: str, mode_label: str, label: str) -> str:
                 f"(Fire {float(r['fire_ms']):.2f}, Flush {float(r['flush_ms']):.2f}, "
                 f"Decode {float(r['decode_ms']):.2f}; {float(r['bytes_per_msg']):.0f} B/msg)"
             )
-            bars.append(bar_row(name, val, scale, series, f"{val:.2f}", tip))
+            bars.append(bar_row(name, val, scale, series, f"{val:.2f}", tip, focusable=False))
         groups.append(group(test, bars))
     return chart(groups, label, legend=[("Celer", "s1"), ("Other libraries", "muted")], grid=True, wide=True)
 
@@ -289,7 +305,7 @@ def studio_results(readme: str) -> tuple:
 def heavy_stress_charts() -> str:
     workloads = [
         (
-            "Numbers (1,000 msgs/frame)",
+            "Numbers (0.1.2, 9 Dec — 1,000/fr)",
             103,
             [
                 ("Celer 0.1.2", 102.5, 101.1, 90, 106, "s1"),
@@ -298,7 +314,7 @@ def heavy_stress_charts() -> str:
             ],
         ),
         (
-            "Vectors (1,000 msgs/frame)",
+            "Vectors (0.1.2, 9 Dec — 1,000/fr)",
             140,
             [
                 ("QuickNet²", 140, 139.6, 134, 146, "muted"),
@@ -307,7 +323,7 @@ def heavy_stress_charts() -> str:
             ],
         ),
         (
-            "Booleans (1,000 msgs/frame)",
+            "Booleans (0.1.2, Dec — 1,000/fr)",
             86,
             [
                 ("Celer 0.1.2", 86, 84.3, 74, 89, "s1"),
@@ -341,8 +357,8 @@ def studio_chart(results: list) -> str:
         for name in names:
             values = runs[name]
             middle = statistics.median(values)
-            short = "Celer" if name.startswith("Celer") else name.replace(" 0.6.2", "")
-            series = "s1" if short == "Celer" else "muted"
+            short = "Celer (0.1.2)" if name.startswith("Celer") else name.replace(" 0.6.2", "")
+            series = "s1" if name.startswith("Celer") else "muted"
             shown = f"{middle:g}"
             if len(values) == 1:
                 tip = f"{name}, {test}: median {shown} FPS (10 runs)"
@@ -363,7 +379,16 @@ def read_version() -> str:
     return match.group(1)
 
 
-def index_page(readme: str, version: str) -> str:
+def latest_changelog(changelog: str, version: str) -> str:
+    heading = f"## {version} - "
+    starts = [i for i, line in enumerate(changelog.split("\n")) if line.startswith(heading)]
+    if len(starts) != 1:
+        raise SystemExit(f"CHANGELOG.md: expected one heading starting with '{heading}', found {len(starts)}")
+    exact = changelog.split("\n")[starts[0]].strip()
+    return demote_headings(site_links(section(changelog, exact, "CHANGELOG.md")), 1)
+
+
+def index_page(readme: str, version: str, changelog: str) -> str:
     return f"""# Celer
 
 Celer is a runtime-schema networking library for Roblox. Events and functions
@@ -376,14 +401,22 @@ Release: [v{version}]({REPO}/-/releases/v{version}). [Source on GitLab]({REPO}).
 ## What you get
 
 - **Events and functions** with a familiar shape: `register`, `FireServer`,
-  `FireClient`, `:Response(...)`, `InvokeServer`.
-- **A schema for every argument**: numbers, strings, Roblox datatypes, structs,
-  arrays, maps, unions and quantized values.
+  `FireClient`, `:Response(...)`, `InvokeServer`, and structured `TryInvoke*`
+  results.
+- **A schema for every argument**: numbers, varints, packed bitflags, strings,
+  Roblox datatypes, structs, arrays, maps, `Data.oneOf`, `Data.Any`, and
+  quantized values.
 - **Receive modes** that skip building a table per element when that is the cost.
 - **Hostile input handled by construction**: lengths are capped before
-  allocating, a bad packet is dropped, and one player cannot answer another's
-  invoke.
-- **Luau types** for checked arguments and autocomplete.
+  allocating, bad packets are dropped, one player cannot answer another's
+  invoke, and `Celer:stats()` / `Config.MaxBytesPerFrame` monitor and bound
+  inbound traffic.
+- **Payload measurement & directional Luau types** (`Celer:measure`,
+  `ServerEvent` / `ClientEvent` / `ServerFunction` / `ClientFunction`).
+
+## What's new in v{version}
+
+{latest_changelog(changelog, version)}
 
 ## A first event
 
@@ -394,7 +427,7 @@ Release: [v{version}]({REPO}/-/releases/v{version}). [Source on GitLab]({REPO}).
 - [Getting started](getting-started.md): install it and switch from QuickNet.
 - [Example](example.md): a small working game, to read or to start from.
 - [Schema check](schema-check.md): find mismatched events before you start the game.
-- [Upgrading from 0.1.2](upgrading.md): what to change, and what to deploy together.
+- [Upgrading](upgrading.md): moving from `0.1.2` or between `0.2.x` releases.
 - [API reference](api.md): every method, schema, receive mode and limit.
 - [Benchmarks](benchmarks.md): how it compares, and how that was measured.
 - [Design](design.md): the architecture, security rules and performance findings.
@@ -403,7 +436,15 @@ Release: [v{version}]({REPO}/-/releases/v{version}). [Source on GitLab]({REPO}).
 
 def getting_started_page(readme: str) -> str:
     parts = ["# Getting started"]
-    for heading in ("## Install", "## Quick start", "## Example, schema check and upgrading", "## Coming from QuickNet", "## Large struct arrays"):
+    for heading in (
+        "## Install",
+        "## Quick start",
+        "## Example, schema check and upgrading",
+        "## Finding large payloads",
+        "## Runtime stats and directional types",
+        "## Coming from QuickNet",
+        "## Large struct arrays",
+    ):
         parts.append(f"{heading}\n\n{section(readme, heading, 'README.md')}")
     return site_links("\n\n".join(parts))
 
@@ -441,9 +482,20 @@ built on them.
 """)
 
 
-def benchmarks_page(readme: str, design: str) -> str:
+def benchmarks_page(readme: str, design: str, version: str) -> str:
     rows = load_baseline()
     rivals = load_rivals()
+    all_libs = sorted({r["lib"] for r in rivals})
+    serialized_libs = [lib for lib in all_libs if lib != "Roblox"]
+    round_counts = {int(r["rounds"]) for r in rivals if r["status"] == "ok"}
+    frame_counts = {int(r["frames"]) for r in rivals if r["status"] == "ok"}
+    if len(round_counts) != 1 or len(frame_counts) != 1:
+        raise SystemExit(f"benchmarks/results/rivals.csv: expected consistent rounds/frames, got {round_counts}, {frame_counts}")
+    rounds = next(iter(round_counts))
+    frames = next(iter(frame_counts))
+    total_libs = len(all_libs)
+    serialized_count = len(serialized_libs)
+
     workloads = [(name, name) for name in WORKLOADS]
     studio, studio_table = studio_results(readme)
     described = "\n".join(f"| {name} | {what} |" for name, what in WORKLOADS.items())
@@ -455,6 +507,8 @@ def benchmarks_page(readme: str, design: str) -> str:
     u8_arrays = section(design, "### `u8` arrays: three encoders", "docs/DESIGN.md")
     booleans = section(design, "### Booleans", "docs/DESIGN.md")
     polish = section(design, "### Codec polish, load-probe hardening, and rejected experiments", "docs/DESIGN.md")
+    non_entities = demote_headings(section(design, "## Non-Entities codec optimizations (15 December 2026)", "docs/DESIGN.md"), 1)
+    v022_notes = demote_headings(section(design, "## Hardening, runtime stats, and dispatch/codec polish (16 December 2026)", "docs/DESIGN.md"), 1)
 
     return site_links(f"""# Benchmarks
 
@@ -465,26 +519,26 @@ bench, 250 messages a frame:
 | --- | --- |
 {described}
 
-## In Roblox Studio
+## In Roblox Studio (`0.1.2`)
 
-Courier's bench with every library in one place, all running interpreted.
-**Frames per second, higher is better; Studio caps at 240 and the bench counts
-in steps of 4.** Celer wins Dict (+13 FPS over QuickNet²) and Strings (+4.5 FPS),
-beats QuickNet² on Entities (+4 FPS), and ties QuickNet² on Numbers (212 FPS
-each, with 0 vs 1,024 bytes per message client allocation), Vectors (at the
-cap) and Booleans (within run-to-run noise of about 9%). Courier leads Entities
-by 7 FPS and Booleans by 8 FPS because its generated code writes literal field
-names into bytecode; the receive modes below go past that floor. Under 4× load
-(1,000 messages a frame, below the 240 ceiling, 10 Studio runs), Celer `0.1.2`
-leads `Numbers` at **102.5** FPS (`101.1` mean) vs QuickNet² `89` and Courier
-`64`, a gap that is a tie at 250 messages; `Vectors` is a tie within noise
-(Celer `136`, QuickNet² `140`, Courier `131`). At 4× `Booleans` load (an earlier
-session), Celer `0.1.2` leads at **86** FPS (`84.3` mean) vs Celer `0.1.1`
-`81`, QuickNet² `74`, Courier `74`, and QuickNet `54`.
+Courier's bench with every library in one place, all running interpreted (`0.2.x`
+has not been benchmarked in live Studio yet). **Frames per second, higher is better;
+Studio caps at 240 and the bench counts in steps of 4.** Celer `0.1.2` wins Dict
+(+13 FPS over QuickNet²) and Strings (+4.5 FPS), beats QuickNet² on Entities
+(+4 FPS), and ties QuickNet² on Numbers (212 FPS each, with 0 vs 1,024 bytes per
+message client allocation), Vectors (at the cap) and Booleans (within run-to-run
+noise of about 9%). Courier leads Entities by 7 FPS and Booleans by 8 FPS because
+its generated code writes literal field names into bytecode; the receive modes
+below go past that floor. Under 4× load (1,000 messages a frame, below the 240
+ceiling, 10 Studio runs), Celer `0.1.2` leads `Numbers` at **102.5** FPS (`101.1`
+mean) vs QuickNet² `89` and Courier `64`, a gap that is a tie at 250 messages;
+`Vectors` is a tie within noise (Celer `136`, QuickNet² `140`, Courier `131`). At
+4× `Booleans` load (an earlier session), Celer `0.1.2` led at **86** FPS (`84.3`
+mean) vs Celer `0.1.1` `81`, QuickNet² `74`, Courier `74`, and QuickNet `54`.
 
-Bars show the median of 10 runs in one session (9 December 2026, 4 rounds each), each test on
-its own scale. Every individual run, mean, and 95% bootstrap confidence interval
-is in [docs/DESIGN.md]({REPO}/-/blob/main/docs/DESIGN.md#studio-results).
+Bars show the median of 10 runs in one session (9 December 2026, 4 rounds each, Celer `0.1.2`),
+each test on its own scale. Every individual run, mean, and 95% bootstrap confidence
+interval is in [docs/DESIGN.md]({REPO}/-/blob/main/docs/DESIGN.md#studio-results).
 
 {studio_chart(studio)}
 
@@ -492,16 +546,16 @@ is in [docs/DESIGN.md]({REPO}/-/blob/main/docs/DESIGN.md#studio-results).
 
 {heavy_stress_charts()}
 
-## Current build, under Lune
+## v{version}, under Lune
 
-Celer alone, outside Roblox: 250 sends, flush, then server decode and dispatch.
-**Milliseconds per frame, lower is better**, interpreted (as Roblox clients run)
-and with `@native` (as servers can). Median over 11 rounds, each case in its own
-process, on an i7-12700F pinned to its performance cores. The machine's load
-moves all numbers together, by 10-20% between sessions, so compare runs made at
-the same time.
+Celer `v{version}` alone, outside Roblox: 250 sends, flush, then server decode
+and dispatch. **Milliseconds per frame, lower is better**, interpreted (as Roblox
+clients run) and with `@native` (as servers can). Median over 11 rounds, each case
+in its own process, on an i7-12700F pinned to its performance cores. The machine's
+load moves all numbers together, by 10-20% between sessions, so compare runs
+made at the same time.
 
-{lune_charts(rows, "core", workloads, "Lune benchmark, milliseconds per frame by workload")}
+{lune_charts(rows, "core", workloads, f"Celer v{version} Lune benchmark, milliseconds per frame by workload")}
 
 {lune_table(rows, "core", workloads, "Test")}
 
@@ -517,10 +571,10 @@ it (100 entities per message). [What each mode hands the listener](api.md#receiv
 
 {lune_table(rows, "receive", RECEIVE_MODES, "Schema")}
 
-## Multi-library benchmark (LuneBlox)
+## Multi-library benchmark (LuneBlox, `v{version}`)
 
-All 19 libraries compared headlessly on `luneblox 0.10.13` (i7-12700F P-cores,
-`250` payloads/frame across 3 rounds of 40 frames, `64 MB` baseline heap,
+All {total_libs} libraries compared headlessly on `luneblox` (`v{version}`, i7-12700F P-cores,
+`250` payloads/frame across {rounds} rounds of {frames} frames, `64 MB` baseline heap,
 all traffic limits lifted, `0%` packet loss and payload equality verified).
 In `@native`, only modules declaring `--!native` or `@native` compile natively,
 matching Roblox servers. Raw `Roblox` (`RemoteEvent`) is excluded from CPU charts
@@ -529,13 +583,13 @@ serialization. **Milliseconds per frame, lower is better.**
 
 ### `@native` (server)
 
-{rivals_charts(rivals, "native", "@native", "19-library LuneBlox benchmark, @native milliseconds per frame")}
+{rivals_charts(rivals, "native", "@native", f"{total_libs}-library LuneBlox benchmark, @native milliseconds per frame")}
 
 ### Interpreted (client)
 
-{rivals_charts(rivals, "interpreted", "Interpreted", "19-library LuneBlox benchmark, interpreted milliseconds per frame")}
+{rivals_charts(rivals, "interpreted", "Interpreted", f"{total_libs}-library LuneBlox benchmark, interpreted milliseconds per frame")}
 
-### All 18 serialized libraries by workload
+### All {serialized_count} serialized libraries by workload
 
 {rivals_tables(rivals)}
 
@@ -561,6 +615,14 @@ serialization. **Milliseconds per frame, lower is better.**
 
 {polish}
 
+### Non-Entities codec & shared-run optimizations (`v0.2.1`)
+
+{non_entities}
+
+### Hardening, runtime stats, and dispatch/codec polish (`v{version}`)
+
+{v022_notes}
+
 ## Run them yourself
 
 ```sh
@@ -576,16 +638,17 @@ Studio](docs/BENCHMARKING.md), and how to get steady numbers on a hybrid CPU.
 def main() -> None:
     shutil.rmtree(OUT, ignore_errors=True)
     OUT.mkdir(parents=True)
-    readme, design = read("README.md"), read("docs/DESIGN.md")
-    write("index.md", index_page(readme, read_version()))
+    readme, design, changelog = read("README.md"), read("docs/DESIGN.md"), read("CHANGELOG.md")
+    version = read_version()
+    write("index.md", index_page(readme, version, changelog))
     write("getting-started.md", getting_started_page(readme))
     write("example.md", example_page())
     write("schema-check.md", site_links(read("docs/SCHEMA_CHECK.md"), "docs"))
     write("upgrading.md", site_links(read("docs/UPGRADING.md"), "docs"))
     write("api.md", site_links(read("docs/API.md"), "docs"))
     write("design.md", design_page(design))
-    write("benchmarks.md", benchmarks_page(readme, design))
-    write("changelog.md", site_links(read("CHANGELOG.md")))
+    write("benchmarks.md", benchmarks_page(readme, design, version))
+    write("changelog.md", site_links(changelog))
     (OUT / "assets").mkdir()
     shutil.copyfile(ROOT / "tools" / "site" / "bench.css", OUT / "assets" / "bench.css")
     print(f"wrote {len(list(OUT.glob('*.md')))} pages to {OUT.relative_to(ROOT)}")

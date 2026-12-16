@@ -11,6 +11,11 @@ local Input = Celer:register("Input", Data.VarUInt32, Data.VarInt32, Data.flags(
 local Bridge = Celer:register("Bridge", Data.Any, Data.oneOf(Data.NumberU8, Data.string(16), Data.Any)) :: Celer.Event<any, any>
 local Forward = Celer:register("Forward", Data.any({ enums = { Enum.KeyCode }, unsupported = "nil" })) :: Celer.Event<any>
 
+local srvEv = Celer:register("SrvEv", Data.NumberU8) :: Celer.ServerEvent<number>
+local cliEv = Celer:register("CliEv", Data.NumberU8) :: Celer.ClientEvent<number>
+local srvFn = Celer:register("SrvFn", Data.String):Response(Data.Boolean) :: Celer.ServerFunction<(string), (boolean)>
+local cliFn = Celer:register("CliFn", Data.String):Response(Data.Boolean) :: Celer.ClientFunction<(string), (boolean)>
+
 local function server(player: Player)
 	Move.OnServerEvent:Connect(function(from: Player, position: Vector3, flags: number)
 		print(from.Name, position.X + flags)
@@ -20,6 +25,10 @@ local function server(player: Player)
 	Move:FireAllClients(Vector3.zero, 1)
 	Move:FireAllExcept(player, Vector3.zero, 1)
 	Move:SetRateLimit(60, 1)
+	srvEv:FireClient(player, 1)
+	srvEv.OnServerEvent:Connect(function(from: Player, n: number)
+		print(from.Name, n)
+	end)
 	Ask.OnServerInvoke = function(_from: Player, text: string): boolean
 		return text == "hi"
 	end
@@ -33,6 +42,10 @@ local function server(player: Player)
 		local reason: Celer.InvokeFailure = result.Reason
 		warn(reason)
 	end
+	local srvRes = srvFn:TryInvokeClient(player, "hi")
+	if srvRes.Success then
+		print(srvRes:Unpack())
+	end
 end
 
 local function client()
@@ -41,6 +54,10 @@ local function client()
 	end)
 	connection:Disconnect()
 	Move:FireServer(Vector3.zero, 2)
+	cliEv:FireServer(2)
+	cliEv.OnClientEvent:Connect(function(n: number)
+		print(n)
+	end)
 	Input:FireServer(120, -3, { jump = true })
 	local position, flags = Move.OnClientEvent:Wait()
 	print(position.Z + flags)
@@ -49,6 +66,8 @@ local function client()
 	print(ok)
 	local result: Celer.InvokeResult<boolean> = Ask:TryInvokeServer("hi")
 	if result.Success then print(result:Unpack()) end
+	local cliRes = cliFn:TryInvokeServer("hi")
+	if cliRes.Success then print(cliRes:Unpack()) end
 	Celer:flush()
 end
 
@@ -66,9 +85,16 @@ local function measure()
 	else
 		warn(report.Reason)
 	end
+	local named = Celer:measure("Move", Vector3.zero, 1)
 	local other: Celer.Measurement = Celer:measureSchema({ Data.String }, { "a", "b" })
-	print(Celer:measure("Move", Vector3.zero, 1).Bytes, other.InstanceCount, other.Type, other.OwnBytes)
-	Celer.Config.KeepSchemas = true
+	if named.Success and other.Success then
+		print(named.Bytes, other.InstanceCount, other.Type, other.OwnBytes)
+	end
+	local cfg: Celer.Config = Celer.Config
+	cfg.KeepSchemas = true
+	cfg.MaxBytesPerFrame = nil
+	local st: Celer.Stats = Celer:stats()
+	print(st.DecodeErrors, st.FrameCapDrops, st.UnknownEventDrops, st.RateLimited, st.EarlyDrops, st.InvokeTimeouts)
 end
 
 return { server, client, measure }

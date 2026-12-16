@@ -49,6 +49,7 @@ A/B that counted bytes this way lost the first request of a session.)
 | `Celer:flush()` | Sends everything queued now instead of at the end of the frame. |
 | `Celer.Config` | See [Limits](#limits-and-what-happens-at-them). |
 | `Celer.Data` | Schema values and constructors. |
+| `Celer:stats()` | [Read-only `Stats` snapshot](#runtime-counters) of dropped packets, decode errors, rate limits, early drops and invoke timeouts. |
 | `Celer.VERSION` | Version string. |
 
 A client whose schemas or `:Response(...)` do not match the server's, or that
@@ -84,8 +85,8 @@ caller. A failed packet is never retried automatically.
 | Method | Side | Meaning |
 | --- | --- | --- |
 | `event:FireServer(...)` | client | Send to the server. |
-| `event:FireClient(player, ...)` | server | Send to one player. |
-| `event:FireClients(players, ...)` | server | Send to a list of players. |
+| `event:FireClient(player, ...)` | server | Send to one `Player`. Rejects non-`Player` Instances, primitives, and (in live Roblox) table stand-ins. |
+| `event:FireClients(players, ...)` | server | Send to a list of `Player`s. Validates the whole list before queueing to any recipient. |
 | `event:FireAllClients(...)` | server | Send to everyone. |
 | `event:FireAllExcept(player, ...)` | server | Send to everyone but one. |
 | `event.OnServerEvent` | server | [Signal](#listeners) of `(player, ...)`. |
@@ -93,7 +94,7 @@ caller. A failed packet is never retried automatically.
 | `event:Unreliable()` | both | Send on the unreliable remote: no ordering or delivery guarantee, 900 bytes a packet. Call it on both sides, right after `register`. Returns the event. |
 | `event:SetRateLimit(maxCalls, windowSeconds)` | server | Calls per player per window (default window 1 s). `nil` removes it. Returns the event. |
 
-Sending to a player who has left does nothing.
+Sending to a departed `Player` does nothing. Fake table players are still accepted in offline harnesses where `typeof(game) ~= "Instance"`.
 
 ## Functions
 
@@ -107,9 +108,9 @@ local Ask = Celer:register("Ask", Data.String):Response(Data.Boolean)
 | Member | Side | Meaning |
 | --- | --- | --- |
 | `fn:InvokeServer(...)` | client | Call the server and yield for the results. |
-| `fn:InvokeClient(player, ...)` | server | Call one client and yield for the results. Only that player can answer. |
+| `fn:InvokeClient(player, ...)` | server | Call one `Player` and yield for the results. Rejects non-`Player` Instances, primitives, and (in live Roblox) table stand-ins; only that player can answer. |
 | `fn:TryInvokeServer(...)` | client | Yield for a result with a `Success` field. |
-| `fn:TryInvokeClient(player, ...)` | server | Same result, for a call to one player. |
+| `fn:TryInvokeClient(player, ...)` | server | Same result, for a call to one `Player` (same target checks as `InvokeClient`). |
 | `fn.OnServerInvoke = function(player, ...) end` | server | The server's handler. It may yield. |
 | `fn.OnClientInvoke = function(...) end` | client | The client's handler. |
 | `fn:SetResponseTimeout(seconds)` | both | How long this side waits for answers (default 10). |
@@ -117,8 +118,9 @@ local Ask = Celer:register("Ask", Data.String):Response(Data.Boolean)
 
 An invoke returns **nothing** when the handler is missing or raises, the results
 do not fit the response schemas, the call is rate limited, the wait times out, or
-the player leaves. Check for `nil` if `nil` is not a valid result. Functions are
-always reliable.
+the player leaves. Handler errors (with a traceback) and unencodable replies
+also emit a warning on the handler's side while sending the failure sentinel.
+Check for `nil` if `nil` is not a valid result. Functions are always reliable.
 
 Use the `TryInvoke` methods when an empty response or a `nil`
 result is valid. On success, `Count` includes nils and `:Unpack()` returns the values
@@ -240,10 +242,13 @@ field or a non-boolean value raises.
 | `Data.Region3int16` | 12 | |
 | `Data.Faces` / `Axes` | 1 | |
 
-Send each value as its schema's type. Some of the faster array paths convert
-between a number and its text instead of raising (`5` arrives as `"5"` in a
-string array, `"65"` as `65` in a `u8` array); other paths raise, and which one
-runs depends on the machine.
+Send each value as its schema's type. With `U8EncodeMode = "auto"` and
+`FastPathMode = "auto"`, `NumberU8` arrays and columns accept numeric strings such
+as `"65"` consistently across all auto-selected writers (`"char"`, `"lut"`, and
+`"loop"`); explicit `"lut"` or `"loop"` require numbers. In `FastPathMode = "string"`
+(or `"auto"` when `string.pack` wins the load probe), `{ Data.String }` arrays and
+string columns of up to 512 items coerce numbers to their decimal text (`5` arrives
+as `"5"`), while `"loop"` requires strings.
 
 ### Containers
 
@@ -343,7 +348,9 @@ is the plain one, so only the receiving side needs it.
 **`Data.view(struct, max?)`** (an array of a fixed-size struct) hands the
 listener a read-only view of the packet and decodes on access. The wire format is
 that of `{ struct }`. Field values are checked when read, so a bad value from a
-client raises at `get`.
+client raises at `get`. A `View` retains a reference to the packet buffer, so read
+the fields you need or copy rows with `readInto`/`toTable` in the listener rather
+than holding the `View` across frames.
 
 ```lua
 view:len()                   -- number of rows
@@ -400,7 +407,7 @@ Use `measureSchema` for a function's response, too.
 
 | Field | Meaning |
 | --- | --- |
-| `Success`, `Reason` | `false` and the error that sending would raise, if the value cannot be sent. The other fields are then `nil`. |
+| `Success`, `Reason` | `Measurement` is `MeasurementOk \| MeasurementFailed`: when `Success` is `false`, `Reason` is the error sending would raise and the other fields are absent. Check `if report.Success then` before reading `Bytes` and the other fields. |
 | `Bytes` | The arguments, encoded. Exactly what this call adds to a packet, without framing. |
 | `FixedBytes`, `VariableBytes` | The least any value of the schema takes, and the rest. |
 | `InstanceCount` | Instances sent beside the buffer. Each takes 2 bytes in it, 3 in `Data.Any`; what Roblox sends for the reference itself is not known. |
@@ -428,16 +435,27 @@ Annotate the result to have calls and listeners checked and completed:
 ```lua
 local Move = Celer:register("Move", Data.Vector3F32, Data.NumberU8) :: Celer.Event<Vector3, number>
 local Ask = Celer:register("Ask", Data.String):Response(Data.Boolean) :: Celer.Function<(string), (boolean)>
+
+-- Separate directional types for server and client modules:
+local MoveServer: Celer.ServerEvent<Vector3, number> = Move
+local AskServer: Celer.ServerFunction<(string), (boolean)> = Ask
 ```
 
-Also exported: `Celer.Signal<A...>`, `Celer.Connection`, `Celer.View<T>`,
-`Celer.Data` and `Celer.Schema`, `Celer.Measurement` and `Celer.MeasuredField`. The annotation is your claim; nothing checks it
+Also exported: `Celer.ServerEvent<A...>`, `Celer.ClientEvent<A...>`,
+`Celer.ServerFunction<A..., R...>`, `Celer.ClientFunction<A..., R...>`,
+`Celer.Signal<A...>`, `Celer.Connection`, `Celer.View<T>`,
+`Celer.Config`, `Celer.Stats`, `Celer.Data`, `Celer.Schema`,
+`Celer.Measurement`, `Celer.MeasurementOk`, `Celer.MeasurementFailed` and
+`Celer.MeasuredField`. Prefer the server/client aliases when typing each side
+separately. `Measurement` is a union on `Success`, so strict Luau narrows after
+`if report.Success then`. The annotation is your claim; nothing checks it
 against the schemas.
 
 ## Limits and what happens at them
 
 Set `Celer.Config` before registering events: codecs capture the length limits
-when `register` runs. Both sides should use the same values.
+when `register` runs. Unknown keys raise on assignment, and field bounds and
+mode names are validated when `register` runs. Both sides should use the same values.
 Events registered with one `Data.any(...)` result share its codec, about 9 KB, as long
 as these limits have not changed in between: call `Data.any` once and reuse the result.
 
@@ -450,7 +468,8 @@ as these limits have not changed in between: call `Data.any` once and reuse the 
 | `MaxPacketSize` | 65,536 bytes | **Split.** Queued calls go out as several packets. A single call that cannot fit raises. A larger incoming packet is dropped. |
 | `MaxUnreliablePacketSize` | 900 bytes | **Split**, the same way (Roblox drops unreliable payloads over 1,000 bytes). |
 | `MaxInstancesPerPacket` | 256 | **Split.** A single call with more raises. |
-| `MaxCallsPerFrame` | 1,024 | **Dropped, server side.** Counted per player per server frame. A packet that would pass the limit is dropped whole, without a warning. |
+| `MaxCallsPerFrame` | 1,024 | **Dropped, server side.** Counted per player per server frame. A packet that would pass the limit is dropped whole without a warning and counted in `FrameCapDrops`. |
+| `MaxBytesPerFrame` | `nil` | Optional per-player per-frame server inbound byte cap (reliable and unreliable combined; Instances are not counted). A packet whose byte length would pass it is dropped whole before committing `MaxCallsPerFrame`, and counted in `FrameCapDrops`. Set this to at least `MaxPacketSize` plus room for several bursts arriving in one frame, or legitimate packets will drop silently. |
 | `MaxEarlyQueueSeconds` | 10 s | Calls waiting for a client to register an event expire after this window. Later packets queue in arrival order. A yielding event listener lets the queue continue draining. |
 | `MaxEarlyReliablePackets` / `MaxEarlyReliableBytes` | 512 packets / 4 MiB | Limits the client's reliable registration backlog. When either budget fills, newer packets are dropped first. A partially consumed packet counts at its full buffer size. |
 | `MaxEarlyUnreliablePackets` / `MaxEarlyUnreliableBytes` | 256 packets / 256 KiB | Same policy for the independent unreliable backlog. |
@@ -493,4 +512,26 @@ always used the defaults for its queues.
 | `BoolDecodeMode` | `"auto"` | `"rows"` or `"btest"`, likewise for decoding boolean arrays. `FastPathMode` does not affect booleans. |
 | `BoolEncodeMode` | `"auto"` | `"tree"` or `"branch"`, for encoding them. |
 | `KeepSchemas` | `false` | Events keep the schemas they are registered with, for [`Celer:measure`](#measuring-payloads) to name fields. |
-| `U8EncodeMode` | `"auto"` | `"char"` (`string.char`, fastest alone, a string of garbage per array), `"lut"` (lookup tables, no garbage) or `"loop"`, for encoding `NumberU8` arrays. Only `"char"` takes a numeric string such as `"65"`. |
+| `U8EncodeMode` | `"auto"` | `"char"` (`string.char`, fastest alone, a string of garbage per array), `"lut"` (lookup tables, no garbage) or `"loop"`, for encoding `NumberU8` arrays and columns. `"auto"` accepts numeric strings such as `"65"` under every chosen writer; explicit `"lut"` and `"loop"` require numbers. |
+
+## Runtime counters
+
+`Celer:stats()` returns a frozen snapshot of the current runtime's counters
+(`Celer.Stats`). Counters are cumulative for that runtime copy since startup and
+never reset; calling `Celer:stats()` outside a running game raises an error.
+
+```lua
+local stats = Celer:stats()
+if stats.FrameCapDrops > 0 then
+	warn("dropped inbound frames:", stats.FrameCapDrops)
+end
+```
+
+| Field | Meaning |
+| --- | --- |
+| `DecodeErrors` | Packets rejected or cut short by malformed headers, size violations, or codec decode errors. |
+| `FrameCapDrops` | Server-side packets dropped by `MaxCallsPerFrame` or `MaxBytesPerFrame`. |
+| `UnknownEventDrops` | Server-side packets cut at an unregistered event ID. |
+| `RateLimited` | Server-side event calls or invoke requests discarded by `SetRateLimit`. |
+| `EarlyDrops` | Client-side early packets evicted by an early-queue budget or expired past `MaxEarlyQueueSeconds`. |
+| `InvokeTimeouts` | Pending `Invoke*` / `TryInvoke*` calls that timed out waiting for a reply. |

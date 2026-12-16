@@ -553,7 +553,7 @@ function Dynamic.compileAny(config: any, hints: any, enums: { any }?, sendNil: b
 				if nodes > maxNodes then
 					error(`Celer: Data.Any value has more than {maxNodes} items`)
 				end
-				if item == floor(item) and item >= -2147483648 and item <= 2147483647 then
+				if item == floor(item) and (item ~= 0 or 1 / item > 0) and item >= -2147483648 and item <= 2147483647 then
 					if item >= 0 and item <= 255 then
 						writeu8(buf, o, T_U8)
 						writeu8(buf, o + 1, item)
@@ -592,7 +592,7 @@ function Dynamic.compileAny(config: any, hints: any, enums: { any }?, sendNil: b
 			error(`Celer: Data.Any nesting exceeds {maxDepth} levels (does a table contain itself?)`)
 		end
 		local n = 0
-		while rawget(t, n + 1) ~= nil do
+		while n <= maxArr and rawget(t, n + 1) ~= nil do
 			n += 1
 		end
 		if n > maxArr then
@@ -655,7 +655,7 @@ function Dynamic.compileAny(config: any, hints: any, enums: { any }?, sendNil: b
 		local kind = type(v)
 		if kind == "number" then
 			-- The smallest form that gives the number back exactly.
-			if v == floor(v) then
+			if v == floor(v) and (v ~= 0 or 1 / v > 0) then
 				if v >= 0 and v <= 255 then
 					writeu8(buf, off, T_U8)
 					writeu8(buf, off + 1, v)

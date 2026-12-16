@@ -68,8 +68,8 @@ More types come after milestone 1.
   schemas know their exact size, so encoding skips bounds bookkeeping.
 - **0- and 1-argument fast paths.** `Fire*(...)` with one argument must not
   build `{...}`; generate per-arity fire functions.
-- **Queues.** One reliable and one unreliable queue per player (server) or
-  per side (client). A queue owns a growable buffer: encode into it; if a
+- **Queues.** One reliable queue per player (with a lazy `unreliable` queue
+  allocated on first unreliable send on the server) or two per side (client). A queue owns a growable buffer: encode into it; if a
   write runs past the end (Luau raises "buffer access out of bounds"), grow
   and retry the call. A failed encode restores the offset, Instance list,
   packet boundary and open event run. Each sealed packet records the offset
@@ -107,10 +107,9 @@ More types come after milestone 1.
   Fixed events consisting only of numbers and Booleans, and plain byte and
   Boolean arrays without metatables, cannot call user code while writing.
   They keep the direct encoder path unless a seal may need to be undone.
-- **Idle players.** The server still scans the player map. It skips both queue
-  flushes for a player when both queues have finished their idle cleanup and
-  neither has an open call. Each queue records that cleanup in `_settled`.
-  Sealing a packet clears the flag because the open call count returns to
+- **Idle players.** The server still scans the player map. Each queue records
+  idle buffer cleanup in `_settled`; `Protocol.flush` checks `_settled`, open call counts, and `sealedPackets` independently per channel, skipping an unallocated unreliable queue or settled channel without touching it.
+  Sealing a packet clears `_settled` because the open call count returns to
   zero. Growing past the release threshold also clears it, even if encoding
   later fails. Checking the open call counts at flush time avoids an extra
   flag write on every send.
@@ -143,8 +142,13 @@ More types come after milestone 1.
 Every length is capped before allocating; strings, buffers, arrays and maps
 over their limit raise instead of corrupting the stream; integer and
 fixed-point codecs clamp; the Instance side list is type-checked; unknown ids
-end the packet; per-player call caps and optional rate limits; nothing a
-client sends can resume another player's invoke.
+end the packet; per-player frame call and optional byte caps (`MaxCallsPerFrame`,
+`MaxBytesPerFrame`) plus optional rate limits bound inbound work; `Celer.Config`
+rejects unknown keys and invalid bounds before registering; server send/invoke
+methods validate `Player` recipients (rejecting non-`Player` Instances,
+primitives, and in live Roblox table stand-ins); nothing a client sends can
+resume another player's invoke; and `Celer:stats()` exposes cumulative drop,
+error, rate-limit, early-eviction, and timeout counters.
 
 ## Performance findings (measured on QuickNet², December 2026)
 
@@ -1912,3 +1916,42 @@ By owner decision overriding the earlier `M5`/`M6c` default-heap Lune Booleans p
 | `Vectors` | native | **0.387** (0.120 / 0.255) | 1.563 (1.247 / 0.283) | **Celer (#1 Overall, 2,587 FPS, 4.04× faster)** |
 
 *Pending live Roblox Studio check:* combined tree (`U8-1` / `STR_SCRATCH` + `F`) has not been timed in live Studio yet.
+
+## Hardening, runtime stats, and dispatch/codec polish (16 December 2026)
+
+`v0.2.2` adds runtime diagnostics (`Celer:stats()`), `Config.MaxBytesPerFrame`, strict `Config` unknown-key and registration bounds checks (`math.huge` kept valid for unlimited length/cap/early-hold/idle/node limits), directional Luau types (`ServerEvent`/`ClientEvent`/`ServerFunction`/`ClientFunction`), discriminated `Measurement` types, invoke handler traceback warnings, player target checks (`FireClients` all-or-nothing, live Roblox table rejection), `Data.refilled` trailing reference cleanup & pool shrinking, `Data.Any` `-0` preservation, `u8` `lut` text fallback, rate-limited shared-run dispatch (`fast*Rate` / `run*Rate`), 6+-arg shared-run dispatch (`fastVar`), lazy server `unreliable` queues with per-channel flush skip, `Vector3F32` plain-table `sizeFn`, `VarUInt32`/`VarInt32` 1/2-byte fast paths, and linear-time DAG schema validation/hashing (without changing wire formats, schema hashes, or vendored `src/Signal.luau`).
+
+**Targeted A/B (`v0.2.1` → `v0.2.2`, 4 load-alternating blocks on P-cores `0x5555`, `benchmarks/paths`):**
+
+| Case | Mode | Before → After (ms) | Delta [P10..P90] |
+|---|---|---:|---:|
+| `B1`: `SetRateLimit(1000,1)` x250 deliver | interpreted | `0.3151 → 0.0495` | **-84.3%** `[-85.0..-82.6]` |
+| `B1`: `SetRateLimit(1000,1)` x250 deliver | `@native` | `0.2065 → 0.0161` | **-92.4%** `[-92.8..-92.0]` |
+| `B2`: 6-arg x250 deliver | interpreted | `0.5247 → 0.2246` | **-57.5%** `[-59.2..-56.0]` |
+| `B2`: 6-arg x250 deliver | `@native` | `0.2979 → 0.0607` | **-79.6%** `[-80.6..-79.1]` |
+| `B3`: 32-player reliable-only `flush` | interpreted / `@native` | `0.0210 → 0.0180` / `0.0059 → 0.0055` | **-13.7%** / **-8.8%** |
+| `B4`: `VarUInt32` / `VarInt32` x500 decode | interpreted | `0.0780 → 0.0718` / `0.1003 → 0.0945` | **-7.6%** / **-6.0%** |
+| `B4`: `VarUInt32` / `VarInt32` x500 decode | `@native` | `0.0099 → 0.0095` / `0.0163 → 0.0159` | `-4.1%` / `-2.5%` |
+| `C7`: depth-14 diamond DAG `Schema.isValid` | interpreted / `@native` | `13.1179 → 0.0105` / `6.9322 → 0.0078` | **-99.9%** / **-99.9%** |
+
+Paired `benchmarks/paired.luau` runs (`v0.2.1` → `v0.2.2`, `0x5555`) also trimmed server `flush` across `x8`/`x32` broadcasts (`-8.0%` to `-22.0%` native, `-13.9%` to `-24.8%` interpreted), cut native `send: Any input map` delivery (`-13.4% [-27.0..-1.5]`), and dropped native `100 rows of six u8` enqueue (`-23.8% [-39.7..-2.1]`). A `+26.6%` (`+30.9%` re-run) delta seen initially on native `receive: array` reversed to `-26.2%` when `src` loaded first (`before → before` `+18.4%`), confirming a shared-VM load-order artifact rather than a code change.
+
+**Fresh `v0.2.2` Lune throughput (`benchmarks/results/baseline.csv`, 11 isolated P-core rounds, `0x5555`):**
+vs the `v0.2.1` baseline, `core` `@native` moves `Booleans` `1.960 → 1.796 ms` (**-8.4%**, `557 FPS`), `Entities` `3.782 → 3.490 ms` (**-7.7%**), `Numbers` `2.091 → 1.917 ms` (**-8.3%**), `Dict` `5.710 → 5.359 ms` (**-6.1%**), and `Vectors` `0.401 → 0.372 ms` (**-7.2%**, `2,686 FPS`); `receive` `@native` moves `AoS` `3.893 → 3.476 ms` (**-10.7%**), `refilled` `2.179 → 2.074 ms` (`-4.8%`), `view` `1.014 → 0.971 ms` (`-4.2%`), `view+get` `1.667 → 1.611 ms` (`-3.4%`), and `columns` `1.795 → 1.691 ms` (`-5.8%`). Comparing final `src/` before and after Step 1 hardening (`build/v022-throughput.csv → benchmarks/results/baseline.csv`) showed `0` flagged (`>5%`) changes across all 24 workloads.
+
+**Full 19-library 3-round pinned LuneBlox run (`benchmarks/results/rivals.csv`, 40 frames after 10 warmup, 250 msgs/frame, 224/224 runnable `Same=ok`, 4 `ByteNet` skipped as unsupported):**
+
+| Test | Mode | Celer Total (Fire / Dec) ms | #1 Serialized Total ms | Celer Standing |
+|---|---|---:|---:|---|
+| `Booleans` | interpreted | **5.268** (3.211 / 1.891) | **Celer** (5.268) | **#1** (`-11.8%` vs QuickNet² `5.974`) |
+| `Booleans` | native | 2.284 (1.315 / 0.867) | QuickNet² (2.207) | **#2** (ahead of Courier `2.421`) |
+| `Dict` | interpreted | **10.353** (4.863 / 5.371) | **Celer** (10.353) | **#1** (`-6.2%` vs QuickNet² `11.032`) |
+| `Dict` | native | **7.266** (2.021 / 5.095) | **Celer** (7.266) | **#1** (ahead of QuickNet² `7.275`, Courier `7.525`) |
+| `Entities` | interpreted | 8.125 (3.081 / 4.910) | Courier (5.261) | #4 (beats QuickNet² `8.313`) |
+| `Entities` | native | 5.555 (1.442 / 4.055) | Courier (1.893) | #5 |
+| `Numbers` | interpreted | 2.567 (1.341 / 1.096) | QuickNet² (2.546) | **#2** (`Dec` #1, `-1.4%` vs QN² `1.153`) |
+| `Numbers` | native | **1.628** (0.644 / 0.932) | **Celer** (1.628) | **#1** (`614 FPS`, beats NetRayCompile `1.776`) |
+| `Strings` | interpreted | **11.360** (2.826 / 8.349) | **Celer** (11.360) | **#1** (beats every native rival except Celer & QN²) |
+| `Strings` | native | **10.309** (2.623 / 7.420) | **Celer** (10.309) | **#1** (`-3.2%` vs QuickNet² `10.648`) |
+| `Vectors` | interpreted | 2.438 (1.343 / 1.073) | QuickNet² (2.355) | **#2** (beats Courier `2.711`) |
+| `Vectors` | native | **0.342** (0.083 / 0.247) | **Celer** (0.342) | **#1** (`2,921 FPS`, `3.25×` vs BitNet `1.113`, `4.37×` vs QN² `1.496`) |

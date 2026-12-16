@@ -3,7 +3,7 @@
 For games that move from Celer `0.1.2` to `0.2.0` or newer (`0.2.x`). Nothing here applies between
 two copies of the same version.
 
-**Which one do I have?** Check `Celer.VERSION`: `"0.2.x"` (such as `"0.2.1"`) is the new one and
+**Which one do I have?** Check `Celer.VERSION`: `"0.2.x"` (such as `"0.2.2"`) is the new one and
 `"0.1.2"` the old one.
 
 ```lua
@@ -127,5 +127,13 @@ in the same packet. Every listener now runs on its own thread, as with a
   upgrade yet, use `FireClient` in a loop for large payloads.
 - `SetRateLimit` (window), `SetResponseTimeout`, and `Data.fixed` now reject `NaN`, infinite windows/timeouts, and overflowing float ranges when configured instead of misbehaving at runtime.
 - Celer 0.1.2 can stop sending after the script that sent first is destroyed.
+
+## Moving between 0.2.x releases
+
+Upgrades inside `0.2.x` keep the same wire format and schema hashes. In `0.2.2`, three checks became stricter:
+
+- **Unknown `Celer.Config` keys fail immediately.** Setting an unlisted or misspelled field on `Celer.Config` now errors on assignment instead of being ignored, and `Celer:register` checks active config bounds and modes before registering (`math.huge` stays valid for unlimited length, frame-cap, early-hold, idle-release, and `MaxAnyNodes` limits).
+- **Server target checks.** `FireClient`, `FireClients`, `InvokeClient`, and `TryInvokeClient` error immediately on non-`Player` Instances, primitives, or (in live Roblox) table stand-ins, and `FireClients` checks every element before queueing to any recipient. Departed `Player` instances are still ignored silently.
+- **`Measurement` narrowing.** `Celer.Measurement` is now a union on `Success` (`Celer.MeasurementOk | Celer.MeasurementFailed`), so `--!strict` callers check `if report.Success then` before reading `Fields` or `Format`.
 
 The [changelog](../CHANGELOG.md) has everything else.

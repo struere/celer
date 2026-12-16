@@ -10,6 +10,7 @@ export type Config = {
 	MaxPacketSize: number,
 	MaxUnreliablePacketSize: number,
 	MaxCallsPerFrame: number,
+	MaxBytesPerFrame: number?,
 	MaxEarlyQueueSeconds: number,
 	-- Client early-call budgets, each applied to its own channel. Packets past
 	-- either budget are dropped, newest first.
@@ -44,6 +45,7 @@ local Config: Config = {
 	MaxPacketSize = 65536,
 	MaxUnreliablePacketSize = 900,
 	MaxCallsPerFrame = 1024,
+	MaxBytesPerFrame = nil,
 	MaxEarlyQueueSeconds = 10,
 	MaxEarlyReliablePackets = 512,
 	MaxEarlyReliableBytes = 4194304,
@@ -62,5 +64,43 @@ local Config: Config = {
 	MaxAnyNodes = 8192,
 	KeepSchemas = false,
 }
+
+local VALID_KEYS: { [any]: boolean } = {
+	MaxStringLength = true,
+	MaxBufferLength = true,
+	MaxArrayLength = true,
+	MaxMapLength = true,
+	MaxInstancesPerPacket = true,
+	MaxPacketSize = true,
+	MaxUnreliablePacketSize = true,
+	MaxCallsPerFrame = true,
+	MaxBytesPerFrame = true,
+	MaxEarlyQueueSeconds = true,
+	MaxEarlyReliablePackets = true,
+	MaxEarlyReliableBytes = true,
+	MaxEarlyUnreliablePackets = true,
+	MaxEarlyUnreliableBytes = true,
+	ClientRegisterTimeout = true,
+	DefaultResponseTimeout = true,
+	InitialQueueCapacity = true,
+	LargeBufferThreshold = true,
+	IdleReleaseFrames = true,
+	FastPathMode = true,
+	BoolDecodeMode = true,
+	BoolEncodeMode = true,
+	U8EncodeMode = true,
+	MaxSchemaDepth = true,
+	MaxAnyNodes = true,
+	KeepSchemas = true,
+}
+
+setmetatable(Config :: any, {
+	__newindex = function(t: any, key: any, value: any)
+		if not VALID_KEYS[key] then
+			error(`Celer: unknown Config field '{tostring(key)}'`, 2)
+		end
+		rawset(t, key, value)
+	end,
+})
 
 return Config

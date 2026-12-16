@@ -61,3 +61,7 @@ markdown_extensions:
 
 plugins:
   - search
+
+validation:
+  links:
+    anchors: warn

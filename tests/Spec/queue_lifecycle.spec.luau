@@ -930,11 +930,19 @@ for _, unreliable in { false, true } do
 		chan.at.fire(small, 1)
 		steps(pair, 3)
 		local queues = serverQueues(pair, pair.player1)
-		local r, u = queues.reliable._idleFrames, queues.unreliable._idleFrames
-		small:FireClient(other, 10)
-		steps(pair, 1)
-		eq(queues.reliable._idleFrames, r, "skipped reliable queue")
-		eq(queues.unreliable._idleFrames, u, "skipped unreliable queue")
+		local r = queues.reliable._idleFrames
+		if unreliable then
+			local u = queues.unreliable._idleFrames
+			small:FireClient(other, 10)
+			steps(pair, 1)
+			eq(queues.reliable._idleFrames, r, "skipped reliable queue")
+			eq(queues.unreliable._idleFrames, u, "skipped unreliable queue")
+		else
+			eq(queues.unreliable, nil, "unreliable queue not created on reliable send")
+			small:FireClient(other, 10)
+			steps(pair, 1)
+			eq(queues.reliable._idleFrames, r, "skipped reliable queue")
+		end
 
 		chan.at.fire(small, 2)
 		steps(pair, 1)
@@ -996,6 +1004,38 @@ case("a nested flush cannot strand the outer flush's reusable packet", function(
 	steps(chan.pair, 1)
 	eq(chan.queue()._reusablePacket, nil, "large packet released")
 	eq(chan.at.connections(), 0, "frame connection stopped")
+end)
+
+case("lazy server unreliable queue creation and per-queue settled skip", function()
+	local pair = FakeNetwork.createPair()
+	local s, c, net = pair.server, pair.client, pair.net
+	configure(s, { IdleReleaseFrames = 2 })
+	local relS = s:register("RelOnly", s.Data.NumberU8)
+	local unrelS = s:register("UnrelAlso", s.Data.NumberU8):Unreliable()
+	local got = {}
+	c:register("RelOnly", c.Data.NumberU8).OnClientEvent:Connect(function(v) got[#got + 1] = v end)
+	c:register("UnrelAlso", c.Data.NumberU8):Unreliable().OnClientEvent:Connect(function(v) got[#got + 1] = v end)
+
+	relS:FireClient(pair.player1, 1)
+	local pq = serverQueues(pair, pair.player1)
+	eq(pq.unreliable, nil, "unreliable queue stays nil until used")
+	steps(pair, 3)
+	assert(pq.reliable._settled, "reliable settled")
+	eq(pq.unreliable, nil, "still nil after idle settle")
+
+	unrelS:FireClient(pair.player1, 2)
+	assert(pq.unreliable ~= nil, "unreliable queue created on first unreliable fire")
+	steps(pair, 3)
+	assert(pq.unreliable._settled, "unreliable settled")
+
+	local unrelIdle = pq.unreliable._idleFrames
+	relS:FireClient(pair.player1, 3)
+	steps(pair, 1)
+	eq(pq.unreliable._idleFrames, unrelIdle, "settled unreliable queue skipped when only reliable sends")
+	eq(#got, 3, "all three calls delivered")
+	eq(net.serverHeartbeatCount(), 1, "active while reliable counts down idle frames")
+	steps(pair, 2)
+	eq(net.serverHeartbeatCount(), 0, "stopped after idle release")
 end)
 
 if #failures > 0 then

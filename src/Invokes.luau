@@ -19,7 +19,10 @@ local taskSpawn = if type(task) == "table" and type(task.spawn) == "function" th
 local taskDelay = if type(task) == "table" and type(task.delay) == "function" then task.delay else nil
 -- Timers are made on Celer's own thread, so one still runs (and releases its
 -- pending entry) after the caller's script is destroyed.
-local runOwned = require(script.Parent.Signal)._runOwned
+local Signal = require(script.Parent.Signal)
+local runOwned = Signal._runOwned
+local errorHandler = Signal._errorHandler
+local warnFn = Signal._warnFn
 local taskCancel = if type(task) == "table" and type(task.cancel) == "function" then task.cancel else nil
 
 -- How a pending invoke ended. Set on the entry before its thread resumes, so
@@ -173,6 +176,17 @@ function Invokes.handleFailureSentinel(runtime: any, player: any, buf: buffer, o
 	return nextOff
 end
 
+local function checkPlayer(player: any, method: string)
+	local t = typeof(player)
+	if t == "Instance" then
+		if not player:IsA("Player") then
+			error(`Celer: {method} expected a Player, got {player.ClassName}`)
+		end
+	elseif t ~= "table" or typeof(game) == "Instance" then
+		error(`Celer: {method} expected a Player, got {t}`)
+	end
+end
+
 local function finishReply(
 	runtime: any,
 	ev: any,
@@ -181,11 +195,13 @@ local function finishReply(
 	ok: boolean,
 	...: any
 )
-	if runtime.isServer and isPlayerRemoved(runtime, player) then
+	if not ok then
+		local err = ...
+		warnFn(`Celer: invoke handler error for '{ev._name}':\n{tostring(err)}`)
+		sendFailureSentinel(runtime, player, reqId)
 		return
 	end
-	if not ok then
-		sendFailureSentinel(runtime, player, reqId)
+	if runtime.isServer and isPlayerRemoved(runtime, player) then
 		return
 	end
 
@@ -197,13 +213,14 @@ local function finishReply(
 	local enc = respCodec.encode
 	local eventId = ev._id
 
-	local encOk: boolean
+	local encOk: boolean, encErr: any
 	if fixedSize ~= nil then
-		encOk = pcall(q.writeFixed, q, eventId, replyHeader, fixedSize, hasInstance, enc, ...)
+		encOk, encErr = pcall(q.writeFixed, q, eventId, replyHeader, fixedSize, hasInstance, enc, ...)
 	else
-		encOk = pcall(q.writeVar, q, eventId, replyHeader, enc, ...)
+		encOk, encErr = pcall(q.writeVar, q, eventId, replyHeader, enc, ...)
 	end
 	if not encOk then
+		warnFn(`Celer: failed to encode invoke reply for '{ev._name}': {tostring(encErr)}`)
 		sendFailureSentinel(runtime, player, reqId)
 	elseif runtime._hbConn == nil then
 		runtime._ensureHeartbeat(runtime)
@@ -212,9 +229,9 @@ end
 
 local function runRequestHandler(runtime: any, ev: any, player: any, reqId: number, handler: (...any) -> ...any, ...: any)
 	if runtime.isServer then
-		finishReply(runtime, ev, player, reqId, pcall(handler, player, ...))
+		finishReply(runtime, ev, player, reqId, xpcall(handler, errorHandler, player, ...))
 	else
-		finishReply(runtime, ev, player, reqId, pcall(handler, ...))
+		finishReply(runtime, ev, player, reqId, xpcall(handler, errorHandler, ...))
 	end
 end
 
@@ -345,13 +362,17 @@ end
 
 -- Sends the request and registers the pending entry; the caller then yields.
 -- Returns nil when the target player has already left (nothing is sent).
-local function beginInvoke(runtime: any, ev: any, player: any, ...: any): any
+local function beginInvoke(runtime: any, ev: any, player: any, method: string, ...: any): any
 	local isServer = runtime.isServer
 	if isServer then
 		if player == nil then
-			error("Celer: InvokeClient expected a Player, got nil")
+			error(`Celer: {method} expected a Player, got nil`)
 		end
-		if isPlayerRemoved(runtime, player) then
+		if runtime._removedPlayers[player] then
+			return nil
+		end
+		checkPlayer(player, method)
+		if typeof(player) == "Instance" and player.Parent == nil then
 			return nil
 		end
 	end
@@ -401,6 +422,9 @@ local function beginInvoke(runtime: any, ev: any, player: any, ...: any): any
 		entry.timer = runOwned(taskDelay, timeout, function()
 			entry.timer = nil
 			if pendingMap[reqId] == entry then
+				if entry.status == nil and runtime._stats ~= nil then
+					runtime._stats.InvokeTimeouts += 1
+				end
 				settleEntry(pendingMap, reqId, entry, STATUS_TIMEOUT)
 			end
 		end)
@@ -409,7 +433,7 @@ local function beginInvoke(runtime: any, ev: any, player: any, ...: any): any
 end
 
 local function performInvoke(runtime: any, ev: any, player: any, ...: any)
-	if beginInvoke(runtime, ev, player, ...) == nil then
+	if beginInvoke(runtime, ev, player, "InvokeClient", ...) == nil then
 		return
 	end
 	return coroutine.yield()
@@ -424,7 +448,7 @@ local function finishTry(entry: any, ...: any): any
 end
 
 local function performTryInvoke(runtime: any, ev: any, player: any, ...: any): any
-	local entry = beginInvoke(runtime, ev, player, ...)
+	local entry = beginInvoke(runtime, ev, player, "TryInvokeClient", ...)
 	if entry == nil then
 		return FAILURES[STATUS_PLAYER_LEFT]
 	end

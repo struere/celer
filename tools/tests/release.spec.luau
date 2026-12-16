@@ -75,5 +75,21 @@ for variable, tool in { LUNE = "lune", DARKLUA = "darklua", ARGON = "argon", LUA
 	assert(version == Toolchain.pinned(tool), `.gitlab-ci.yml {variable}_VERSION must match rokit.toml`)
 end
 
+-- Release version strings stay aligned across source, README, SCHEMA_CHECK, and CHANGELOG.
+local initSrc = fs.readFile("src/init.luau")
+local version = assert(string.match(initSrc, 'VERSION%s*=%s*"([^"]+)"'), "src/init.luau must define VERSION")
+local readme = fs.readFile("README.md")
+assert(string.find(readme, `releases/v{version}`, 1, true), `README.md release link must reference v{version}`)
+local schemaCheckDoc = fs.readFile("docs/SCHEMA_CHECK.md")
+assert(string.find(schemaCheckDoc, `Celer {version}`, 1, true), `docs/SCHEMA_CHECK.md sample output must show Celer {version}`)
+local changelog = (string.gsub(fs.readFile("CHANGELOG.md"), "\r\n", "\n"))
+local topHeading = assert(string.match(changelog, "\n(## [^\n]+)"), "CHANGELOG.md must have a top section heading")
+if topHeading ~= "## Unreleased" then
+	assert(
+		string.sub(topHeading, 1, #version + 6) == `## {version} - `,
+		`CHANGELOG.md top section '{topHeading}' must match '## {version} - ...'`
+	)
+end
+
 fs.removeDir(DIR)
 print("release spec passed")

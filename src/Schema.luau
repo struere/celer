@@ -134,7 +134,7 @@ local function isDescriptor(value: any): boolean
 	return type(value) == "table" and value[SCHEMA_KEY] ~= nil
 end
 
-local function classifyInternal(schema: any, depth: number, maxDepth: number): (string, any, any)
+local function classifyNode(schema: any, depth: number, maxDepth: number): (string, any, any)
 	if depth > maxDepth then
 		error("Celer: schema exceeds maximum nesting depth (possible cycle)")
 	end
@@ -154,27 +154,104 @@ local function classifyInternal(schema: any, depth: number, maxDepth: number): (
 	-- Single-entry table: check array `{ T }` or map `{ [K] = V }`.
 	if next(schema, firstKey) == nil then
 		if firstKey == 1 then
-			classifyInternal(firstVal, depth + 1, maxDepth)
 			return "array", firstVal, nil
 		end
 		if type(firstKey) == "table" then
-			classifyInternal(firstKey, depth + 1, maxDepth)
-			classifyInternal(firstVal, depth + 1, maxDepth)
 			return "map", firstKey, firstVal
 		end
 	end
 
 	-- Otherwise all keys must be strings (struct).
 	local keys = {}
-	for k, v in schema do
+	for k in schema do
 		if type(k) ~= "string" then
 			error(`Celer: invalid struct key of type '{typeof(k)}' (expected string)`)
 		end
-		classifyInternal(v, depth + 1, maxDepth)
 		keys[#keys + 1] = k
 	end
 	table.sort(keys)
 	return "struct", keys, nil
+end
+
+local function validateSubtree(
+	schema: any,
+	depth: number,
+	maxDepth: number,
+	visiting: { [any]: boolean },
+	heights: { [any]: number }
+): number
+	if depth > maxDepth then
+		error("Celer: schema exceeds maximum nesting depth (possible cycle)")
+	end
+	if type(schema) ~= "table" then
+		error(`Celer: invalid schema of type '{typeof(schema)}'`)
+	end
+	if schema[SCHEMA_KEY] ~= nil then
+		return 0
+	end
+	if visiting[schema] then
+		error("Celer: schema exceeds maximum nesting depth (possible cycle)")
+	end
+	local cached = heights[schema]
+	if cached ~= nil then
+		if depth + cached > maxDepth then
+			error("Celer: schema exceeds maximum nesting depth (possible cycle)")
+		end
+		return cached
+	end
+
+	local firstKey, firstVal = next(schema)
+	if firstKey == nil then
+		error("Celer: empty table is not a valid schema")
+	end
+
+	visiting[schema] = true
+	local h = 0
+	if next(schema, firstKey) == nil then
+		if firstKey == 1 then
+			h = 1 + validateSubtree(firstVal, depth + 1, maxDepth, visiting, heights)
+		elseif type(firstKey) == "table" then
+			local hk = validateSubtree(firstKey, depth + 1, maxDepth, visiting, heights)
+			local hv = validateSubtree(firstVal, depth + 1, maxDepth, visiting, heights)
+			h = 1 + (if hk > hv then hk else hv)
+		end
+	end
+	if h == 0 then
+		local maxChild = 0
+		for k, v in schema do
+			if type(k) ~= "string" then
+				error(`Celer: invalid struct key of type '{typeof(k)}' (expected string)`)
+			end
+			local ch = validateSubtree(v, depth + 1, maxDepth, visiting, heights)
+			if ch > maxChild then
+				maxChild = ch
+			end
+		end
+		h = 1 + maxChild
+	end
+	visiting[schema] = nil
+	heights[schema] = h
+	return h
+end
+
+local function classifyInternal(schema: any, depth: number, maxDepth: number): (string, any, any)
+	local kind, a, b = classifyNode(schema, depth, maxDepth)
+	if kind == "descriptor" then
+		return kind, a, b
+	end
+	local visiting: { [any]: boolean } = { [schema] = true }
+	local heights: { [any]: number } = {}
+	if kind == "array" then
+		validateSubtree(a, depth + 1, maxDepth, visiting, heights)
+	elseif kind == "map" then
+		validateSubtree(a, depth + 1, maxDepth, visiting, heights)
+		validateSubtree(b, depth + 1, maxDepth, visiting, heights)
+	elseif kind == "struct" then
+		for _, k in a :: { string } do
+			validateSubtree(schema[k], depth + 1, maxDepth, visiting, heights)
+		end
+	end
+	return kind, a, b
 end
 
 function Schema.isValid(schema: any): boolean
@@ -498,12 +575,29 @@ function Data.view(structSchema: any, maxLen: number?): any
 	})
 end
 
-local function canonicalizeInto(schema: any, parts: { string }, depth: number, maxDepth: number)
-	local kind, a, b = classifyInternal(schema, depth, maxDepth)
+type CanonEntry = { s: string, h: number }
+
+local function canonicalizeInto(schema: any, parts: { string }, depth: number, maxDepth: number, memo: { [any]: CanonEntry }): number
+	if depth > maxDepth then
+		error("Celer: schema exceeds maximum nesting depth (possible cycle)")
+	end
+	if type(schema) == "table" then
+		local cached = memo[schema]
+		if cached ~= nil then
+			if depth + cached.h > maxDepth then
+				error("Celer: schema exceeds maximum nesting depth (possible cycle)")
+			end
+			parts[#parts + 1] = cached.s
+			return cached.h
+		end
+	end
+	local kind, a, b = classifyNode(schema, depth, maxDepth)
+	local start = #parts + 1
+	local h = 0
 	if kind == "descriptor" then
 		if a == "optional" then
 			parts[#parts + 1] = "opt("
-			canonicalizeInto(schema.inner, parts, depth + 1, maxDepth)
+			h = 1 + canonicalizeInto(schema.inner, parts, depth + 1, maxDepth, memo)
 			parts[#parts + 1] = ")"
 		elseif a == "literal" then
 			-- Each option as its type and its quoted text, so no option can
@@ -539,28 +633,35 @@ local function canonicalizeInto(schema: any, parts: { string }, depth: number, m
 			parts[#parts + 1] = `buf({schema.maxLen})`
 		elseif a == "barr" then
 			parts[#parts + 1] = "arr("
-			canonicalizeInto(schema.elem, parts, depth + 1, maxDepth)
+			h = 1 + canonicalizeInto(schema.elem, parts, depth + 1, maxDepth, memo)
 			parts[#parts + 1] = `,{schema.minLen},{schema.maxLen})`
 		elseif a == "bmap" then
 			parts[#parts + 1] = "map("
-			canonicalizeInto(schema.key, parts, depth + 1, maxDepth)
+			local hk = canonicalizeInto(schema.key, parts, depth + 1, maxDepth, memo)
 			parts[#parts + 1] = ","
-			canonicalizeInto(schema.val, parts, depth + 1, maxDepth)
+			local hv = canonicalizeInto(schema.val, parts, depth + 1, maxDepth, memo)
+			h = 1 + (if hk > hv then hk else hv)
 			parts[#parts + 1] = `,{schema.maxLen})`
 		elseif a == "tuple" then
 			parts[#parts + 1] = "tuple("
 			local items = schema.items
+			local maxChild = 0
 			for i = 1, #items do
 				if i > 1 then
 					parts[#parts + 1] = ","
 				end
-				canonicalizeInto(items[i], parts, depth + 1, maxDepth)
+				local ch = canonicalizeInto(items[i], parts, depth + 1, maxDepth, memo)
+				if ch > maxChild then
+					maxChild = ch
+				end
 			end
+			h = 1 + maxChild
 			parts[#parts + 1] = ")"
 		elseif a == "union" then
 			parts[#parts + 1] = string.format("union(%q", schema.tagField)
 			local names = schema.names
 			local variants = schema.variants
+			local maxChild = 0
 			for i = 1, #names do
 				local vName = names[i]
 				local vSchema = variants[vName]
@@ -568,9 +669,13 @@ local function canonicalizeInto(schema: any, parts: { string }, depth: number, m
 				if next(vSchema) == nil then
 					parts[#parts + 1] = "unit()"
 				else
-					canonicalizeInto(vSchema, parts, depth + 1, maxDepth)
+					local ch = canonicalizeInto(vSchema, parts, depth + 1, maxDepth, memo)
+					if ch > maxChild then
+						maxChild = ch
+					end
 				end
 			end
+			h = 1 + maxChild
 			parts[#parts + 1] = ")"
 		elseif a == "any" then
 			if schema.enumNames == nil then
@@ -587,27 +692,32 @@ local function canonicalizeInto(schema: any, parts: { string }, depth: number, m
 			-- In wire (declaration) order.
 			parts[#parts + 1] = "oneof("
 			local variants = schema.variants
+			local maxChild = 0
 			for i = 1, #variants do
 				if i > 1 then
 					parts[#parts + 1] = ","
 				end
-				canonicalizeInto(variants[i], parts, depth + 1, maxDepth)
+				local ch = canonicalizeInto(variants[i], parts, depth + 1, maxDepth, memo)
+				if ch > maxChild then
+					maxChild = ch
+				end
 			end
+			h = 1 + maxChild
 			parts[#parts + 1] = ")"
 		elseif a == "columns" then
 			parts[#parts + 1] = "cols("
-			canonicalizeInto(schema.struct, parts, depth + 1, maxDepth)
+			h = 1 + canonicalizeInto(schema.struct, parts, depth + 1, maxDepth, memo)
 			if schema.maxLen ~= nil then
 				parts[#parts + 1] = `,{schema.maxLen}`
 			end
 			parts[#parts + 1] = ")"
 		elseif a == "refilled" then
 			-- Wire and schema-hash transparent with its wrapped schema.
-			canonicalizeInto(schema.inner, parts, depth, maxDepth)
+			h = canonicalizeInto(schema.inner, parts, depth, maxDepth, memo)
 		elseif a == "view" then
 			-- Wire and schema-hash transparent with `{ struct }` or `Data.array(struct, maxLen)`.
 			parts[#parts + 1] = "arr("
-			canonicalizeInto(schema.struct, parts, depth + 1, maxDepth)
+			h = 1 + canonicalizeInto(schema.struct, parts, depth + 1, maxDepth, memo)
 			if schema.maxLen ~= nil then
 				parts[#parts + 1] = `,0,{schema.maxLen}`
 			end
@@ -617,57 +727,72 @@ local function canonicalizeInto(schema: any, parts: { string }, depth: number, m
 		end
 	elseif kind == "array" then
 		parts[#parts + 1] = "arr("
-		canonicalizeInto(a, parts, depth + 1, maxDepth)
+		h = 1 + canonicalizeInto(a, parts, depth + 1, maxDepth, memo)
 		parts[#parts + 1] = ")"
 	elseif kind == "map" then
 		parts[#parts + 1] = "map("
-		canonicalizeInto(a, parts, depth + 1, maxDepth)
+		local hk = canonicalizeInto(a, parts, depth + 1, maxDepth, memo)
 		parts[#parts + 1] = ","
-		canonicalizeInto(b, parts, depth + 1, maxDepth)
+		local hv = canonicalizeInto(b, parts, depth + 1, maxDepth, memo)
+		h = 1 + (if hk > hv then hk else hv)
 		parts[#parts + 1] = ")"
 	elseif kind == "struct" then
 		parts[#parts + 1] = "struct("
 		local keys = a :: { string }
+		local maxChild = 0
 		for i = 1, #keys do
 			if i > 1 then
 				parts[#parts + 1] = ","
 			end
 			local k = keys[i]
 			parts[#parts + 1] = string.format("%q:", k)
-			canonicalizeInto(schema[k], parts, depth + 1, maxDepth)
+			local ch = canonicalizeInto(schema[k], parts, depth + 1, maxDepth, memo)
+			if ch > maxChild then
+				maxChild = ch
+			end
 		end
+		h = 1 + maxChild
 		parts[#parts + 1] = ")"
 	end
+	if type(schema) == "table" then
+		memo[schema] = { s = table.concat(parts, "", start, #parts), h = h }
+	end
+	return h
 end
 
 function Schema.canonicalize(schema: any, maxDepth: number?): string
+	local limit = maxDepth or Config.MaxSchemaDepth
+	classifyInternal(schema, 0, limit)
 	local parts = {}
-	canonicalizeInto(schema, parts, 0, maxDepth or Config.MaxSchemaDepth)
+	local memo: { [any]: CanonEntry } = {}
+	canonicalizeInto(schema, parts, 0, limit, memo)
 	return table.concat(parts)
 end
+
+local bxor = bit32.bxor
+local strByte = string.byte
 
 -- FNV-1a 32-bit hash over canonical schema tuple string.
 local function fnv1a32(str: string): number
 	local hash = 0x811C9DC5
 	for i = 1, #str do
-		hash = bit32.bxor(hash, string.byte(str, i))
-		-- Multiply by FNV prime 0x01000193 (16777619) safely in 32-bit arithmetic.
-		-- 0x01000193 = 2^24 + 2^8 + 2^7 + 2^4 + 2^1 + 1 = 16777216 + 403
-		local lo = bit32.band(hash, 0xFFFF) * 403
-		local hi = bit32.band(bit32.rshift(hash, 16) * 403 + hash * 256, 0xFFFF)
-		hash = bit32.band(lo + bit32.lshift(hi, 16), 0xFFFFFFFF)
+		hash = bxor(hash, strByte(str, i))
+		-- 0x01000193 = 2^24 + 403; max sum <= 1.735e12 << 2^53 (exact in IEEE-754 double).
+		hash = (hash * 403 + (hash % 256) * 16777216) % 4294967296
 	end
 	return hash
 end
 
 function Schema.hashSchemas(schemas: { any }, maxDepth: number?): string
-	local parts = {}
 	local limit = maxDepth or Config.MaxSchemaDepth
+	local parts = {}
+	local memo: { [any]: CanonEntry } = {}
 	for i = 1, #schemas do
+		classifyInternal(schemas[i], 0, limit)
 		if i > 1 then
 			parts[#parts + 1] = ";"
 		end
-		canonicalizeInto(schemas[i], parts, 0, limit)
+		canonicalizeInto(schemas[i], parts, 0, limit, memo)
 	end
 	local canonical = table.concat(parts)
 	return string.format("%08x", fnv1a32(canonical))

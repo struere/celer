@@ -481,14 +481,15 @@ function Structs.compileU8StructArray(structCodec: any, config: any, hints: any,
 	local useLutEncode = hints.useLutForU8StructEncode == true
 	local useStrByteDecode = hints.useStrByteForU8StructDecode == true
 
-	local k1, k2, k3, k4, k5, k6 = keys[1], keys[2], keys[3], keys[4], keys[5], keys[6]
+	local k1: string, k2: string, k3: string, k4: string, k5: string, k6: string =
+		keys[1], keys[2], keys[3], keys[4], keys[5], keys[6]
 
 	-- Six-field rows without type() calls: bit32 ops truncate floats and raise on
 	-- non-numbers, and `encodeLoop` redoes bad rows with the checked loop.
 	local function writeUsualRowsNative(buf: buffer, o: number, val: { any }, n: number): number
 		writeu16(buf, o, n)
 		o += 2
-		local lk1, lk2, lk3, lk4, lk5, lk6 = k1, k2, k3, k4, k5, k6
+		local lk1: string, lk2: string, lk3: string, lk4: string, lk5: string, lk6: string = k1, k2, k3, k4, k5, k6
 		for i = 1, n do
 			local item = val[i]
 			local v1 = item[lk1]
@@ -515,7 +516,7 @@ function Structs.compileU8StructArray(structCodec: any, config: any, hints: any,
 	local function writeUsualRowsLut(buf: buffer, o: number, val: { any }, n: number): number
 		writeu16(buf, o, n)
 		o += 2
-		local lk1, lk2, lk3, lk4, lk5, lk6 = k1, k2, k3, k4, k5, k6
+		local lk1: string, lk2: string, lk3: string, lk4: string, lk5: string, lk6: string = k1, k2, k3, k4, k5, k6
 		local b0, b1, b2, b3 = U8_B0, U8_B1, U8_B2, U8_B3
 		local n4 = n - (n % 4)
 		for i = 1, n4, 4 do
@@ -538,7 +539,7 @@ function Structs.compileU8StructArray(structCodec: any, config: any, hints: any,
 	end
 
 	local function writeChecked6(buf: buffer, o: number, val: { any }, n: number): number
-		local lk1, lk2, lk3, lk4, lk5, lk6 = k1, k2, k3, k4, k5, k6
+		local lk1: string, lk2: string, lk3: string, lk4: string, lk5: string, lk6: string = k1, k2, k3, k4, k5, k6
 		for i = 1, n do
 			local item = val[i]
 			if type(item) ~= "table" then
@@ -633,7 +634,8 @@ function Structs.compileU8StructArray(structCodec: any, config: any, hints: any,
 		local raw = readstring(buf, o, totalBytes)
 		local p = 1
 		local out = tableCreate(count)
-		local lk1, lk2, lk3, lk4, lk5, lk6, ltmpl = k1, k2, k3, k4, k5, k6, template
+		local lk1: string, lk2: string, lk3: string, lk4: string, lk5: string, lk6: string, ltmpl =
+			k1, k2, k3, k4, k5, k6, template
 		local n5 = count - (count % 5)
 		for i = 1, n5, 5 do
 			local a1, a2, a3, a4, a5, a6,
@@ -673,7 +675,8 @@ function Structs.compileU8StructArray(structCodec: any, config: any, hints: any,
 		end
 		local out = tableCreate(count)
 		if fieldCount == 6 then
-			local lk1, lk2, lk3, lk4, lk5, lk6, ltmpl = k1, k2, k3, k4, k5, k6, template
+			local lk1: string, lk2: string, lk3: string, lk4: string, lk5: string, lk6: string, ltmpl =
+				k1, k2, k3, k4, k5, k6, template
 			for i = 1, count do
 				local obj = tableClone(ltmpl)
 				obj[lk1] = readu8(buf, o)

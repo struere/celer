@@ -3,7 +3,7 @@
 :root {
   --viz-1: #257de0;
   --viz-2: #f47230;
-  --viz-muted: #a3a6b0;
+  --viz-muted: #8a8d98;
 }
 
 [data-md-color-scheme="slate"] {
@@ -63,7 +63,7 @@
   align-items: center;
   gap: 0.4rem;
   padding: 1px 0;
-  font-size: 0.65rem;
+  font-size: 0.7rem;
   line-height: 1.2;
 }
 

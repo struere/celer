@@ -338,6 +338,16 @@ local function compileU8Array(maxArrayLen: number, encodeMode: string, useString
 		if n == 0 then
 			return o
 		end
+		if encodeMode == "lut" and allowText then
+			local ok, res = pcall(writeLut, buf, o, val, n)
+			if ok then
+				return res
+			end
+			if type(res) == "string" and stringFind(res, "buffer access out of bounds", 1, true) ~= nil then
+				error(res, 0)
+			end
+			return encodeViaFast(buf, o, val, n, writeChars)
+		end
 		return encodeViaFast(buf, o, val, n, writeFast)
 	end
 
@@ -1231,14 +1241,18 @@ local function compileStringArray(
 end
 
 local function compileVector3Array(maxArrayLen: number, useVecBuiltin: boolean, useIpairsEncode: boolean?)
-	local function sizeFn(val: any): number?
+	local vZero: any = if type(Vector3) ~= "nil" then Vector3.new(0, 0, 0) else nil
+	local isNativeVec = type(vZero) == "vector" and type(vector) == "table" and type((vector :: any).magnitude) == "function"
+	local plainSafe = useVecBuiltin or not useIpairsEncode or isNativeVec
+
+	local function sizeFn(val: any): (number?, boolean?)
 		if type(val) == "table" then
 			local n = #val
 			if n <= maxArrayLen then
-				return 2 + n * 12
+				return 2 + n * 12, plainSafe and getmetatable(val) == nil
 			end
 		end
-		return nil
+		return nil, false
 	end
 
 	if useVecBuiltin then
@@ -1379,8 +1393,6 @@ local function compileVector3Array(maxArrayLen: number, useVecBuiltin: boolean, 
 		-- Speculative ipairs loop verified faster in Studio's interpreter; validate each element
 		-- on native vector via vector.magnitude (Luau fastcall, un-spoofable by metatables) or via
 		-- Vector3.__add on userdata Vector3, and fall back to encodeChecked on any mismatch.
-		local vZero: any = if type(Vector3) ~= "nil" then Vector3.new(0, 0, 0) else nil
-		local isNativeVec = type(vZero) == "vector" and type(vector) == "table" and type((vector :: any).magnitude) == "function"
 		local writeUsualVec3: (buffer, number, { any }, number) -> number
 		if isNativeVec then
 			local magnitude = vector.magnitude

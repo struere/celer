@@ -96,7 +96,16 @@ end
 
 -- 2. Callback error, missing callback, and unencodable return value return nothing & keep queue clean
 do
-	local pair = FakeNetwork.createPair()
+	local warnings: { string } = {}
+	local pair = FakeNetwork.createPair({
+		warn = function(...: any)
+			local parts = {}
+			for i = 1, select("#", ...) do
+				parts[i] = tostring(select(i, ...))
+			end
+			warnings[#warnings + 1] = table.concat(parts, " ")
+		end,
+	})
 	local s, c, net = pair.server, pair.client, pair.net
 
 	local errS = s:register("ErrFn"):Response(s.Data.String)
@@ -133,6 +142,9 @@ do
 	assert(rMiss ~= nil and rMiss.n == 0, "missing callback returns nothing")
 	assert(rBadRet ~= nil and rBadRet.n == 0, "unencodable return value returns nothing")
 	assert(rOk ~= nil and rOk.n == 1 and rOk[1] == 77, "queue remained uncorrupted after unencodable reply")
+	assert(#warnings == 2, `expected 2 warnings (handler + bad reply), got {#warnings}`)
+	assert(string.find(warnings[1], "ErrFn", 1, true) ~= nil and string.find(warnings[1], "boom in handler", 1, true) ~= nil, "handler error warned with event and message")
+	assert(string.find(warnings[2], "BadRetFn", 1, true) ~= nil and string.find(warnings[2], "expected string", 1, true) ~= nil, "unencodable reply warned with event and codec error")
 end
 
 -- 3. Timeouts via SetResponseTimeout and ignoring late replies cleanly

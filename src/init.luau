@@ -28,6 +28,33 @@ export type Signal<A...> = {
 	Wait: (self: Signal<A...>) -> A...,
 }
 
+export type Config = Config.Config
+
+export type Stats = {
+	DecodeErrors: number,
+	FrameCapDrops: number,
+	UnknownEventDrops: number,
+	RateLimited: number,
+	EarlyDrops: number,
+	InvokeTimeouts: number,
+}
+
+export type ServerEvent<A...> = {
+	OnServerEvent: Signal<(Player, A...)>,
+	FireClient: (self: ServerEvent<A...>, player: Player, A...) -> (),
+	FireClients: (self: ServerEvent<A...>, players: { Player }, A...) -> (),
+	FireAllClients: (self: ServerEvent<A...>, A...) -> (),
+	FireAllExcept: (self: ServerEvent<A...>, except: Player, A...) -> (),
+	SetRateLimit: (self: ServerEvent<A...>, maxCalls: number?, windowSeconds: number?) -> ServerEvent<A...>,
+	Unreliable: (self: ServerEvent<A...>) -> ServerEvent<A...>,
+}
+
+export type ClientEvent<A...> = {
+	OnClientEvent: Signal<A...>,
+	FireServer: (self: ClientEvent<A...>, A...) -> (),
+	Unreliable: (self: ClientEvent<A...>) -> ClientEvent<A...>,
+}
+
 export type Event<A...> = {
 	-- server
 	OnServerEvent: Signal<(Player, A...)>,
@@ -65,6 +92,21 @@ export type InvokeFailed = {
 --	local result = Ask:TryInvokeServer("hi")
 --	if result.Success then print(result:Unpack()) else warn(result.Reason) end
 export type InvokeResult<R...> = InvokeSuccess<R...> | InvokeFailed
+
+export type ServerFunction<A..., R...> = {
+	OnServerInvoke: ((player: Player, A...) -> R...)?,
+	InvokeClient: (self: ServerFunction<A..., R...>, player: Player, A...) -> R...,
+	TryInvokeClient: (self: ServerFunction<A..., R...>, player: Player, A...) -> InvokeResult<R...>,
+	SetRateLimit: (self: ServerFunction<A..., R...>, maxCalls: number?, windowSeconds: number?) -> ServerFunction<A..., R...>,
+	SetResponseTimeout: (self: ServerFunction<A..., R...>, seconds: number) -> ServerFunction<A..., R...>,
+}
+
+export type ClientFunction<A..., R...> = {
+	OnClientInvoke: ((A...) -> R...)?,
+	InvokeServer: (self: ClientFunction<A..., R...>, A...) -> R...,
+	TryInvokeServer: (self: ClientFunction<A..., R...>, A...) -> InvokeResult<R...>,
+	SetResponseTimeout: (self: ClientFunction<A..., R...>, seconds: number) -> ClientFunction<A..., R...>,
+}
 
 export type Function<A..., R...> = {
 	-- server
@@ -157,11 +199,11 @@ export type MeasuredField = {
 	Fields: { MeasuredField }?,
 }
 
--- Result of `Celer:measure` and `Celer:measureSchema`. With `Success` false only
--- `Reason` is set: why the value could not be sent.
-export type Measurement = {
-	Success: boolean,
-	Reason: string?,
+-- Result of `Celer:measure` and `Celer:measureSchema`. Check `Success` to
+-- narrow to fields (`MeasurementOk`) or `Reason` (`MeasurementFailed`).
+export type MeasurementOk = {
+	Success: true,
+	Reason: nil,
 	Name: string,
 	Bytes: number,
 	FixedBytes: number,
@@ -182,16 +224,26 @@ export type Measurement = {
 	Format: (self: Measurement, depth: number?) -> string,
 }
 
+export type MeasurementFailed = {
+	Success: false,
+	Reason: string,
+	Name: string,
+	Format: (self: Measurement, depth: number?) -> string,
+}
+
+export type Measurement = MeasurementOk | MeasurementFailed
+
 -- Schema.Data is filled by a loop, so its fields are declared here for checking
 -- and autocomplete.
 local data: Data = Schema.Data :: any
 
-local Celer = {
-	VERSION = "0.2.1",
-	Data = data,
-}
+local cfg: Config = Config :: any
 
-Celer.Config = Config
+local Celer = {
+	VERSION = "0.2.2",
+	Data = data,
+	Config = cfg,
+}
 Celer._Schema = Schema
 Celer._Codecs = Codecs
 Celer._Compiler = Compiler
@@ -235,6 +287,13 @@ end
 
 function Celer:measureSchema(schema: Schema, value: any): Measurement
 	return (require(script.Measure) :: any).schema(schema, value)
+end
+
+function Celer:stats(): Stats
+	if runtime == nil then
+		error("Celer: Roblox DataModel (game) is required to read stats")
+	end
+	return Protocol.stats(runtime)
 end
 
 return Celer

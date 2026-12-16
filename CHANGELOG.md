@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.2.2 - 2026-12-16
+
+No wire format or schema hash changes.
+
+### Added
+
+- `Celer:stats()` returning a frozen `Celer.Stats` snapshot (`DecodeErrors`, `FrameCapDrops`, `UnknownEventDrops`, `RateLimited`, `EarlyDrops`, `InvokeTimeouts`).
+- `Celer.Config.MaxBytesPerFrame` optional per-player per-frame inbound byte cap on the server (shared across reliable and unreliable packets).
+- Directional public type aliases `Celer.ServerEvent<A...>`, `Celer.ClientEvent<A...>`, `Celer.ServerFunction<A..., R...>`, and `Celer.ClientFunction<A..., R...>`, plus exported `Celer.Config` and `Celer.Stats`.
+
+### Behaviour changes
+
+- `Celer.Measurement` is now the discriminated union `Celer.MeasurementOk | Celer.MeasurementFailed` on `Success`.
+- Assigning an unknown field to `Celer.Config` now errors immediately (both statically in `--!strict` type checks and at runtime via `__newindex`), and `Celer:register` validates active config bounds and modes before registering (`math.huge` stays accepted for unlimited length, packet-count, frame-cap, early-queue, idle-release, and `MaxAnyNodes` limits, while packet sizes, response timeout, and schema depth remain finite; `MaxEarlyQueueSeconds >= 0`).
+- `FireClient`, `FireClients`, `InvokeClient`, and `TryInvokeClient` now reject non-`Player` Instances, primitives, and (when `typeof(game) == "Instance"`) table stand-ins on call instead of failing at flush or timing out, while silently ignoring departed `Player` instances and preserving table-player support for offline harnesses; `FireClients` validates every target in the list before queueing to any recipient.
+
+### Performance
+
+- `Data.Vector3F32` arrays report plain-table safety in `sizeFn` (with `ipairs` userdata validation kept protected), cutting outer `pcall` overhead on native `vector` writes (`-7.2%` `core native Vectors` `0.401 -> 0.372 ms` at `2,686 FPS`; `-13.4%` native `send: Any input map` deliver in paired Lune runs).
+- Rate-limited events (`SetRateLimit`) now use the shared-run / single-listener fast path (`fast*Rate`, `run*Rate`), hoist `os.clock()` once per packet batch, and reuse per-player bucket entries on window rollover (`-92.4%` native `0.2065 -> 0.0161 ms` and `-84.3%` interpreted `0.3151 -> 0.0495 ms` deliver on 250-call dispatch in 4-block load-alternating A/B).
+- Events with 6+ arguments now use a fast/shared-run single-listener dispatch path (`fastVar`) without allocating closures or argument tables per call (`-79.6%` native `0.2979 -> 0.0607 ms` and `-57.5%` interpreted `0.5247 -> 0.2246 ms` deliver on 6-arg 250-call dispatch).
+- Server player queues now allocate the `unreliable` `Queue` lazily on first unreliable send, and `Protocol.flush` skips settled channels independently per channel (`-8.8%` native / `-13.7%` interpreted 32-player reliable-only `flush`; `-8.0%` to `-22.0%` native and `-13.9%` to `-24.8%` interpreted `flush` across paired `x32` broadcasts).
+- Annotated local struct key locals (`lk1: string, ...`) in `Structs.compileU8StructArray` and `ReceiveModes` refilled/view helpers for tighter native field lookups (`receive native Entities (AoS)` `3.893 -> 3.476 ms`, `-10.7%`; `refilled` `2.179 -> 2.074 ms`, `-4.8%`; `view` `1.014 -> 0.971 ms`, `-4.2%`; `view+get` `1.667 -> 1.611 ms`, `-3.4%`).
+- Added 1-byte and 2-byte fast paths to `Compact` `writeUnsigned`/`readUnsigned` (`Data.VarUInt32` / `Data.VarInt32`) while preserving all canonical and 32-bit wire checks (`-4.1%` / `-2.5%` native and `-7.6%` / `-6.0%` interpreted 500-item array decode).
+- Memoised subtree heights in `Schema.classifyInternal` (`13.1179 -> 0.0105 ms` interpreted and `6.9322 -> 0.0078 ms` native on depth-14 diamond DAG `Schema.isValid`, `-99.9%`) and canonical substrings with arithmetic `fnv1a32` in `Schema.hashSchemas` (`7.8 ms` canonicalize / `0.245s` vs `~1.01s` custom-env hash on depth-16 diamond DAG with bit-for-bit identical hashes) while still enforcing cycles and nesting depth limits.
+- In combined pinned (`0x5555`) benchmarks vs `0.2.1`: Lune throughput improves across native `Booleans` (`1.960 -> 1.796 ms`, `-8.4%`), `Numbers` (`2.091 -> 1.917 ms`, `-8.3%`), `Entities` (`3.782 -> 3.490 ms`, `-7.7%`), `Dict` (`5.710 -> 5.359 ms`, `-6.1%`), `Vectors` (`0.401 -> 0.372 ms`, `-7.2%`), and `AoS` (`3.893 -> 3.476 ms`, `-10.7%`); in 3-round 19-library `luneblox`, Celer leads all 18 serialized libraries in `@native` `Dict` (`7.27 ms`), `Numbers` (`1.63 ms`, `614 FPS`), `Strings` (`10.31 ms`), and `Vectors` (`0.34 ms`, `2,921 FPS`), and in interpreted `Booleans` (`5.27 ms`), `Dict` (`10.35 ms`), and `Strings` (`11.36 ms`).
+
+### Fixed
+
+- Invoke handler errors now run under `xpcall` with `Signal._errorHandler` and emit traceback warnings, and unencodable invoke replies emit error warnings alongside sending the failure sentinel (`InvokeClient` / `TryInvokeClient` error messages also name the method called).
+- Automatic `u8` array and column `lut` encoders (`u8TakesText = true`) now fall back to `writeChars` before clamping, matching `"char"` and `"loop"` on numeric strings such as `"65"`.
+- `Data.refilled` arrays of structs with reference-type fields now nil out reference fields on dropped idle rows and shrink oversized row pools (`poolItems`) after sustained low-count calls.
+- `Data.Any` preserves `-0` accurately (encoding it via `T_F32` instead of clamping its sign bit in `T_U8`) and bounds list-length probing by `MaxArrayLength + 1`.
+
 ## 0.2.1 - 2026-12-15
 
 ### Performance

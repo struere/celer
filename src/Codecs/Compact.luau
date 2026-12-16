@@ -15,6 +15,15 @@ local ceil = math.ceil
 -- Unsigned LEB128 of an integer in 0..2^32-1: 7 bits a byte, low bits first,
 -- high bit set on every byte but the last.
 local function writeUnsigned(buf: buffer, off: number, v: number): number
+	if v < 128 then
+		writeu8(buf, off, v)
+		return off + 1
+	end
+	if v < 16384 then
+		writeu8(buf, off, v % 128 + 128)
+		writeu8(buf, off + 1, v // 128)
+		return off + 2
+	end
 	while v >= 128 do
 		writeu8(buf, off, v % 128 + 128)
 		off += 1
@@ -29,18 +38,28 @@ local function readUnsigned(buf: buffer, off: number, limit: number): (number, n
 	if off + 1 > limit then
 		error("Celer: buffer underrun")
 	end
-	local byte = readu8(buf, off)
-	if byte < 128 then
-		return byte, off + 1
+	local b0 = readu8(buf, off)
+	if b0 < 128 then
+		return b0, off + 1
 	end
-	local value = byte - 128
-	local scale = 128
-	for i = 1, 4 do
+	if off + 2 > limit then
+		error("Celer: buffer underrun")
+	end
+	local b1 = readu8(buf, off + 1)
+	if b1 < 128 then
+		if b1 == 0 then
+			error("Celer: non-canonical varint")
+		end
+		return (b0 - 128) + b1 * 128, off + 2
+	end
+	local value = (b0 - 128) + (b1 - 128) * 128
+	local scale = 16384
+	for i = 2, 4 do
 		local at = off + i
 		if at + 1 > limit then
 			error("Celer: buffer underrun")
 		end
-		byte = readu8(buf, at)
+		local byte = readu8(buf, at)
 		-- The fifth byte holds bits 28..31 and cannot continue.
 		if i == 4 and byte > 15 then
 			error("Celer: varint exceeds 32 bits")

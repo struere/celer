@@ -39,6 +39,21 @@ local PACK_CHUNK = 36
 local U8_SCRATCH: { any }? = nil
 local STR_SCRATCH: { any }? = nil
 
+local VALUE_PRIMS: { [string]: boolean } = {
+	u8 = true,
+	u16 = true,
+	u32 = true,
+	i8 = true,
+	i16 = true,
+	i32 = true,
+	f16 = true,
+	f32 = true,
+	f64 = true,
+	bool = true,
+	varu32 = true,
+	vari32 = true,
+}
+
 local BOOL_ROWS: { { boolean } }? = nil
 local function getBoolRows(): { { boolean } }
 	if BOOL_ROWS == nil then
@@ -308,6 +323,16 @@ local function makeColumnField(key: string, elemCodec: any, config: any, hints: 
 						return encodeViaFast(buf, off, col, count, writeChars)
 					end
 					return writeSlice(buf, off, col, 1, count)
+				end
+				if encodeMode == "lut" and allowText then
+					local ok, res = pcall(writeLut, buf, off, col, count)
+					if ok then
+						return res
+					end
+					if type(res) == "string" and stringFind(res, "buffer access out of bounds", 1, true) ~= nil then
+						error(res, 0)
+					end
+					return encodeViaFast(buf, off, col, count, writeChars)
 				end
 				return encodeViaFast(buf, off, col, count, writeFast)
 			end,
@@ -895,7 +920,8 @@ function ReceiveModes.compileRefilledStruct(keys: { string }, fieldCodecs: { any
 		decoders[i] = fieldCodecs[i].decode
 	end
 	local isAllU8 = baseStructCodec.isAllU8
-	local k1, k2, k3, k4, k5, k6 = keys[1], keys[2], keys[3], keys[4], keys[5], keys[6]
+	local k1: string, k2: string, k3: string, k4: string, k5: string, k6: string =
+		keys[1], keys[2], keys[3], keys[4], keys[5], keys[6]
 
 	return {
 		fixedSize = baseStructCodec.fixedSize,
@@ -940,14 +966,22 @@ function ReceiveModes.compileRefilledArray(
 	local isAllU8 = baseStructCodec.isAllU8
 	local structMin = baseStructCodec.minSize
 	local decoders = tableCreate(fCount)
+	local refKeys: { string } = {}
 	for i = 1, fCount do
 		decoders[i] = fieldCodecs[i].decode
+		if not VALUE_PRIMS[fieldCodecs[i].primKind] then
+			refKeys[#refKeys + 1] = keys[i]
+		end
 	end
-	local k1, k2, k3, k4, k5, k6 = keys[1], keys[2], keys[3], keys[4], keys[5], keys[6]
+	local refCount = #refKeys
+	local k1: string, k2: string, k3: string, k4: string, k5: string, k6: string =
+		keys[1], keys[2], keys[3], keys[4], keys[5], keys[6]
 
 	local poolOut: { any } = {}
 	local poolItems: { any } = {}
 	local prevCount = 0
+	local poolCap = 0
+	local shrinkStreak = 0
 
 	return {
 		fixedSize = nil,
@@ -972,6 +1006,10 @@ function ReceiveModes.compileRefilledArray(
 			-- fails to decode, the next call must still clear them.
 			if count > prevCount then
 				prevCount = count
+			end
+			if count > poolCap then
+				poolCap = count
+				shrinkStreak = 0
 			end
 
 			if isAllU8 and fCount == 6 then
@@ -1009,9 +1047,30 @@ function ReceiveModes.compileRefilledArray(
 			if prevCount > count then
 				for i = count + 1, prevCount do
 					poolOut[i] = nil
+					if refCount > 0 then
+						local old = poolItems[i]
+						if old ~= nil then
+							for r = 1, refCount do
+								old[refKeys[r]] = nil
+							end
+						end
+					end
 				end
 			end
 			prevCount = count
+			if poolCap > 64 and count * 4 <= poolCap then
+				shrinkStreak += 1
+				if shrinkStreak >= 64 then
+					local keep = if count * 2 > 64 then count * 2 else 64
+					for i = keep + 1, poolCap do
+						poolItems[i] = nil
+					end
+					poolCap = keep
+					shrinkStreak = 0
+				end
+			else
+				shrinkStreak = 0
+			end
 			return poolOut, o
 		end,
 	}
@@ -1047,7 +1106,8 @@ function ReceiveModes.compileView(
 		curOff += c.fixedSize
 	end
 
-	local k1, k2, k3, k4, k5, k6 = keys[1], keys[2], keys[3], keys[4], keys[5], keys[6]
+	local k1: string, k2: string, k3: string, k4: string, k5: string, k6: string =
+		keys[1], keys[2], keys[3], keys[4], keys[5], keys[6]
 
 	local View = {}
 	View.__index = View

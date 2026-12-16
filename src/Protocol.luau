@@ -43,6 +43,86 @@ local function escapeAttrName(name: string): string
 	end))
 end
 
+local VALID_FAST_PATH_MODES = { auto = true, string = true, loop = true }
+local VALID_BOOL_DEC_MODES = { auto = true, rows = true, btest = true }
+local VALID_BOOL_ENC_MODES = { auto = true, tree = true, branch = true }
+local VALID_U8_ENC_MODES = { auto = true, char = true, lut = true, loop = true }
+
+local function checkFinite(val: any, name: string, minVal: number, strictGreater: boolean?, allowInf: boolean?)
+	if type(val) ~= "number" or val ~= val or (not allowInf and val == math.huge) then
+		error(
+			if allowInf
+				then `Celer: Config.{name} must be a number`
+				else `Celer: Config.{name} must be a finite number`,
+			3
+		)
+	end
+	if if strictGreater then val <= minVal else val < minVal then
+		local req = if strictGreater then `> {minVal}` else `>= {minVal}`
+		error(`Celer: Config.{name} must be {req}, got {val}`, 3)
+	end
+end
+
+local function validateConfig(cfg: any)
+	checkFinite(cfg.MaxStringLength, "MaxStringLength", 0, false, true)
+	checkFinite(cfg.MaxBufferLength, "MaxBufferLength", 0, false, true)
+	checkFinite(cfg.MaxArrayLength, "MaxArrayLength", 0, false, true)
+	checkFinite(cfg.MaxMapLength, "MaxMapLength", 0, false, true)
+	checkFinite(cfg.MaxInstancesPerPacket, "MaxInstancesPerPacket", 0, false, true)
+	checkFinite(cfg.MaxPacketSize, "MaxPacketSize", 0, true)
+	checkFinite(cfg.MaxUnreliablePacketSize, "MaxUnreliablePacketSize", 0, true)
+	checkFinite(cfg.MaxCallsPerFrame, "MaxCallsPerFrame", 0, true, true)
+	if cfg.MaxBytesPerFrame ~= nil then
+		checkFinite(cfg.MaxBytesPerFrame, "MaxBytesPerFrame", 0, true, true)
+	end
+	checkFinite(cfg.MaxEarlyQueueSeconds, "MaxEarlyQueueSeconds", 0, false, true)
+	checkFinite(cfg.DefaultResponseTimeout, "DefaultResponseTimeout", 0, true)
+	checkFinite(cfg.InitialQueueCapacity, "InitialQueueCapacity", 0)
+	checkFinite(cfg.LargeBufferThreshold, "LargeBufferThreshold", 0)
+	checkFinite(cfg.IdleReleaseFrames, "IdleReleaseFrames", 0, false, true)
+	checkFinite(cfg.MaxSchemaDepth, "MaxSchemaDepth", 1)
+	checkFinite(cfg.MaxAnyNodes, "MaxAnyNodes", 1, false, true)
+	if not VALID_FAST_PATH_MODES[cfg.FastPathMode] then
+		error(`Celer: Config.FastPathMode must be "auto", "string", or "loop", got {tostring(cfg.FastPathMode)}`, 2)
+	end
+	if not VALID_BOOL_DEC_MODES[cfg.BoolDecodeMode] then
+		error(`Celer: Config.BoolDecodeMode must be "auto", "rows", or "btest", got {tostring(cfg.BoolDecodeMode)}`, 2)
+	end
+	if not VALID_BOOL_ENC_MODES[cfg.BoolEncodeMode] then
+		error(`Celer: Config.BoolEncodeMode must be "auto", "tree", or "branch", got {tostring(cfg.BoolEncodeMode)}`, 2)
+	end
+	if not VALID_U8_ENC_MODES[cfg.U8EncodeMode] then
+		error(`Celer: Config.U8EncodeMode must be "auto", "char", "lut", or "loop", got {tostring(cfg.U8EncodeMode)}`, 2)
+	end
+	if type(cfg.KeepSchemas) ~= "boolean" then
+		error(`Celer: Config.KeepSchemas must be a boolean, got {typeof(cfg.KeepSchemas)}`, 2)
+	end
+end
+
+local function checkPlayer(player: any, method: string)
+	local t = typeof(player)
+	if t == "Instance" then
+		if not player:IsA("Player") then
+			error(`Celer: {method} expected a Player, got {player.ClassName}`)
+		end
+	elseif t ~= "table" or typeof(game) == "Instance" then
+		error(`Celer: {method} expected a Player, got {t}`)
+	end
+end
+
+local function validateClientList(runtime: any, targets: any)
+	if type(targets) ~= "table" then
+		error(`Celer: FireClients expected a table of Players, got {typeof(targets)}`)
+	end
+	local queues = runtime._playerQueues
+	for i = 1, #targets do
+		local p = targets[i]
+		if p ~= nil and queues[p] == nil then
+			checkPlayer(p, "FireClients")
+		end
+	end
+end
+
 local function isPlayerRemoved(runtime: any, player: any): boolean
 	if runtime._removedPlayers[player] then
 		return true
@@ -53,60 +133,121 @@ local function isPlayerRemoved(runtime: any, player: any): boolean
 	return false
 end
 
-local function makeQueues(runtime: any): { reliable: any, unreliable: any }
+local function makeReliableQueue(runtime: any): any
+	return Queue.new(
+		Config.MaxPacketSize,
+		Config.InitialQueueCapacity,
+		Config.LargeBufferThreshold,
+		Config.IdleReleaseFrames,
+		runtime._onLargeGrowth
+	)
+end
+
+local function makeUnreliableQueue(runtime: any): any
+	return Queue.new(
+		Config.MaxUnreliablePacketSize,
+		math.min(Config.InitialQueueCapacity, Config.MaxUnreliablePacketSize),
+		Config.LargeBufferThreshold,
+		Config.IdleReleaseFrames,
+		runtime._onLargeGrowth
+	)
+end
+
+local function makePlayerQueues(runtime: any): { reliable: any, unreliable: any? }
 	return {
-		reliable = Queue.new(
-			Config.MaxPacketSize,
-			Config.InitialQueueCapacity,
-			Config.LargeBufferThreshold,
-			Config.IdleReleaseFrames,
-			runtime._onLargeGrowth
-		),
-		unreliable = Queue.new(
-			Config.MaxUnreliablePacketSize,
-			math.min(Config.InitialQueueCapacity, Config.MaxUnreliablePacketSize),
-			Config.LargeBufferThreshold,
-			Config.IdleReleaseFrames,
-			runtime._onLargeGrowth
-		),
+		reliable = makeReliableQueue(runtime),
+		unreliable = nil,
 	}
 end
 
-local function getPlayerQueues(runtime: any, player: any): { reliable: any, unreliable: any }
+local function getPlayerQueues(runtime: any, player: any): { reliable: any, unreliable: any? }
 	local map = runtime._playerQueues
 	local entry = map[player]
 	if entry == nil then
-		entry = makeQueues(runtime)
+		entry = makePlayerQueues(runtime)
 		map[player] = entry
 	end
 	return entry
 end
 
-local function getTargetQueue(runtime: any, player: any, isUnreliable: boolean): any
-	local q = if runtime.isServer
-		then (if isUnreliable then getPlayerQueues(runtime, player).unreliable else getPlayerQueues(runtime, player).reliable)
-		else (if isUnreliable then runtime._clientUnreliable else runtime._clientReliable)
-	q.maxPacketSize = if isUnreliable then Config.MaxUnreliablePacketSize else Config.MaxPacketSize
+local function serverQueueForWrite(runtime: any, player: any, isUnreliable: boolean, method: string): any?
+	local pq = runtime._playerQueues[player]
+	if pq == nil then
+		if runtime._removedPlayers[player] then
+			return nil
+		end
+		checkPlayer(player, method)
+		if typeof(player) == "Instance" and player.Parent == nil then
+			return nil
+		end
+		pq = makePlayerQueues(runtime)
+		runtime._playerQueues[player] = pq
+	elseif isPlayerRemoved(runtime, player) then
+		return nil
+	end
+	if isUnreliable then
+		local q = pq.unreliable
+		if q == nil then
+			q = makeUnreliableQueue(runtime)
+			pq.unreliable = q
+		end
+		q.maxPacketSize = Config.MaxUnreliablePacketSize
+		return q
+	end
+	local q = pq.reliable
+	q.maxPacketSize = Config.MaxPacketSize
 	return q
 end
 
-local function checkRateLimit(ev: any, player: any): boolean
+local function checkRateLimitAt(runtime: any, ev: any, player: any, now: number): boolean
 	local maxCalls = ev._rateMax
 	if maxCalls == nil then
 		return true
 	end
-	local now = clock()
 	local buckets = ev._rateBuckets
 	local entry = buckets[player]
 	if entry == nil or (now - entry.start) >= ev._rateWindow then
-		buckets[player] = { start = now, count = 1 }
-		return maxCalls >= 1
+		if entry == nil then
+			buckets[player] = { start = now, count = 1 }
+		else
+			entry.start = now
+			entry.count = 1
+		end
+		if maxCalls >= 1 then
+			return true
+		end
+		runtime._stats.RateLimited += 1
+		return false
 	end
 	if entry.count >= maxCalls then
+		runtime._stats.RateLimited += 1
 		return false
 	end
 	entry.count += 1
 	return true
+end
+
+local function prepareRateRun(ev: any, player: any, now: number, runCount: number): (number, any, any)
+	local maxCalls = ev._rateMax
+	local buckets = ev._rateBuckets
+	local entry = buckets[player]
+	if entry == nil or (now - entry.start) >= ev._rateWindow then
+		if maxCalls < 1 then
+			return 0, buckets, nil
+		end
+		if entry == nil then
+			entry = { start = now, count = 0 }
+			buckets[player] = entry
+		else
+			entry.start = now
+			entry.count = 0
+		end
+	elseif maxCalls < 1 or entry.count >= maxCalls then
+		return 0, buckets, entry
+	end
+	local room = math.ceil(maxCalls - entry.count)
+	local allowN = if room < runCount then room else runCount
+	return allowN, buckets, entry
 end
 
 local function makeServerFires(runtime: any, ev: any)
@@ -127,10 +268,10 @@ local function makeServerFires(runtime: any, ev: any)
 		if player == nil then
 			error("Celer: FireClient expected a Player, got nil")
 		end
-		if isPlayerRemoved(runtime, player) then
+		local q = serverQueueForWrite(runtime, player, isUnreliable, "FireClient")
+		if q == nil then
 			return
 		end
-		local q = getTargetQueue(runtime, player, isUnreliable)
 		if fixedSize ~= nil then
 			qWriteFixed(q, eventId, nil, fixedSize, hasInstance, encode, ...)
 		else
@@ -145,10 +286,10 @@ local function makeServerFires(runtime: any, ev: any)
 		if player == nil then
 			error("Celer: FireClient expected a Player, got nil")
 		end
-		if isPlayerRemoved(runtime, player) then
+		local q = serverQueueForWrite(runtime, player, isUnreliable, "FireClient")
+		if q == nil then
 			return
 		end
-		local q = getTargetQueue(runtime, player, isUnreliable)
 		if sizeFn1 ~= nil and not hasInstance then
 			qWriteSized1(q, eventId, sizeFn1, enc1, a1)
 		else
@@ -164,6 +305,9 @@ local function makeServerFires(runtime: any, ev: any)
 	-- encoded again for a recipient whose side list would number them
 	-- differently. Nothing is kept between calls.
 	local function fireTargets(targets: { any }, skipPlayer: any, ...: any)
+		if type(targets) ~= "table" then
+			error(`Celer: FireClients expected a table of Players, got {typeof(targets)}`)
+		end
 		local srcBuf: buffer? = nil
 		local srcOff, srcLen = 0, 0
 		local srcInsts: any = nil
@@ -172,8 +316,11 @@ local function makeServerFires(runtime: any, ev: any)
 		local wrote = false
 		for i = 1, count do
 			local p = targets[i]
-			if p ~= skipPlayer and p ~= nil and not isPlayerRemoved(runtime, p) then
-				local q = getTargetQueue(runtime, p, isUnreliable)
+			if p ~= skipPlayer and p ~= nil then
+				local q = serverQueueForWrite(runtime, p, isUnreliable, "FireClients")
+				if q == nil then
+					continue
+				end
 				if srcBuf == nil or not qAppendCopy(q, eventId, srcBuf, srcOff, srcLen, srcInsts, srcBase, instCount) then
 					local lastEnd, held = q.offset, #q.instances
 					if fixedSize ~= nil then
@@ -215,6 +362,7 @@ local function makeServerFires(runtime: any, ev: any)
 			writeOne(player)
 		end
 		ev.FireClients = function(_self: any, players: { any })
+			validateClientList(runtime, players)
 			fireTargets(players, nil)
 		end
 		ev.FireAllClients = function(_self: any)
@@ -234,6 +382,7 @@ local function makeServerFires(runtime: any, ev: any)
 			end
 		end
 		ev.FireClients = function(_self: any, players: { any }, a1: any)
+			validateClientList(runtime, players)
 			fireTargets(players, nil, a1)
 		end
 		ev.FireAllClients = function(_self: any, a1: any)
@@ -247,6 +396,7 @@ local function makeServerFires(runtime: any, ev: any)
 			writeOne(player, a1, a2)
 		end
 		ev.FireClients = function(_self: any, players: { any }, a1: any, a2: any)
+			validateClientList(runtime, players)
 			fireTargets(players, nil, a1, a2)
 		end
 		ev.FireAllClients = function(_self: any, a1: any, a2: any)
@@ -260,6 +410,7 @@ local function makeServerFires(runtime: any, ev: any)
 			writeOne(player, a1, a2, a3)
 		end
 		ev.FireClients = function(_self: any, players: { any }, a1: any, a2: any, a3: any)
+			validateClientList(runtime, players)
 			fireTargets(players, nil, a1, a2, a3)
 		end
 		ev.FireAllClients = function(_self: any, a1: any, a2: any, a3: any)
@@ -273,6 +424,7 @@ local function makeServerFires(runtime: any, ev: any)
 			writeOne(player, ...)
 		end
 		ev.FireClients = function(_self: any, players: { any }, ...: any)
+			validateClientList(runtime, players)
 			fireTargets(players, nil, ...)
 		end
 		ev.FireAllClients = function(_self: any, ...: any)
@@ -523,6 +675,7 @@ local function holdEarlyPacket(
 		end
 		removeEarlyAt(st, #eq)
 		st.dropped += 1
+		runtime._stats.EarlyDrops += 1
 		if not st.warned then
 			st.warned = true
 			warnFn(
@@ -564,6 +717,22 @@ local function run0(st: any)
 	end
 end
 
+local function run0Rate(st: any)
+	local fn, sig, player, isServer, limit, allowN, dec = st.fn, st.sig, st.player, st.isServer, st.limit, st.runCount, st.dec
+	local ev, buckets, entry = st.ev, st.buckets, st.entry
+	local rateMax = ev._rateMax :: number
+	local o = st.offset
+	for idx = 2, allowN + 1 do
+		o = dec(st.buf, o, limit, st.instances)
+		entry.count += 1
+		st.idx, st.offset, st.inListener = idx, o, true
+		if isServer then fn(player) else fn() end
+		if st.left then return end
+		st.inListener = false
+		if sig._singleFn ~= fn or ev._rateBuckets ~= buckets or buckets[player] ~= entry or entry.count >= rateMax then return end
+	end
+end
+
 local function run1(st: any)
 	local fn, sig, player, isServer, limit, runCount, dec = st.fn, st.sig, st.player, st.isServer, st.limit, st.runCount, st.dec
 	local o = st.offset
@@ -575,6 +744,23 @@ local function run1(st: any)
 		if st.left then return end
 		st.inListener = false
 		if sig._singleFn ~= fn then return end
+	end
+end
+
+local function run1Rate(st: any)
+	local fn, sig, player, isServer, limit, allowN, dec = st.fn, st.sig, st.player, st.isServer, st.limit, st.runCount, st.dec
+	local ev, buckets, entry = st.ev, st.buckets, st.entry
+	local rateMax = ev._rateMax :: number
+	local o = st.offset
+	for idx = 2, allowN + 1 do
+		local v1
+		v1, o = dec(st.buf, o, limit, st.instances)
+		entry.count += 1
+		st.idx, st.offset, st.inListener = idx, o, true
+		if isServer then fn(player, v1) else fn(v1) end
+		if st.left then return end
+		st.inListener = false
+		if sig._singleFn ~= fn or ev._rateBuckets ~= buckets or buckets[player] ~= entry or entry.count >= rateMax then return end
 	end
 end
 
@@ -592,6 +778,26 @@ local function runN(st: any)
 		if st.left then return end
 		st.inListener = false
 		if sig._singleFn ~= fn then return end
+	end
+end
+
+local function callNRate(st: any, entry: any, fn: any, player: any, isServer: boolean, idx: number, o: number, ...: any): number
+	entry.count += 1
+	st.idx, st.offset, st.inListener = idx, o, true
+	if isServer then fn(player, ...) else fn(...) end
+	return o
+end
+
+local function runNRate(st: any)
+	local fn, sig, player, isServer, limit, allowN, dec = st.fn, st.sig, st.player, st.isServer, st.limit, st.runCount, st.dec
+	local ev, buckets, entry = st.ev, st.buckets, st.entry
+	local rateMax = ev._rateMax :: number
+	local o = st.offset
+	for idx = 2, allowN + 1 do
+		o = callNRate(st, entry, fn, player, isServer, idx, dec(st.buf, o, limit, st.instances))
+		if st.left then return end
+		st.inListener = false
+		if sig._singleFn ~= fn or ev._rateBuckets ~= buckets or buckets[player] ~= entry or entry.count >= rateMax then return end
 	end
 end
 
@@ -619,7 +825,10 @@ local function shareRun(
 	limit: number,
 	instances: { any }?,
 	runCount: number,
-	dec: any
+	dec: any,
+	ev: any?,
+	buckets: any?,
+	entry: any?
 ): (number, number)
 	local st = freeSt
 	if st ~= nil then
@@ -633,6 +842,9 @@ local function shareRun(
 		st.instances = instances
 		st.runCount = runCount
 		st.dec = dec
+		st.ev = ev
+		st.buckets = buckets
+		st.entry = entry
 		st.idx = 1
 		st.offset = o
 		st.inListener = false
@@ -650,6 +862,9 @@ local function shareRun(
 			instances = instances,
 			runCount = runCount,
 			dec = dec,
+			ev = ev,
+			buckets = buckets,
+			entry = entry,
 			idx = 1,
 			offset = o,
 			inListener = false,
@@ -662,6 +877,9 @@ local function shareRun(
 	st.left = true
 	st.buf = nil
 	st.instances = nil
+	st.ev = nil
+	st.buckets = nil
+	st.entry = nil
 	local idx, endOff, decErr = st.idx, st.offset, st.decodeError
 	if st.done then
 		st.fn = nil
@@ -699,6 +917,23 @@ local function fast0(isServer: boolean, sig: any, player: any, buf: buffer, o: n
 	return idx, o
 end
 
+local function fast0Rate(isServer: boolean, sig: any, player: any, buf: buffer, o: number, limit: number, instances: { any }?, allowN: number, dec: any, ev: any, buckets: any, entry: any): (number, number)
+	local idx = 1
+	local rateMax = ev._rateMax :: number
+	if allowN >= SHARED_RUN then
+		idx, o = shareRun(run0Rate, isServer, sig, player, buf, o, limit, instances, allowN, dec, ev, buckets, entry)
+	end
+	local fn = sig._singleFn
+	while fn ~= nil and idx <= allowN and ev._rateBuckets == buckets and buckets[player] == entry and entry.count < rateMax do
+		o = dec(buf, o, limit, instances)
+		entry.count += 1
+		idx += 1
+		if isServer then spawnListener(fn, player) else spawnListener(fn) end
+		if sig._singleFn ~= fn or ev._rateBuckets ~= buckets or buckets[player] ~= entry or entry.count >= rateMax then break end
+	end
+	return idx, o
+end
+
 local function fast1(isServer: boolean, sig: any, player: any, buf: buffer, o: number, limit: number, instances: { any }?, runCount: number, dec: any): (number, number)
 	local idx = 1
 	if runCount >= SHARED_RUN then
@@ -711,6 +946,24 @@ local function fast1(isServer: boolean, sig: any, player: any, buf: buffer, o: n
 		idx += 1
 		if isServer then spawnListener(fn, player, v1) else spawnListener(fn, v1) end
 		if sig._singleFn ~= fn then break end
+	end
+	return idx, o
+end
+
+local function fast1Rate(isServer: boolean, sig: any, player: any, buf: buffer, o: number, limit: number, instances: { any }?, allowN: number, dec: any, ev: any, buckets: any, entry: any): (number, number)
+	local idx = 1
+	local rateMax = ev._rateMax :: number
+	if allowN >= SHARED_RUN then
+		idx, o = shareRun(run1Rate, isServer, sig, player, buf, o, limit, instances, allowN, dec, ev, buckets, entry)
+	end
+	local fn = sig._singleFn
+	while fn ~= nil and idx <= allowN and ev._rateBuckets == buckets and buckets[player] == entry and entry.count < rateMax do
+		local v1
+		v1, o = dec(buf, o, limit, instances)
+		entry.count += 1
+		idx += 1
+		if isServer then spawnListener(fn, player, v1) else spawnListener(fn, v1) end
+		if sig._singleFn ~= fn or ev._rateBuckets ~= buckets or buckets[player] ~= entry or entry.count >= rateMax then break end
 	end
 	return idx, o
 end
@@ -731,6 +984,24 @@ local function fast2(isServer: boolean, sig: any, player: any, buf: buffer, o: n
 	return idx, o
 end
 
+local function fast2Rate(isServer: boolean, sig: any, player: any, buf: buffer, o: number, limit: number, instances: { any }?, allowN: number, dec: any, ev: any, buckets: any, entry: any): (number, number)
+	local idx = 1
+	local rateMax = ev._rateMax :: number
+	if allowN >= SHARED_RUN then
+		idx, o = shareRun(runNRate, isServer, sig, player, buf, o, limit, instances, allowN, dec, ev, buckets, entry)
+	end
+	local fn = sig._singleFn
+	while fn ~= nil and idx <= allowN and ev._rateBuckets == buckets and buckets[player] == entry and entry.count < rateMax do
+		local v1, v2
+		o, v1, v2 = dec(buf, o, limit, instances)
+		entry.count += 1
+		idx += 1
+		if isServer then spawnListener(fn, player, v1, v2) else spawnListener(fn, v1, v2) end
+		if sig._singleFn ~= fn or ev._rateBuckets ~= buckets or buckets[player] ~= entry or entry.count >= rateMax then break end
+	end
+	return idx, o
+end
+
 local function fast3(isServer: boolean, sig: any, player: any, buf: buffer, o: number, limit: number, instances: { any }?, runCount: number, dec: any): (number, number)
 	local idx = 1
 	if runCount >= SHARED_RUN then
@@ -743,6 +1014,24 @@ local function fast3(isServer: boolean, sig: any, player: any, buf: buffer, o: n
 		idx += 1
 		if isServer then spawnListener(fn, player, v1, v2, v3) else spawnListener(fn, v1, v2, v3) end
 		if sig._singleFn ~= fn then break end
+	end
+	return idx, o
+end
+
+local function fast3Rate(isServer: boolean, sig: any, player: any, buf: buffer, o: number, limit: number, instances: { any }?, allowN: number, dec: any, ev: any, buckets: any, entry: any): (number, number)
+	local idx = 1
+	local rateMax = ev._rateMax :: number
+	if allowN >= SHARED_RUN then
+		idx, o = shareRun(runNRate, isServer, sig, player, buf, o, limit, instances, allowN, dec, ev, buckets, entry)
+	end
+	local fn = sig._singleFn
+	while fn ~= nil and idx <= allowN and ev._rateBuckets == buckets and buckets[player] == entry and entry.count < rateMax do
+		local v1, v2, v3
+		o, v1, v2, v3 = dec(buf, o, limit, instances)
+		entry.count += 1
+		idx += 1
+		if isServer then spawnListener(fn, player, v1, v2, v3) else spawnListener(fn, v1, v2, v3) end
+		if sig._singleFn ~= fn or ev._rateBuckets ~= buckets or buckets[player] ~= entry or entry.count >= rateMax then break end
 	end
 	return idx, o
 end
@@ -763,6 +1052,24 @@ local function fast4(isServer: boolean, sig: any, player: any, buf: buffer, o: n
 	return idx, o
 end
 
+local function fast4Rate(isServer: boolean, sig: any, player: any, buf: buffer, o: number, limit: number, instances: { any }?, allowN: number, dec: any, ev: any, buckets: any, entry: any): (number, number)
+	local idx = 1
+	local rateMax = ev._rateMax :: number
+	if allowN >= SHARED_RUN then
+		idx, o = shareRun(runNRate, isServer, sig, player, buf, o, limit, instances, allowN, dec, ev, buckets, entry)
+	end
+	local fn = sig._singleFn
+	while fn ~= nil and idx <= allowN and ev._rateBuckets == buckets and buckets[player] == entry and entry.count < rateMax do
+		local v1, v2, v3, v4
+		o, v1, v2, v3, v4 = dec(buf, o, limit, instances)
+		entry.count += 1
+		idx += 1
+		if isServer then spawnListener(fn, player, v1, v2, v3, v4) else spawnListener(fn, v1, v2, v3, v4) end
+		if sig._singleFn ~= fn or ev._rateBuckets ~= buckets or buckets[player] ~= entry or entry.count >= rateMax then break end
+	end
+	return idx, o
+end
+
 local function fast5(isServer: boolean, sig: any, player: any, buf: buffer, o: number, limit: number, instances: { any }?, runCount: number, dec: any): (number, number)
 	local idx = 1
 	if runCount >= SHARED_RUN then
@@ -779,6 +1086,72 @@ local function fast5(isServer: boolean, sig: any, player: any, buf: buffer, o: n
 	return idx, o
 end
 
+local function fast5Rate(isServer: boolean, sig: any, player: any, buf: buffer, o: number, limit: number, instances: { any }?, allowN: number, dec: any, ev: any, buckets: any, entry: any): (number, number)
+	local idx = 1
+	local rateMax = ev._rateMax :: number
+	if allowN >= SHARED_RUN then
+		idx, o = shareRun(runNRate, isServer, sig, player, buf, o, limit, instances, allowN, dec, ev, buckets, entry)
+	end
+	local fn = sig._singleFn
+	while fn ~= nil and idx <= allowN and ev._rateBuckets == buckets and buckets[player] == entry and entry.count < rateMax do
+		local v1, v2, v3, v4, v5
+		o, v1, v2, v3, v4, v5 = dec(buf, o, limit, instances)
+		entry.count += 1
+		idx += 1
+		if isServer then spawnListener(fn, player, v1, v2, v3, v4, v5) else spawnListener(fn, v1, v2, v3, v4, v5) end
+		if sig._singleFn ~= fn or ev._rateBuckets ~= buckets or buckets[player] ~= entry or entry.count >= rateMax then break end
+	end
+	return idx, o
+end
+
+local function spawnVarServer(fn: any, player: any, o: number, ...: any): number
+	spawnListener(fn, player, ...)
+	return o
+end
+
+local function spawnVarClient(fn: any, o: number, ...: any): number
+	spawnListener(fn, ...)
+	return o
+end
+
+local function fastVar(isServer: boolean, sig: any, player: any, buf: buffer, o: number, limit: number, instances: { any }?, runCount: number, dec: any): (number, number)
+	local idx = 1
+	if runCount >= SHARED_RUN then
+		idx, o = shareRun(runN, isServer, sig, player, buf, o, limit, instances, runCount, dec)
+	end
+	local fn = sig._singleFn
+	while fn ~= nil and idx <= runCount do
+		idx += 1
+		if isServer then
+			o = spawnVarServer(fn, player, dec(buf, o, limit, instances))
+		else
+			o = spawnVarClient(fn, dec(buf, o, limit, instances))
+		end
+		if sig._singleFn ~= fn then break end
+	end
+	return idx, o
+end
+
+local function fastVarRate(isServer: boolean, sig: any, player: any, buf: buffer, o: number, limit: number, instances: { any }?, allowN: number, dec: any, ev: any, buckets: any, entry: any): (number, number)
+	local idx = 1
+	local rateMax = ev._rateMax :: number
+	if allowN >= SHARED_RUN then
+		idx, o = shareRun(runNRate, isServer, sig, player, buf, o, limit, instances, allowN, dec, ev, buckets, entry)
+	end
+	local fn = sig._singleFn
+	while fn ~= nil and idx <= allowN and ev._rateBuckets == buckets and buckets[player] == entry and entry.count < rateMax do
+		if isServer then
+			o = spawnVarServer(fn, player, dec(buf, o, limit, instances))
+		else
+			o = spawnVarClient(fn, dec(buf, o, limit, instances))
+		end
+		entry.count += 1
+		idx += 1
+		if sig._singleFn ~= fn or ev._rateBuckets ~= buckets or buckets[player] ~= entry or entry.count >= rateMax then break end
+	end
+	return idx, o
+end
+
 local function makeEventDispatch(runtime: any, ev: any)
 	local codec = ev._argsCodec
 	local argCount = codec.argCount
@@ -789,12 +1162,24 @@ local function makeEventDispatch(runtime: any, ev: any)
 	if argCount == 0 then
 		ev._dispatchBatch = function(player: any, buf: buffer, offset: number, limit: number, instances: { any }?, runCount: number): number
 			local hasRate = isServer and ev._rateMax ~= nil
+			local now: number? = if hasRate then clock() else nil
 			local idx = 1
-			if not hasRate and sig._singleFn ~= nil then
-				idx, offset = fast0(isServer, sig, player, buf, offset, limit, instances, runCount, dec)
+			if sig._singleFn ~= nil then
+				if not hasRate then
+					idx, offset = fast0(isServer, sig, player, buf, offset, limit, instances, runCount, dec)
+				else
+					local allowN, buckets, entry = prepareRateRun(ev, player, now :: number, runCount)
+					if allowN > 0 then
+						idx, offset = fast0Rate(isServer, sig, player, buf, offset, limit, instances, allowN, dec, ev, buckets, entry)
+					end
+				end
 			end
 			for _ = idx, runCount do
-				local allowed = not hasRate or checkRateLimit(ev, player)
+				local allowed = true
+				if isServer and ev._rateMax ~= nil then
+					if now == nil then now = clock() end
+					allowed = checkRateLimitAt(runtime, ev, player, now :: number)
+				end
 				offset = dec(buf, offset, limit, instances)
 				if allowed and sig._head ~= nil then
 					if isServer then sig:_deliver(player) else sig:_deliver() end
@@ -806,12 +1191,24 @@ local function makeEventDispatch(runtime: any, ev: any)
 		local one = codec.codecs[1].decode
 		ev._dispatchBatch = function(player: any, buf: buffer, offset: number, limit: number, instances: { any }?, runCount: number): number
 			local hasRate = isServer and ev._rateMax ~= nil
+			local now: number? = if hasRate then clock() else nil
 			local idx = 1
-			if not hasRate and sig._singleFn ~= nil then
-				idx, offset = fast1(isServer, sig, player, buf, offset, limit, instances, runCount, one)
+			if sig._singleFn ~= nil then
+				if not hasRate then
+					idx, offset = fast1(isServer, sig, player, buf, offset, limit, instances, runCount, one)
+				else
+					local allowN, buckets, entry = prepareRateRun(ev, player, now :: number, runCount)
+					if allowN > 0 then
+						idx, offset = fast1Rate(isServer, sig, player, buf, offset, limit, instances, allowN, one, ev, buckets, entry)
+					end
+				end
 			end
 			for _ = idx, runCount do
-				local allowed = not hasRate or checkRateLimit(ev, player)
+				local allowed = true
+				if isServer and ev._rateMax ~= nil then
+					if now == nil then now = clock() end
+					allowed = checkRateLimitAt(runtime, ev, player, now :: number)
+				end
 				local a1
 				a1, offset = one(buf, offset, limit, instances)
 				if allowed and sig._head ~= nil then
@@ -823,12 +1220,24 @@ local function makeEventDispatch(runtime: any, ev: any)
 	elseif argCount == 2 then
 		ev._dispatchBatch = function(player: any, buf: buffer, offset: number, limit: number, instances: { any }?, runCount: number): number
 			local hasRate = isServer and ev._rateMax ~= nil
+			local now: number? = if hasRate then clock() else nil
 			local idx = 1
-			if not hasRate and sig._singleFn ~= nil then
-				idx, offset = fast2(isServer, sig, player, buf, offset, limit, instances, runCount, dec)
+			if sig._singleFn ~= nil then
+				if not hasRate then
+					idx, offset = fast2(isServer, sig, player, buf, offset, limit, instances, runCount, dec)
+				else
+					local allowN, buckets, entry = prepareRateRun(ev, player, now :: number, runCount)
+					if allowN > 0 then
+						idx, offset = fast2Rate(isServer, sig, player, buf, offset, limit, instances, allowN, dec, ev, buckets, entry)
+					end
+				end
 			end
 			for _ = idx, runCount do
-				local allowed = not hasRate or checkRateLimit(ev, player)
+				local allowed = true
+				if isServer and ev._rateMax ~= nil then
+					if now == nil then now = clock() end
+					allowed = checkRateLimitAt(runtime, ev, player, now :: number)
+				end
 				local a1, a2
 				offset, a1, a2 = dec(buf, offset, limit, instances)
 				if allowed and sig._head ~= nil then
@@ -840,12 +1249,24 @@ local function makeEventDispatch(runtime: any, ev: any)
 	elseif argCount == 3 then
 		ev._dispatchBatch = function(player: any, buf: buffer, offset: number, limit: number, instances: { any }?, runCount: number): number
 			local hasRate = isServer and ev._rateMax ~= nil
+			local now: number? = if hasRate then clock() else nil
 			local idx = 1
-			if not hasRate and sig._singleFn ~= nil then
-				idx, offset = fast3(isServer, sig, player, buf, offset, limit, instances, runCount, dec)
+			if sig._singleFn ~= nil then
+				if not hasRate then
+					idx, offset = fast3(isServer, sig, player, buf, offset, limit, instances, runCount, dec)
+				else
+					local allowN, buckets, entry = prepareRateRun(ev, player, now :: number, runCount)
+					if allowN > 0 then
+						idx, offset = fast3Rate(isServer, sig, player, buf, offset, limit, instances, allowN, dec, ev, buckets, entry)
+					end
+				end
 			end
 			for _ = idx, runCount do
-				local allowed = not hasRate or checkRateLimit(ev, player)
+				local allowed = true
+				if isServer and ev._rateMax ~= nil then
+					if now == nil then now = clock() end
+					allowed = checkRateLimitAt(runtime, ev, player, now :: number)
+				end
 				local a1, a2, a3
 				offset, a1, a2, a3 = dec(buf, offset, limit, instances)
 				if allowed and sig._head ~= nil then
@@ -857,12 +1278,24 @@ local function makeEventDispatch(runtime: any, ev: any)
 	elseif argCount == 4 then
 		ev._dispatchBatch = function(player: any, buf: buffer, offset: number, limit: number, instances: { any }?, runCount: number): number
 			local hasRate = isServer and ev._rateMax ~= nil
+			local now: number? = if hasRate then clock() else nil
 			local idx = 1
-			if not hasRate and sig._singleFn ~= nil then
-				idx, offset = fast4(isServer, sig, player, buf, offset, limit, instances, runCount, dec)
+			if sig._singleFn ~= nil then
+				if not hasRate then
+					idx, offset = fast4(isServer, sig, player, buf, offset, limit, instances, runCount, dec)
+				else
+					local allowN, buckets, entry = prepareRateRun(ev, player, now :: number, runCount)
+					if allowN > 0 then
+						idx, offset = fast4Rate(isServer, sig, player, buf, offset, limit, instances, allowN, dec, ev, buckets, entry)
+					end
+				end
 			end
 			for _ = idx, runCount do
-				local allowed = not hasRate or checkRateLimit(ev, player)
+				local allowed = true
+				if isServer and ev._rateMax ~= nil then
+					if now == nil then now = clock() end
+					allowed = checkRateLimitAt(runtime, ev, player, now :: number)
+				end
 				local a1, a2, a3, a4
 				offset, a1, a2, a3, a4 = dec(buf, offset, limit, instances)
 				if allowed and sig._head ~= nil then
@@ -874,12 +1307,24 @@ local function makeEventDispatch(runtime: any, ev: any)
 	elseif argCount == 5 then
 		ev._dispatchBatch = function(player: any, buf: buffer, offset: number, limit: number, instances: { any }?, runCount: number): number
 			local hasRate = isServer and ev._rateMax ~= nil
+			local now: number? = if hasRate then clock() else nil
 			local idx = 1
-			if not hasRate and sig._singleFn ~= nil then
-				idx, offset = fast5(isServer, sig, player, buf, offset, limit, instances, runCount, dec)
+			if sig._singleFn ~= nil then
+				if not hasRate then
+					idx, offset = fast5(isServer, sig, player, buf, offset, limit, instances, runCount, dec)
+				else
+					local allowN, buckets, entry = prepareRateRun(ev, player, now :: number, runCount)
+					if allowN > 0 then
+						idx, offset = fast5Rate(isServer, sig, player, buf, offset, limit, instances, allowN, dec, ev, buckets, entry)
+					end
+				end
 			end
 			for _ = idx, runCount do
-				local allowed = not hasRate or checkRateLimit(ev, player)
+				local allowed = true
+				if isServer and ev._rateMax ~= nil then
+					if now == nil then now = clock() end
+					allowed = checkRateLimitAt(runtime, ev, player, now :: number)
+				end
 				local a1, a2, a3, a4, a5
 				offset, a1, a2, a3, a4, a5 = dec(buf, offset, limit, instances)
 				if allowed and sig._head ~= nil then
@@ -899,8 +1344,24 @@ local function makeEventDispatch(runtime: any, ev: any)
 		end
 		ev._dispatchBatch = function(player: any, buf: buffer, offset: number, limit: number, instances: { any }?, runCount: number): number
 			local hasRate = isServer and ev._rateMax ~= nil
-			for _ = 1, runCount do
-				local allowed = not hasRate or checkRateLimit(ev, player)
+			local now: number? = if hasRate then clock() else nil
+			local idx = 1
+			if sig._singleFn ~= nil then
+				if not hasRate then
+					idx, offset = fastVar(isServer, sig, player, buf, offset, limit, instances, runCount, dec)
+				else
+					local allowN, buckets, entry = prepareRateRun(ev, player, now :: number, runCount)
+					if allowN > 0 then
+						idx, offset = fastVarRate(isServer, sig, player, buf, offset, limit, instances, allowN, dec, ev, buckets, entry)
+					end
+				end
+			end
+			for _ = idx, runCount do
+				local allowed = true
+				if isServer and ev._rateMax ~= nil then
+					if now == nil then now = clock() end
+					allowed = checkRateLimitAt(runtime, ev, player, now :: number)
+				end
 				if allowed and sig._head ~= nil then
 					if isServer then
 						offset = fireServerTail(player, dec(buf, offset, limit, instances))
@@ -958,6 +1419,7 @@ local function dispatchLoop(
 		if ev == nil then
 			if isServer then
 				-- Server drops unknown event ids immediately.
+				runtime._stats.UnknownEventDrops += 1
 				return nil, nil
 			end
 			return callStart, remaining
@@ -976,7 +1438,7 @@ local function dispatchLoop(
 				end
 				-- Replies to InvokeClient do not count against the client's request rate limit.
 				if not btest(readu16(buf, offset), 0x8000) then
-					allowed = checkRateLimit(ev, player)
+					allowed = checkRateLimitAt(runtime, ev, player, clock())
 				end
 			end
 			offset = ev._dispatch(player, buf, offset, limit, instances, allowed)
@@ -1035,6 +1497,7 @@ local function dispatchCalls(
 	)
 	if not ok then
 		-- Wire/decode error: drop remainder of packet silently.
+		runtime._stats.DecodeErrors += 1
 		return nil, nil
 	end
 
@@ -1065,6 +1528,7 @@ local function drainChannelEarly(runtime: any, isUnreliable: boolean)
 		local now = clock()
 		if heldAge(st, entry, now) >= Config.MaxEarlyQueueSeconds then
 			removeEarlyAt(st, 1)
+			runtime._stats.EarlyDrops += 1
 			continue
 		end
 		entry.inFlight = true
@@ -1148,6 +1612,7 @@ local function earliestExpiryDelay(runtime: any): number?
 					local age = heldAge(st, behind, now)
 					if age >= maxAge then
 						removeEarlyAt(st, 2)
+						runtime._stats.EarlyDrops += 1
 						removed = true
 						continue
 					end
@@ -1170,6 +1635,7 @@ local function earliestExpiryDelay(runtime: any): number?
 					end
 				end
 				removeEarlyAt(st, 1)
+				runtime._stats.EarlyDrops += 1
 				removed = true
 			else
 				local rem = maxAge - age
@@ -1278,15 +1744,18 @@ end
 
 local function receivePacket(runtime: any, isUnreliable: boolean, player: any, buf: any, instances: any)
 	if typeof(buf) ~= "buffer" then
+		runtime._stats.DecodeErrors += 1
 		return
 	end
 	local len = bufLen(buf)
 	local maxSize = if isUnreliable then Config.MaxUnreliablePacketSize else Config.MaxPacketSize
 	if len < 2 or len > maxSize then
+		runtime._stats.DecodeErrors += 1
 		return
 	end
 	local callCount = readu16(buf, 0)
 	if callCount == 0 then
+		runtime._stats.DecodeErrors += 1
 		return
 	end
 	local instList: { any }? = if type(instances) == "table" then instances else nil
@@ -1297,7 +1766,17 @@ local function receivePacket(runtime: any, isUnreliable: boolean, player: any, b
 		end
 		local used = runtime._frameCallCounts[player] or 0
 		if used + callCount > Config.MaxCallsPerFrame then
+			runtime._stats.FrameCapDrops += 1
 			return
+		end
+		local maxBytes = Config.MaxBytesPerFrame
+		if maxBytes ~= nil then
+			local usedBytes = runtime._frameByteCounts[player] or 0
+			if usedBytes + len > maxBytes then
+				runtime._stats.FrameCapDrops += 1
+				return
+			end
+			runtime._frameByteCounts[player] = usedBytes + len
 		end
 		runtime._frameCallCounts[player] = used + callCount
 		runtime._hadInbound = true
@@ -1376,6 +1855,15 @@ function Protocol.createRuntime(gameObj: any, remoteParent: any?)
 		_eventsById = {},
 		_playerQueues = {},
 		_frameCallCounts = {},
+		_frameByteCounts = {},
+		_stats = {
+			DecodeErrors = 0,
+			FrameCapDrops = 0,
+			UnknownEventDrops = 0,
+			RateLimited = 0,
+			EarlyDrops = 0,
+			InvokeTimeouts = 0,
+		},
 		_removedPlayers = setmetatable({}, { __mode = "k" }),
 		_getPlayerQueues = getPlayerQueues,
 		_earlyReliable = {},
@@ -1453,12 +1941,17 @@ function Protocol.onPlayerRemoving(runtime: any, player: any)
 	runtime._removedPlayers[player] = true
 	runtime._playerQueues[player] = nil
 	runtime._frameCallCounts[player] = nil
+	runtime._frameByteCounts[player] = nil
 	for _, ev in runtime._eventsByName do
 		if ev._rateBuckets ~= nil then
 			ev._rateBuckets[player] = nil
 		end
 	end
 	Invokes.onPlayerRemoving(runtime, player)
+end
+
+function Protocol.stats(runtime: any): any
+	return table.freeze(table.clone(runtime._stats))
 end
 
 function Protocol.flush(runtime: any): boolean
@@ -1469,20 +1962,35 @@ function Protocol.flush(runtime: any): boolean
 	if runtime.isServer then
 		for player, pq in runtime._playerQueues do
 			local reliable, unreliable = pq.reliable, pq.unreliable
-			-- Flushing two settled queues without calls would do nothing.
-			if reliable._settled and unreliable._settled and reliable.callCount == 0 and unreliable.callCount == 0 then
+			local needRel = not reliable._settled or reliable.callCount > 0 or #reliable.sealedPackets > 0
+			local needUnrel = unreliable ~= nil and (not unreliable._settled or unreliable.callCount > 0 or #unreliable.sealedPackets > 0)
+			if not needRel and not needUnrel then
 				continue
 			end
 			if not isPlayerRemoved(runtime, player) then
-				local rel, relError = qTryFlush(reliable, sendRel, player)
-				local unrel, unrelError = qTryFlush(unreliable, sendUnrel, player)
+				local rel, relError = false, nil
+				if needRel then
+					rel, relError = qTryFlush(reliable, sendRel, player)
+				end
+				local unrel, unrelError = false, nil
+				if needUnrel then
+					unrel, unrelError = qTryFlush(unreliable, sendUnrel, player)
+				end
 				didFlush = didFlush or rel or unrel
 				failure = failure or relError or unrelError
 			end
 		end
 	elseif runtime._clientReliable ~= nil then
-		local rel, relError = qTryFlush(runtime._clientReliable, sendRel, nil)
-		local unrel, unrelError = qTryFlush(runtime._clientUnreliable, sendUnrel, nil)
+		local cr = runtime._clientReliable
+		local cu = runtime._clientUnreliable
+		local rel, relError = false, nil
+		if not cr._settled or cr.callCount > 0 or #cr.sealedPackets > 0 then
+			rel, relError = qTryFlush(cr, sendRel, nil)
+		end
+		local unrel, unrelError = false, nil
+		if not cu._settled or cu.callCount > 0 or #cu.sealedPackets > 0 then
+			unrel, unrelError = qTryFlush(cu, sendUnrel, nil)
+		end
 		didFlush = rel or unrel
 		failure = relError or unrelError
 	end
@@ -1496,7 +2004,7 @@ end
 local function holdsExcess(runtime: any): boolean
 	if runtime.isServer then
 		for player, pq in runtime._playerQueues do
-			if (pq.reliable:holdsExcess() or pq.unreliable:holdsExcess()) and not isPlayerRemoved(runtime, player) then
+			if (pq.reliable:holdsExcess() or (pq.unreliable ~= nil and pq.unreliable:holdsExcess())) and not isPlayerRemoved(runtime, player) then
 				return true
 			end
 		end
@@ -1518,6 +2026,7 @@ ensureHeartbeat = function(runtime: any)
 			hadInbound = runtime._hadInbound
 			runtime._hadInbound = false
 			table.clear(runtime._frameCallCounts)
+			table.clear(runtime._frameByteCounts)
 		end
 		local didFlush = Protocol.flush(runtime)
 		if didFlush or hadInbound then
@@ -1621,6 +2130,7 @@ local function waitForEventId(runtime: any, rel: any, idAttr: string, name: stri
 end
 
 function Protocol.register(runtime: any, name: string, ...: any)
+	validateConfig(Config)
 	if type(name) ~= "string" or #name == 0 then
 		error("Celer: event name must be a non-empty string")
 	end
@@ -1645,9 +2155,8 @@ function Protocol.register(runtime: any, name: string, ...: any)
 	local argsHash = Schema.hashSchemas(schemas, Config.MaxSchemaDepth)
 	local isServer = runtime.isServer
 	if not isServer and runtime._clientReliable == nil then
-		local queues = makeQueues(runtime)
-		runtime._clientReliable = queues.reliable
-		runtime._clientUnreliable = queues.unreliable
+		runtime._clientReliable = makeReliableQueue(runtime)
+		runtime._clientUnreliable = makeUnreliableQueue(runtime)
 	end
 
 	local ev: any = {

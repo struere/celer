@@ -4,7 +4,7 @@ Celer is a runtime-schema networking library for Roblox: events and functions
 declared with Luau schemas, batched into one buffer per frame, with codecs
 built once per event when it is registered.
 
-Release: [v0.2.1](https://gitlab.com/adiont/iterum/celer/-/releases/v0.2.1) · [Docs & benchmarks](https://celer-03641a.gitlab.io/)
+Release: [v0.2.2](https://gitlab.com/adiont/iterum/celer/-/releases/v0.2.2) · [Docs & benchmarks](https://celer-03641a.gitlab.io/)
 
 ## Install
 
@@ -87,6 +87,26 @@ print(Celer:measureSchema(Data.Any, inventory):Format())
 
 See [measuring payloads](docs/API.md#measuring-payloads).
 
+## Runtime stats and directional types
+
+Use `Celer:stats()` to inspect runtime drops and timeouts, set
+`Celer.Config.MaxBytesPerFrame` to bound per-player inbound traffic per server
+frame, and type server/client modules separately with directional aliases:
+
+```lua
+Celer.Config.MaxBytesPerFrame = 16384
+
+local Move: Celer.ServerEvent<Vector3, number> =
+	Celer:register("Move", Data.Vector3F32, Data.NumberU8)
+
+local stats = Celer:stats()
+if stats.FrameCapDrops > 0 then
+	warn("frame cap drops:", stats.FrameCapDrops)
+end
+```
+
+See [Runtime counters](docs/API.md#runtime-counters) and [Types](docs/API.md#types).
+
 ## Coming from QuickNet
 
 The shapes you already use are the same:
@@ -152,17 +172,17 @@ median ms/frame across 3 rounds, lower is better, `0%` loss, `Same` verified):
 
 | Test | Celer (interp / `@native`) | #1 Serialized (interp) | #1 Serialized (`@native`) | Celer B/msg (zstd) |
 |---|---|---|---|---:|
-| Booleans | **5.12 ms** / 2.18 ms | **Celer** (5.12) | QuickNet² (2.14) | 127 (127) |
-| Entities | 8.10 ms / 5.51 ms | Courier (5.32) | Courier (2.08) | 602 (602) |
-| Strings | **11.36 ms** / 10.65 ms | **Celer** (11.36) | QuickNet² (10.13) | 3298 (2112) |
-| Numbers | 2.79 ms / 2.18 ms | QuickNet² (2.42) | QuickNet (1.70) | 1002 (1002) |
-| Dict | **10.42 ms** / **7.10 ms** | **Celer** (10.42) | **Celer** (7.10) | 2005 (1435) |
-| Vectors | 2.38 ms / **0.34 ms** | QuickNet² (2.31) | **Celer** (0.34) | 1202 (1067) |
+| Booleans | **5.27 ms** / 2.28 ms | **Celer** (5.27) | QuickNet² (2.21) | 127 (127) |
+| Entities | 8.13 ms / 5.56 ms | Courier (5.26) | Courier (1.89) | 602 (602) |
+| Strings | **11.36 ms** / **10.31 ms** | **Celer** (11.36) | **Celer** (10.31) | 3298 (2112) |
+| Numbers | 2.57 ms / **1.63 ms** | QuickNet² (2.55) | **Celer** (1.63) | 1002 (1002) |
+| Dict | **10.35 ms** / **7.27 ms** | **Celer** (10.35) | **Celer** (7.27) | 2005 (1435) |
+| Vectors | 2.44 ms / **0.34 ms** | QuickNet² (2.36) | **Celer** (0.34) | 1202 (1067) |
 
-All 19 libraries are also wired into [bench-courier.rbxl](../celer-bench/bench-courier.rbxl)
+All 19 libraries are also wired into `bench-courier.rbxl` in the benchmark suite
 for Studio runs via `python tools/studio/bench.py --libs all`. Complete per-library
 timings (`Fire`, `Flush`, `Decode`, `Total`, `FPS`, wire bytes) are in
-[docs/DESIGN.md](docs/DESIGN.md#multi-library-headless-comparison-luneblox) and
+[docs/DESIGN.md](docs/DESIGN.md#hardening-runtime-stats-and-dispatchcodec-polish-16-december-2026) and
 [benchmarks/results/rivals.csv](benchmarks/results/rivals.csv).
 
 ## Large struct arrays
@@ -173,12 +193,12 @@ fields, 250 messages a frame, `@native` ms per frame from the Lune benchmark):
 
 | Schema | ms/frame | What the listener gets |
 | --- | ---: | --- |
-| `{ Entity }` | 3.9 | a new array of new tables |
-| `Data.refilled({ Entity })` | 2.3 | the same tables, refilled: copy what you keep |
-| `Data.columns(Entity)` | 2.5 | one array per field (a different wire format) |
+| `{ Entity }` | 3.5 | a new array of new tables |
+| `Data.refilled({ Entity })` | 2.1 | the same tables, refilled: copy what you keep |
+| `Data.columns(Entity)` | 1.7 | one array per field (a different wire format) |
 | `Data.view(Entity)` | 1.0 | a read-only view of the buffer, decoded on `get` |
 
-Reading one field of every element through a view costs 2.8 ms in total.
+Reading one field of every element through a view costs 1.6 ms in total.
 
 ## Docs
 
