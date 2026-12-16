@@ -34,6 +34,10 @@ export type Config = {
 	-- Keeps every schema registered from here on, so that Celer:measure can name the
 	-- fields inside an argument.
 	KeepSchemas: boolean,
+	-- What a module written by tools/gen_codecs.luau returns: struct codecs with
+	-- their field names compiled in. Schemas it does not hold use the runtime codecs.
+	-- The wire format is the same, so each side may set it or not.
+	CompiledCodecs: { [string]: any }?,
 }
 
 local Config: Config = {
@@ -63,6 +67,7 @@ local Config: Config = {
 	MaxSchemaDepth = 32,
 	MaxAnyNodes = 8192,
 	KeepSchemas = false,
+	CompiledCodecs = nil,
 }
 
 local VALID_KEYS: { [any]: boolean } = {
@@ -92,6 +97,7 @@ local VALID_KEYS: { [any]: boolean } = {
 	MaxSchemaDepth = true,
 	MaxAnyNodes = true,
 	KeepSchemas = true,
+	CompiledCodecs = true,
 }
 
 setmetatable(Config :: any, {

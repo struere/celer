@@ -150,8 +150,9 @@ local function describe(celer: any, schemas: { any }): string?
 	return if #parts == 0 then "nothing" else table.concat(parts, ", ")
 end
 
--- Registers the declarations in `path` as a server running `copy` would.
-function Check.collect(path: string, copy: Source.Copy): Declarations
+-- Registers the declarations in `path` as a server running `copy` would. `visit`
+-- gets that Celer and each list of schemas passed to `register` or `Response`.
+function Check.collect(path: string, copy: Source.Copy, visit: ((celer: any, schemas: { any }) -> ())?): Declarations
 	if not fs.isFile(path) then
 		error(`no declarations file at {path}`, 0)
 	end
@@ -166,10 +167,16 @@ function Check.collect(path: string, copy: Source.Copy): Declarations
 		local event = celer:register(name, ...)
 		local text: { arguments: string?, response: string? } = { arguments = describe(celer, { ... }) }
 		texts[name] = text
+		if visit ~= nil then
+			visit(celer, { ... })
+		end
 		local respond = event.Response
 		event.Response = function(self: any, ...: any): any
 			local result = respond(self, ...)
 			text.response = describe(celer, { ... })
+			if visit ~= nil then
+				visit(celer, { ... })
+			end
 			return result
 		end
 		return event

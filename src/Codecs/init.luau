@@ -492,6 +492,7 @@ function Codecs.getHints(config: any)
 		useStringForDictDecode = if useStrOverride ~= nil then useStrOverride else probeResults.useStringForDictDecode,
 		useRowsForBoolDecode = useRows,
 		useIpairsForVec3Encode = if useStrOverride ~= nil then useStrOverride else probeResults.useIpairsForVec3Encode,
+		compiledCodecs = config.CompiledCodecs,
 	}
 end
 
@@ -534,6 +535,25 @@ local function compileAny(schema: any, config: any, hints: any): any
 		}
 	end
 	return codec
+end
+
+-- A struct's codec: the runtime one, or the one Config.CompiledCodecs holds for
+-- this schema. Only the latter needs the canonical text, and the module that
+-- checks it is loaded the first time it is used.
+local function compileStruct(
+	struct: any,
+	keys: { string },
+	fieldCodecs: { any },
+	hints: any,
+	tagField: string?,
+	tagValue: string?
+): any
+	local compiled = nil
+	if hints.compiledCodecs ~= nil then
+		local Compiled = require(script.Compiled) :: any
+		compiled = Compiled.find(hints.compiledCodecs, Schema.canonicalize(struct, math.huge), keys, fieldCodecs)
+	end
+	return Structs.compile(keys, fieldCodecs, tagField, tagValue, compiled)
 end
 
 function Codecs.compile(schema: any, config: any, hints: any): any
@@ -585,7 +605,7 @@ function Codecs.compile(schema: any, config: any, hints: any): any
 					for j = 1, #keys do
 						fieldCodecs[j] = Codecs.compile(vSchema[keys[j]], config, hints)
 					end
-					compiled[i] = Structs.compile(keys, fieldCodecs, tagField, vName)
+					compiled[i] = compileStruct(vSchema, keys, fieldCodecs, hints, tagField, vName)
 				end
 			end
 			return Structs.compileUnion(tagField, names, compiled)
@@ -622,21 +642,21 @@ function Codecs.compile(schema: any, config: any, hints: any): any
 			for i = 1, #keys do
 				fieldCodecs[i] = Codecs.compile(schema.struct[keys[i]], config, hints)
 			end
-			local baseStruct = Structs.compile(keys, fieldCodecs)
+			local baseStruct = compileStruct(schema.struct, keys, fieldCodecs, hints)
 			if schema.mode == "struct" then
 				return ReceiveModes.compileRefilledStruct(keys, fieldCodecs, baseStruct)
 			end
 			local maxLen = math.min(schema.maxLen or config.MaxArrayLength, 65535)
 			local minLen = schema.minLen or 0
 			local arrayCodec = Collections.compileArray(baseStruct, config, hints, Structs, maxLen, minLen)
-			return ReceiveModes.compileRefilledArray(keys, fieldCodecs, baseStruct, arrayCodec, maxLen, minLen)
+			return ReceiveModes.compileRefilledArray(keys, fieldCodecs, baseStruct, arrayCodec, maxLen, minLen, hints)
 		elseif a == "view" then
 			local keys: { string } = schema.keys
 			local fieldCodecs = table.create(#keys)
 			for i = 1, #keys do
 				fieldCodecs[i] = Codecs.compile(schema.struct[keys[i]], config, hints)
 			end
-			local baseStruct = Structs.compile(keys, fieldCodecs)
+			local baseStruct = compileStruct(schema.struct, keys, fieldCodecs, hints)
 			local maxLen = math.min(schema.maxLen or config.MaxArrayLength, 65535)
 			local arrayCodec = Collections.compileArray(baseStruct, config, hints, Structs, maxLen, 0)
 			return ReceiveModes.compileView(keys, fieldCodecs, baseStruct, arrayCodec, maxLen)
@@ -671,7 +691,7 @@ function Codecs.compile(schema: any, config: any, hints: any): any
 		for i = 1, #keys do
 			fieldCodecs[i] = Codecs.compile(schema[keys[i]], config, hints)
 		end
-		return Structs.compile(keys, fieldCodecs)
+		return compileStruct(schema, keys, fieldCodecs, hints)
 	end
 	error(`Celer: unhandled schema kind '{kind}'`)
 end

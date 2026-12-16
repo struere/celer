@@ -959,7 +959,8 @@ function ReceiveModes.compileRefilledArray(
 	baseStructCodec: any,
 	arrayCodec: any,
 	maxLen: number,
-	minLen: number
+	minLen: number,
+	hints: any
 )
 	local fCount = #keys
 	local template = baseStructCodec.template
@@ -974,6 +975,18 @@ function ReceiveModes.compileRefilledArray(
 		end
 	end
 	local refCount = #refKeys
+	if isAllU8 and baseStructCodec.compiled ~= nil then
+		local made = baseStructCodec.compiled.makeU8Refilled(maxLen, minLen, hints, refKeys, structMin)
+		return {
+			fixedSize = nil,
+			minSize = 2,
+			hasInstance = false,
+			sizeFn = arrayCodec.sizeFn,
+			encode = arrayCodec.encode,
+			decode = made.decode,
+		}
+	end
+	local useStrByte = isAllU8 and fCount == 6 and hints ~= nil and hints.useStrByteForU8StructDecode == true
 	local k1: string, k2: string, k3: string, k4: string, k5: string, k6: string =
 		keys[1], keys[2], keys[3], keys[4], keys[5], keys[6]
 
@@ -982,6 +995,42 @@ function ReceiveModes.compileRefilledArray(
 	local prevCount = 0
 	local poolCap = 0
 	local shrinkStreak = 0
+
+	-- Six-field u8 rows, five to a string.byte call: fewer calls than readu8 when
+	-- the code is interpreted. `decode` has checked that the rows are in the buffer.
+	local function fillStrByte(buf: buffer, o: number, count: number)
+		local raw = readstring(buf, o, count * 6)
+		local items, out, ltmpl = poolItems, poolOut, template
+		local lk1: string, lk2: string, lk3: string, lk4: string, lk5: string, lk6: string = k1, k2, k3, k4, k5, k6
+		local p = 1
+		local n5 = count - (count % 5)
+		for i = 1, n5, 5 do
+			local t1, t2, t3, t4, t5 = items[i], items[i + 1], items[i + 2], items[i + 3], items[i + 4]
+			if t1 == nil then t1 = tableClone(ltmpl); items[i] = t1 end
+			if t2 == nil then t2 = tableClone(ltmpl); items[i + 1] = t2 end
+			if t3 == nil then t3 = tableClone(ltmpl); items[i + 2] = t3 end
+			if t4 == nil then t4 = tableClone(ltmpl); items[i + 3] = t4 end
+			if t5 == nil then t5 = tableClone(ltmpl); items[i + 4] = t5 end
+			local a1, a2, a3, a4, a5, a6,
+				b1, b2, b3, b4, b5, b6,
+				c1, c2, c3, c4, c5, c6,
+				d1, d2, d3, d4, d5, d6,
+				e1, e2, e3, e4, e5, e6 = stringByte(raw, p, p + 29)
+			t1[lk1] = a1; t1[lk2] = a2; t1[lk3] = a3; t1[lk4] = a4; t1[lk5] = a5; t1[lk6] = a6; out[i] = t1
+			t2[lk1] = b1; t2[lk2] = b2; t2[lk3] = b3; t2[lk4] = b4; t2[lk5] = b5; t2[lk6] = b6; out[i + 1] = t2
+			t3[lk1] = c1; t3[lk2] = c2; t3[lk3] = c3; t3[lk4] = c4; t3[lk5] = c5; t3[lk6] = c6; out[i + 2] = t3
+			t4[lk1] = d1; t4[lk2] = d2; t4[lk3] = d3; t4[lk4] = d4; t4[lk5] = d5; t4[lk6] = d6; out[i + 3] = t4
+			t5[lk1] = e1; t5[lk2] = e2; t5[lk3] = e3; t5[lk4] = e4; t5[lk5] = e5; t5[lk6] = e6; out[i + 4] = t5
+			p += 30
+		end
+		for i = n5 + 1, count do
+			local t1 = items[i]
+			if t1 == nil then t1 = tableClone(ltmpl); items[i] = t1 end
+			t1[lk1], t1[lk2], t1[lk3], t1[lk4], t1[lk5], t1[lk6] = stringByte(raw, p, p + 5)
+			out[i] = t1
+			p += 6
+		end
+	end
 
 	return {
 		fixedSize = nil,
@@ -1012,7 +1061,12 @@ function ReceiveModes.compileRefilledArray(
 				shrinkStreak = 0
 			end
 
-			if isAllU8 and fCount == 6 then
+			if useStrByte then
+				if count > 0 then
+					fillStrByte(buf, o, count)
+					o += count * 6
+				end
+			elseif isAllU8 and fCount == 6 then
 				for i = 1, count do
 					local obj = poolItems[i]
 					if obj == nil then
@@ -1165,6 +1219,173 @@ function ReceiveModes.compileView(
 			dst[keys[i]] = v
 		end
 		return dst
+	end
+
+	local function offsetOf(fieldName: any): number
+		local fOff = if type(fieldName) == "string" then fieldOffsets[fieldName] else nil
+		if fOff == nil then
+			error(`Celer: unknown field '{tostring(fieldName)}' on view`)
+		end
+		return fOff
+	end
+
+	-- `for i, x, y in view:each("x", "y") do`: the named fields of every row, in the
+	-- order asked for. Names are looked up here, once; a row makes no table. Each
+	-- call returns an iterator of its own, which starts at row 1.
+	function View:each(...: string): () -> (number?, ...any)
+		local nFields = select("#", ...)
+		if nFields == 0 then
+			error("Celer: View:each requires at least one field name")
+		end
+		for i = 1, nFields do
+			offsetOf((select(i, ...)))
+		end
+		local buf: buffer, count: number = self._buf, self._count
+		local i = 0
+		-- Where the current row starts.
+		local o: number = self._base - stride
+		local f1, f2, f3, f4, f5, f6 = ...
+
+		if isAllU8 and nFields <= 6 then
+			local o1 = offsetOf(f1)
+			if nFields == 1 then
+				return function(): (number?, ...any)
+					i += 1
+					if i > count then
+						return nil
+					end
+					o += stride
+					return i, readu8(buf, o + o1)
+				end
+			end
+			local o2 = offsetOf(f2)
+			if nFields == 2 then
+				return function(): (number?, ...any)
+					i += 1
+					if i > count then
+						return nil
+					end
+					o += stride
+					return i, readu8(buf, o + o1), readu8(buf, o + o2)
+				end
+			end
+			local o3 = offsetOf(f3)
+			if nFields == 3 then
+				return function(): (number?, ...any)
+					i += 1
+					if i > count then
+						return nil
+					end
+					o += stride
+					return i, readu8(buf, o + o1), readu8(buf, o + o2), readu8(buf, o + o3)
+				end
+			end
+			local o4 = offsetOf(f4)
+			if nFields == 4 then
+				return function(): (number?, ...any)
+					i += 1
+					if i > count then
+						return nil
+					end
+					o += stride
+					return i, readu8(buf, o + o1), readu8(buf, o + o2), readu8(buf, o + o3), readu8(buf, o + o4)
+				end
+			end
+			local o5 = offsetOf(f5)
+			if nFields == 5 then
+				return function(): (number?, ...any)
+					i += 1
+					if i > count then
+						return nil
+					end
+					o += stride
+					return i,
+						readu8(buf, o + o1),
+						readu8(buf, o + o2),
+						readu8(buf, o + o3),
+						readu8(buf, o + o4),
+						readu8(buf, o + o5)
+				end
+			end
+			local o6 = offsetOf(f6)
+			return function(): (number?, ...any)
+				i += 1
+				if i > count then
+					return nil
+				end
+				o += stride
+				return i,
+					readu8(buf, o + o1),
+					readu8(buf, o + o2),
+					readu8(buf, o + o3),
+					readu8(buf, o + o4),
+					readu8(buf, o + o5),
+					readu8(buf, o + o6)
+			end
+		end
+
+		-- Other fields go through their own codecs, which also return an offset.
+		local limit: number, insts = self._limit, self._insts
+		if nFields <= 3 then
+			local o1, d1 = offsetOf(f1), fieldDecoders[f1]
+			if nFields == 1 then
+				return function(): (number?, ...any)
+					i += 1
+					if i > count then
+						return nil
+					end
+					o += stride
+					local v1 = d1(buf, o + o1, limit, insts)
+					return i, v1
+				end
+			end
+			local o2, d2 = offsetOf(f2), fieldDecoders[f2]
+			if nFields == 2 then
+				return function(): (number?, ...any)
+					i += 1
+					if i > count then
+						return nil
+					end
+					o += stride
+					local v1 = d1(buf, o + o1, limit, insts)
+					local v2 = d2(buf, o + o2, limit, insts)
+					return i, v1, v2
+				end
+			end
+			local o3, d3 = offsetOf(f3), fieldDecoders[f3]
+			return function(): (number?, ...any)
+				i += 1
+				if i > count then
+					return nil
+				end
+				o += stride
+				local v1 = d1(buf, o + o1, limit, insts)
+				local v2 = d2(buf, o + o2, limit, insts)
+				local v3 = d3(buf, o + o3, limit, insts)
+				return i, v1, v2, v3
+			end
+		end
+
+		-- Any number of fields: one row of values, refilled and unpacked each time.
+		local offsets, decoders = tableCreate(nFields), tableCreate(nFields)
+		for f = 1, nFields do
+			local name = select(f, ...)
+			offsets[f] = offsetOf(name)
+			decoders[f] = fieldDecoders[name]
+		end
+		local row: { any } = tableCreate(nFields)
+		return function(): (number?, ...any)
+			i += 1
+			if i > count then
+				return nil
+			end
+			o += stride
+			for f = 1, nFields do
+				local v = decoders[f](buf, o + offsets[f], limit, insts)
+				row[f] = v
+			end
+			return i, tableUnpack(row, 1, nFields)
+		end
 	end
 
 	function View:toTable(index: number): { [string]: any }

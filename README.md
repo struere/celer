@@ -4,7 +4,7 @@ Celer is a runtime-schema networking library for Roblox: events and functions
 declared with Luau schemas, batched into one buffer per frame, with codecs
 built once per event when it is registered.
 
-Release: [v0.2.2](https://gitlab.com/adiont/iterum/celer/-/releases/v0.2.2) · [Docs & benchmarks](https://celer-03641a.gitlab.io/)
+Release: [v0.3.0](https://gitlab.com/adiont/iterum/celer/-/releases/v0.3.0) · [Docs & benchmarks](https://celer-03641a.gitlab.io/)
 
 ## Install
 
@@ -188,17 +188,26 @@ timings (`Fire`, `Flush`, `Decode`, `Total`, `FPS`, wire bytes) are in
 ## Large struct arrays
 
 A `{ Struct }` argument builds one table per element on receive. When that is the
-cost that matters, these keep the allocation down (100 entities of six `u8`
-fields, 250 messages a frame, `@native` ms per frame from the Lune benchmark):
+cost that matters, these keep allocation down (100 entities of six `u8` fields,
+250 messages a frame, `@native` ms per frame from the Lune benchmark and `64 MB`
+full-Celer measurements):
 
 | Schema | ms/frame | What the listener gets |
 | --- | ---: | --- |
-| `{ Entity }` | 3.5 | a new array of new tables |
+| `{ Entity }` | 3.7 | a new array of new tables |
 | `Data.refilled({ Entity })` | 2.1 | the same tables, refilled: copy what you keep |
+| `Data.refilled({ Entity })` + `CompiledCodecs` | 1.0 | the same pooled tables with literal-key generated codecs (64 MB Lune) |
 | `Data.columns(Entity)` | 1.7 | one array per field (a different wire format) |
-| `Data.view(Entity)` | 1.0 | a read-only view of the buffer, decoded on `get` |
+| `Data.view(Entity)` | 1.0 | a read-only view of the buffer, decoded on `get` or `each` |
 
-Reading one field of every element through a view costs 1.6 ms in total.
+Reading one field (`x`) through `view:get(i, "x")` costs `1.6 ms` total native
+(`5.7 ms` interpreted), while iterating all six fields with
+`for i, id, x, y, z, vx, vy in view:each("id", "x", "y", "z", "vx", "vy") do`
+avoids per-row tables and cuts decode time by `3.0x–3.6x` compared with
+`view:get`. For hot struct schemas that must return plain tables, generate an
+optional lookup module with `lune run tools/gen_codecs.luau --declarations ... --out ...`
+and assign `Celer.Config.CompiledCodecs` before `register` (same wire format and
+schema hashes).
 
 ## Docs
 

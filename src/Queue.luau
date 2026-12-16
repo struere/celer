@@ -462,8 +462,49 @@ function Queue:writeSized1(
 	commitRun(self, true, continuing, eventId, savedOffset, res)
 end
 
--- Choose once at registration. A scalar event cannot invoke user code, but
--- it can still raise a type error, so a speculative seal still needs rollback.
+-- The first attempt to encode a fixed-size call raised `err`. Rolls its
+-- Instances back; a full side list gets one more try at the start of a new
+-- packet. Commits that call, or undoes any seal made for it and raises.
+local function failFixed(
+	self: any,
+	isEvent: boolean,
+	eventId: number,
+	reqHeader: number?,
+	hasInstance: boolean,
+	encodeFn: (...any) -> number,
+	err: any,
+	savedInstCount: number,
+	specSealed: boolean,
+	...: any
+)
+	if hasInstance then
+		rollbackInstances(self.instances, savedInstCount)
+	end
+	if isInstanceLimitError(err) and self.callCount > 0 and not specSealed then
+		-- Start a new packet with an empty side list and try once more. The
+		-- buffer had room for the call after the others, so it has here.
+		self:sealCurrent()
+		specSealed = true
+		local savedOffset = self.offset
+		writeStartHeader(self, self.buf, savedOffset, isEvent, false, eventId, reqHeader)
+		local ok, res = tryEncode(self, encodeFn, self.buf, savedOffset + (if isEvent then 2 else 3), self.instances, ...)
+		if ok then
+			commitRun(self, isEvent, false, eventId, savedOffset, res)
+			return
+		end
+		-- A flush inside the retry may have sent the seal, leaving
+		-- undoLastSeal with no earlier side list to restore.
+		rollbackInstances(self.instances, 0)
+		err = res
+	end
+	if specSealed then
+		self:undoLastSeal()
+	end
+	error(err, 0)
+end
+
+-- Chosen once at registration. Takes any number of arguments, for events with
+-- more than FIXED_ARITY_MAX; fewer have a writer with the arguments as parameters.
 local function makeFixedWriter(scalar: boolean)
 	return function(
 		self: any,
@@ -480,11 +521,9 @@ local function makeFixedWriter(scalar: boolean)
 		if 2 + minHdr + fixedSize > self.maxPacketSize then
 			error("Celer: payload exceeds maximum packet size")
 		end
-
 		local continuing = isEvent and self._runEventId == eventId and self._runCount < MAX_RUN_COUNT
 		local headerBytes = if isEvent then (if continuing then 0 else 2) else 3
 		local callSize = headerBytes + fixedSize
-
 		local specSealed = false
 		if self.callCount >= MAX_CALLS_PER_PACKET or (self.callCount > 0 and self.offset + callSize > self.maxPacketSize) then
 			self:sealCurrent()
@@ -493,14 +532,12 @@ local function makeFixedWriter(scalar: boolean)
 			headerBytes = minHdr
 			callSize = minHdr + fixedSize
 		end
-
 		local savedOffset = self.offset
 		local savedInstCount = if hasInstance then #self.instances else 0
 		local needed = savedOffset + callSize
 		if needed > self.capacity then
 			self:grow(needed)
 		end
-
 		writeStartHeader(self, self.buf, savedOffset, isEvent, continuing, eventId, reqHeader)
 		if scalar and not specSealed then
 			local finish = encodeFn(self.buf, savedOffset + headerBytes, self.instances, ...)
@@ -509,31 +546,297 @@ local function makeFixedWriter(scalar: boolean)
 		end
 		local ok, res = tryEncode(self, encodeFn, self.buf, savedOffset + headerBytes, self.instances, ...)
 		if not ok then
-			if hasInstance then
-				rollbackInstances(self.instances, savedInstCount)
-			end
-			if isInstanceLimitError(res) and self.callCount > 0 and not specSealed then
-				-- Start a new packet with an empty side list and try once more. The
-				-- buffer had room for the call after the others, so it has here.
-				self:sealCurrent()
-				specSealed = true
-				continuing = false
-				headerBytes = minHdr
-				savedOffset = self.offset
-				writeStartHeader(self, self.buf, savedOffset, isEvent, false, eventId, reqHeader)
-				ok, res = tryEncode(self, encodeFn, self.buf, savedOffset + headerBytes, self.instances, ...)
-				if not ok then
-					-- A flush inside the retry may have sent the seal, leaving
-					-- undoLastSeal with no earlier side list to restore.
-					rollbackInstances(self.instances, 0)
-				end
-			end
-			if not ok then
-				if specSealed then
-					self:undoLastSeal()
-				end
-				error(res, 0)
-			end
+			return failFixed(self, isEvent, eventId, reqHeader, hasInstance, encodeFn, res, savedInstCount, specSealed, ...)
+		end
+		commitRun(self, isEvent, continuing, eventId, savedOffset, res)
+	end
+end
+
+-- The same for zero to five arguments, without packing them into a vararg or
+-- paying an extra helper call on the fast path; a failed call goes through failFixed.
+local function makeFixedWriter0(scalar: boolean)
+	return function(
+		self: any,
+		eventId: number,
+		reqHeader: number?,
+		fixedSize: number,
+		hasInstance: boolean,
+		encodeFn: (...any) -> number
+	)
+		checkWritable(self)
+		local isEvent = reqHeader == nil
+		local minHdr = if isEvent then 2 else 3
+		if 2 + minHdr + fixedSize > self.maxPacketSize then
+			error("Celer: payload exceeds maximum packet size")
+		end
+		local continuing = isEvent and self._runEventId == eventId and self._runCount < MAX_RUN_COUNT
+		local headerBytes = if isEvent then (if continuing then 0 else 2) else 3
+		local callSize = headerBytes + fixedSize
+		local specSealed = false
+		if self.callCount >= MAX_CALLS_PER_PACKET or (self.callCount > 0 and self.offset + callSize > self.maxPacketSize) then
+			self:sealCurrent()
+			specSealed = true
+			continuing = false
+			headerBytes = minHdr
+			callSize = minHdr + fixedSize
+		end
+		local savedOffset = self.offset
+		local savedInstCount = if hasInstance then #self.instances else 0
+		local needed = savedOffset + callSize
+		if needed > self.capacity then
+			self:grow(needed)
+		end
+		writeStartHeader(self, self.buf, savedOffset, isEvent, continuing, eventId, reqHeader)
+		if scalar and not specSealed then
+			local finish = encodeFn(self.buf, savedOffset + headerBytes, self.instances)
+			commitRun(self, isEvent, continuing, eventId, savedOffset, finish)
+			return
+		end
+		self._encoding = true
+		local ok, res = pcall(encodeFn, self.buf, savedOffset + headerBytes, self.instances)
+		self._encoding = false
+		if not ok then
+			return failFixed(self, isEvent, eventId, reqHeader, hasInstance, encodeFn, res, savedInstCount, specSealed)
+		end
+		commitRun(self, isEvent, continuing, eventId, savedOffset, res)
+	end
+end
+
+local function makeFixedWriter1(scalar: boolean)
+	return function(
+		self: any,
+		eventId: number,
+		reqHeader: number?,
+		fixedSize: number,
+		hasInstance: boolean,
+		encodeFn: (...any) -> number, a1: any
+	)
+		checkWritable(self)
+		local isEvent = reqHeader == nil
+		local minHdr = if isEvent then 2 else 3
+		if 2 + minHdr + fixedSize > self.maxPacketSize then
+			error("Celer: payload exceeds maximum packet size")
+		end
+		local continuing = isEvent and self._runEventId == eventId and self._runCount < MAX_RUN_COUNT
+		local headerBytes = if isEvent then (if continuing then 0 else 2) else 3
+		local callSize = headerBytes + fixedSize
+		local specSealed = false
+		if self.callCount >= MAX_CALLS_PER_PACKET or (self.callCount > 0 and self.offset + callSize > self.maxPacketSize) then
+			self:sealCurrent()
+			specSealed = true
+			continuing = false
+			headerBytes = minHdr
+			callSize = minHdr + fixedSize
+		end
+		local savedOffset = self.offset
+		local savedInstCount = if hasInstance then #self.instances else 0
+		local needed = savedOffset + callSize
+		if needed > self.capacity then
+			self:grow(needed)
+		end
+		writeStartHeader(self, self.buf, savedOffset, isEvent, continuing, eventId, reqHeader)
+		if scalar and not specSealed then
+			local finish = encodeFn(self.buf, savedOffset + headerBytes, self.instances, a1)
+			commitRun(self, isEvent, continuing, eventId, savedOffset, finish)
+			return
+		end
+		self._encoding = true
+		local ok, res = pcall(encodeFn, self.buf, savedOffset + headerBytes, self.instances, a1)
+		self._encoding = false
+		if not ok then
+			return failFixed(self, isEvent, eventId, reqHeader, hasInstance, encodeFn, res, savedInstCount, specSealed, a1)
+		end
+		commitRun(self, isEvent, continuing, eventId, savedOffset, res)
+	end
+end
+
+local function makeFixedWriter2(scalar: boolean)
+	return function(
+		self: any,
+		eventId: number,
+		reqHeader: number?,
+		fixedSize: number,
+		hasInstance: boolean,
+		encodeFn: (...any) -> number, a1: any, a2: any
+	)
+		checkWritable(self)
+		local isEvent = reqHeader == nil
+		local minHdr = if isEvent then 2 else 3
+		if 2 + minHdr + fixedSize > self.maxPacketSize then
+			error("Celer: payload exceeds maximum packet size")
+		end
+		local continuing = isEvent and self._runEventId == eventId and self._runCount < MAX_RUN_COUNT
+		local headerBytes = if isEvent then (if continuing then 0 else 2) else 3
+		local callSize = headerBytes + fixedSize
+		local specSealed = false
+		if self.callCount >= MAX_CALLS_PER_PACKET or (self.callCount > 0 and self.offset + callSize > self.maxPacketSize) then
+			self:sealCurrent()
+			specSealed = true
+			continuing = false
+			headerBytes = minHdr
+			callSize = minHdr + fixedSize
+		end
+		local savedOffset = self.offset
+		local savedInstCount = if hasInstance then #self.instances else 0
+		local needed = savedOffset + callSize
+		if needed > self.capacity then
+			self:grow(needed)
+		end
+		writeStartHeader(self, self.buf, savedOffset, isEvent, continuing, eventId, reqHeader)
+		if scalar and not specSealed then
+			local finish = encodeFn(self.buf, savedOffset + headerBytes, self.instances, a1, a2)
+			commitRun(self, isEvent, continuing, eventId, savedOffset, finish)
+			return
+		end
+		self._encoding = true
+		local ok, res = pcall(encodeFn, self.buf, savedOffset + headerBytes, self.instances, a1, a2)
+		self._encoding = false
+		if not ok then
+			return failFixed(self, isEvent, eventId, reqHeader, hasInstance, encodeFn, res, savedInstCount, specSealed, a1, a2)
+		end
+		commitRun(self, isEvent, continuing, eventId, savedOffset, res)
+	end
+end
+
+local function makeFixedWriter3(scalar: boolean)
+	return function(
+		self: any,
+		eventId: number,
+		reqHeader: number?,
+		fixedSize: number,
+		hasInstance: boolean,
+		encodeFn: (...any) -> number, a1: any, a2: any, a3: any
+	)
+		checkWritable(self)
+		local isEvent = reqHeader == nil
+		local minHdr = if isEvent then 2 else 3
+		if 2 + minHdr + fixedSize > self.maxPacketSize then
+			error("Celer: payload exceeds maximum packet size")
+		end
+		local continuing = isEvent and self._runEventId == eventId and self._runCount < MAX_RUN_COUNT
+		local headerBytes = if isEvent then (if continuing then 0 else 2) else 3
+		local callSize = headerBytes + fixedSize
+		local specSealed = false
+		if self.callCount >= MAX_CALLS_PER_PACKET or (self.callCount > 0 and self.offset + callSize > self.maxPacketSize) then
+			self:sealCurrent()
+			specSealed = true
+			continuing = false
+			headerBytes = minHdr
+			callSize = minHdr + fixedSize
+		end
+		local savedOffset = self.offset
+		local savedInstCount = if hasInstance then #self.instances else 0
+		local needed = savedOffset + callSize
+		if needed > self.capacity then
+			self:grow(needed)
+		end
+		writeStartHeader(self, self.buf, savedOffset, isEvent, continuing, eventId, reqHeader)
+		if scalar and not specSealed then
+			local finish = encodeFn(self.buf, savedOffset + headerBytes, self.instances, a1, a2, a3)
+			commitRun(self, isEvent, continuing, eventId, savedOffset, finish)
+			return
+		end
+		self._encoding = true
+		local ok, res = pcall(encodeFn, self.buf, savedOffset + headerBytes, self.instances, a1, a2, a3)
+		self._encoding = false
+		if not ok then
+			return failFixed(self, isEvent, eventId, reqHeader, hasInstance, encodeFn, res, savedInstCount, specSealed, a1, a2, a3)
+		end
+		commitRun(self, isEvent, continuing, eventId, savedOffset, res)
+	end
+end
+
+local function makeFixedWriter4(scalar: boolean)
+	return function(
+		self: any,
+		eventId: number,
+		reqHeader: number?,
+		fixedSize: number,
+		hasInstance: boolean,
+		encodeFn: (...any) -> number, a1: any, a2: any, a3: any, a4: any
+	)
+		checkWritable(self)
+		local isEvent = reqHeader == nil
+		local minHdr = if isEvent then 2 else 3
+		if 2 + minHdr + fixedSize > self.maxPacketSize then
+			error("Celer: payload exceeds maximum packet size")
+		end
+		local continuing = isEvent and self._runEventId == eventId and self._runCount < MAX_RUN_COUNT
+		local headerBytes = if isEvent then (if continuing then 0 else 2) else 3
+		local callSize = headerBytes + fixedSize
+		local specSealed = false
+		if self.callCount >= MAX_CALLS_PER_PACKET or (self.callCount > 0 and self.offset + callSize > self.maxPacketSize) then
+			self:sealCurrent()
+			specSealed = true
+			continuing = false
+			headerBytes = minHdr
+			callSize = minHdr + fixedSize
+		end
+		local savedOffset = self.offset
+		local savedInstCount = if hasInstance then #self.instances else 0
+		local needed = savedOffset + callSize
+		if needed > self.capacity then
+			self:grow(needed)
+		end
+		writeStartHeader(self, self.buf, savedOffset, isEvent, continuing, eventId, reqHeader)
+		if scalar and not specSealed then
+			local finish = encodeFn(self.buf, savedOffset + headerBytes, self.instances, a1, a2, a3, a4)
+			commitRun(self, isEvent, continuing, eventId, savedOffset, finish)
+			return
+		end
+		self._encoding = true
+		local ok, res = pcall(encodeFn, self.buf, savedOffset + headerBytes, self.instances, a1, a2, a3, a4)
+		self._encoding = false
+		if not ok then
+			return failFixed(self, isEvent, eventId, reqHeader, hasInstance, encodeFn, res, savedInstCount, specSealed, a1, a2, a3, a4)
+		end
+		commitRun(self, isEvent, continuing, eventId, savedOffset, res)
+	end
+end
+
+local function makeFixedWriter5(scalar: boolean)
+	return function(
+		self: any,
+		eventId: number,
+		reqHeader: number?,
+		fixedSize: number,
+		hasInstance: boolean,
+		encodeFn: (...any) -> number, a1: any, a2: any, a3: any, a4: any, a5: any
+	)
+		checkWritable(self)
+		local isEvent = reqHeader == nil
+		local minHdr = if isEvent then 2 else 3
+		if 2 + minHdr + fixedSize > self.maxPacketSize then
+			error("Celer: payload exceeds maximum packet size")
+		end
+		local continuing = isEvent and self._runEventId == eventId and self._runCount < MAX_RUN_COUNT
+		local headerBytes = if isEvent then (if continuing then 0 else 2) else 3
+		local callSize = headerBytes + fixedSize
+		local specSealed = false
+		if self.callCount >= MAX_CALLS_PER_PACKET or (self.callCount > 0 and self.offset + callSize > self.maxPacketSize) then
+			self:sealCurrent()
+			specSealed = true
+			continuing = false
+			headerBytes = minHdr
+			callSize = minHdr + fixedSize
+		end
+		local savedOffset = self.offset
+		local savedInstCount = if hasInstance then #self.instances else 0
+		local needed = savedOffset + callSize
+		if needed > self.capacity then
+			self:grow(needed)
+		end
+		writeStartHeader(self, self.buf, savedOffset, isEvent, continuing, eventId, reqHeader)
+		if scalar and not specSealed then
+			local finish = encodeFn(self.buf, savedOffset + headerBytes, self.instances, a1, a2, a3, a4, a5)
+			commitRun(self, isEvent, continuing, eventId, savedOffset, finish)
+			return
+		end
+		self._encoding = true
+		local ok, res = pcall(encodeFn, self.buf, savedOffset + headerBytes, self.instances, a1, a2, a3, a4, a5)
+		self._encoding = false
+		if not ok then
+			return failFixed(self, isEvent, eventId, reqHeader, hasInstance, encodeFn, res, savedInstCount, specSealed, a1, a2, a3, a4, a5)
 		end
 		commitRun(self, isEvent, continuing, eventId, savedOffset, res)
 	end
@@ -542,15 +845,44 @@ end
 Queue.writeFixed = makeFixedWriter(false)
 local writeScalar = makeFixedWriter(true)
 
+local FIXED_ARITY_MAX = 5
+local fixedWriters = {
+	[false] = {
+		[0] = makeFixedWriter0(false),
+		makeFixedWriter1(false),
+		makeFixedWriter2(false),
+		makeFixedWriter3(false),
+		makeFixedWriter4(false),
+		makeFixedWriter5(false),
+	},
+	[true] = {
+		[0] = makeFixedWriter0(true),
+		makeFixedWriter1(true),
+		makeFixedWriter2(true),
+		makeFixedWriter3(true),
+		makeFixedWriter4(true),
+		makeFixedWriter5(true),
+	},
+}
+
 local SCALAR = { u8 = true, u16 = true, u32 = true, i8 = true, i16 = true, i32 = true, f32 = true, f64 = true, bool = true }
 
+-- The writer for a call of a fixed size. A tuple of up to FIXED_ARITY_MAX
+-- arguments gets one that takes exactly that many; its caller passes them
+-- directly, and any more it is given are ignored, as its encoder would.
 function Queue.fixedWriter(tuple: any)
+	local scalar = true
 	for _, codec in tuple.codecs do
 		if not SCALAR[codec.primKind] then
-			return Queue.writeFixed
+			scalar = false
+			break
 		end
 	end
-	return writeScalar
+	local argCount = tuple.argCount
+	if argCount <= FIXED_ARITY_MAX then
+		return fixedWriters[scalar][argCount]
+	end
+	return if scalar then writeScalar else Queue.writeFixed
 end
 
 -- Appends an event call that another queue with the same packet limit has just

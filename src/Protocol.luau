@@ -97,6 +97,9 @@ local function validateConfig(cfg: any)
 	if type(cfg.KeepSchemas) ~= "boolean" then
 		error(`Celer: Config.KeepSchemas must be a boolean, got {typeof(cfg.KeepSchemas)}`, 2)
 	end
+	if cfg.CompiledCodecs ~= nil and type(cfg.CompiledCodecs) ~= "table" then
+		error(`Celer: Config.CompiledCodecs must be a table or nil, got {typeof(cfg.CompiledCodecs)}`, 2)
+	end
 end
 
 local function checkPlayer(player: any, method: string)
@@ -250,6 +253,19 @@ local function prepareRateRun(ev: any, player: any, now: number, runCount: numbe
 	return allowN, buckets, entry
 end
 
+-- Where a call just written to `q` can be copied from, for the next recipient:
+-- its argument bytes' length, the Instances held before it, and how many it
+-- added. `lastEnd` and `held` are the queue's offset and side-list size before
+-- the write. The arguments follow the header of the run this call opened, or the
+-- last call of the run it joined. The first call of a packet has an empty side
+-- list before it.
+local function copySource(q: any, lastEnd: number, held: number, hasInstance: boolean): (number, number, number)
+	local srcLen = q.offset - (if q._runCount == 1 then q._runCountOff + 1 else lastEnd)
+	local srcBase = if q.callCount == 1 then 0 else held
+	local instCount = if hasInstance then #q.instances - srcBase else 0
+	return srcLen, srcBase, instCount
+end
+
 local function makeServerFires(runtime: any, ev: any)
 	local tuple = ev._argsCodec
 	local argCount = tuple.argCount
@@ -263,6 +279,9 @@ local function makeServerFires(runtime: any, ev: any)
 	local codec1 = if argCount == 1 and fixedSize == nil then tuple.codecs[1] else nil
 	local enc1 = if codec1 ~= nil then codec1.encode else nil
 	local sizeFn1 = if codec1 ~= nil then codec1.sizeFn else nil
+	-- A fixed-size event of up to five arguments has a writer that takes them as
+	-- parameters, so its fires never pack them into a vararg.
+	local directFixed = fixedSize ~= nil and argCount <= 5
 
 	local function writeOne(player: any, ...: any)
 		if player == nil then
@@ -277,6 +296,20 @@ local function makeServerFires(runtime: any, ev: any)
 		else
 			qWriteVar(q, eventId, nil, encode, ...)
 		end
+		if runtime._hbConn == nil then
+			ensureHeartbeat(runtime)
+		end
+	end
+
+	local function writeOneFixed(player: any, a1: any, a2: any, a3: any, a4: any, a5: any)
+		if player == nil then
+			error("Celer: FireClient expected a Player, got nil")
+		end
+		local q = serverQueueForWrite(runtime, player, isUnreliable, "FireClient")
+		if q == nil then
+			return
+		end
+		qWriteFixed(q, eventId, nil, fixedSize, hasInstance, encode, a1, a2, a3, a4, a5)
 		if runtime._hbConn == nil then
 			ensureHeartbeat(runtime)
 		end
@@ -341,12 +374,7 @@ local function makeServerFires(runtime: any, ev: any)
 					if i == count then
 						break -- Nobody is left to copy it for.
 					end
-					-- The arguments follow the header of the run this call opened,
-					-- or the last call of the run it joined. The first call of a
-					-- packet has an empty side list before it.
-					srcLen = q.offset - (if q._runCount == 1 then q._runCountOff + 1 else lastEnd)
-					srcBase = if q.callCount == 1 then 0 else held
-					instCount = if hasInstance then #q.instances - srcBase else 0
+					srcLen, srcBase, instCount = copySource(q, lastEnd, held, hasInstance)
 				end
 				-- Copy from the newest one: `targets` may name a player twice, and
 				-- a queue's older bytes can move when it is written again.
@@ -357,19 +385,66 @@ local function makeServerFires(runtime: any, ev: any)
 		end
 	end
 
+	-- fireTargets for a fixed-size event of up to five arguments, which a
+	-- writer takes as parameters. The rest of the loop is the same.
+	local function fireTargetsFixed(targets: { any }, skipPlayer: any, a1: any, a2: any, a3: any, a4: any, a5: any)
+		if type(targets) ~= "table" then
+			error(`Celer: FireClients expected a table of Players, got {typeof(targets)}`)
+		end
+		local srcBuf: buffer? = nil
+		local srcOff, srcLen = 0, 0
+		local srcInsts: any = nil
+		local srcBase, instCount = 0, 0
+		local count = #targets
+		local wrote = false
+		for i = 1, count do
+			local p = targets[i]
+			if p ~= skipPlayer and p ~= nil then
+				local q = serverQueueForWrite(runtime, p, isUnreliable, "FireClients")
+				if q == nil then
+					continue
+				end
+				if srcBuf == nil or not qAppendCopy(q, eventId, srcBuf, srcOff, srcLen, srcInsts, srcBase, instCount) then
+					local lastEnd, held = q.offset, #q.instances
+					qWriteFixed(q, eventId, nil, fixedSize, hasInstance, encode, a1, a2, a3, a4, a5)
+					if not wrote then
+						wrote = true
+						if runtime._hbConn == nil then
+							ensureHeartbeat(runtime)
+						end
+					end
+					if i == count then
+						break -- Nobody is left to copy it for.
+					end
+					srcLen, srcBase, instCount = copySource(q, lastEnd, held, hasInstance)
+				end
+				-- Copy from the newest one: `targets` may name a player twice, and
+				-- a queue's older bytes can move when it is written again.
+				srcBuf = q.buf
+				srcOff = q.offset - srcLen
+				srcInsts = q.instances
+			end
+		end
+	end
+
+	-- The helpers the fires below call: those that take the arguments as
+	-- parameters where the event allows it.
+	local write = if directFixed then writeOneFixed else writeOne
+	local fire = if directFixed then fireTargetsFixed else fireTargets
+
 	if argCount == 0 then
 		ev.FireClient = function(_self: any, player: any)
-			writeOne(player)
+			write(player)
 		end
 		ev.FireClients = function(_self: any, players: { any })
 			validateClientList(runtime, players)
-			fireTargets(players, nil)
+			fire(players, nil)
 		end
 		ev.FireAllClients = function(_self: any)
-			fireTargets(Players:GetPlayers(), nil)
+			fire(Players:GetPlayers(), nil)
 		end
 		ev.FireAllExcept = function(_self: any, exceptPlayer: any)
-			fireTargets(Players:GetPlayers(), exceptPlayer)
+			fire(Players:GetPlayers(), exceptPlayer)
 		end
 	elseif argCount == 1 then
 		if fixedSize == nil then
@@ -378,46 +453,74 @@ local function makeServerFires(runtime: any, ev: any)
 			end
 		else
 			ev.FireClient = function(_self: any, player: any, a1: any)
-				writeOne(player, a1)
+				write(player, a1)
 			end
 		end
 		ev.FireClients = function(_self: any, players: { any }, a1: any)
 			validateClientList(runtime, players)
-			fireTargets(players, nil, a1)
+			fire(players, nil, a1)
 		end
 		ev.FireAllClients = function(_self: any, a1: any)
-			fireTargets(Players:GetPlayers(), nil, a1)
+			fire(Players:GetPlayers(), nil, a1)
 		end
 		ev.FireAllExcept = function(_self: any, exceptPlayer: any, a1: any)
-			fireTargets(Players:GetPlayers(), exceptPlayer, a1)
+			fire(Players:GetPlayers(), exceptPlayer, a1)
 		end
 	elseif argCount == 2 then
 		ev.FireClient = function(_self: any, player: any, a1: any, a2: any)
-			writeOne(player, a1, a2)
+			write(player, a1, a2)
 		end
 		ev.FireClients = function(_self: any, players: { any }, a1: any, a2: any)
 			validateClientList(runtime, players)
-			fireTargets(players, nil, a1, a2)
+			fire(players, nil, a1, a2)
 		end
 		ev.FireAllClients = function(_self: any, a1: any, a2: any)
-			fireTargets(Players:GetPlayers(), nil, a1, a2)
+			fire(Players:GetPlayers(), nil, a1, a2)
 		end
 		ev.FireAllExcept = function(_self: any, exceptPlayer: any, a1: any, a2: any)
-			fireTargets(Players:GetPlayers(), exceptPlayer, a1, a2)
+			fire(Players:GetPlayers(), exceptPlayer, a1, a2)
 		end
 	elseif argCount == 3 then
 		ev.FireClient = function(_self: any, player: any, a1: any, a2: any, a3: any)
-			writeOne(player, a1, a2, a3)
+			write(player, a1, a2, a3)
 		end
 		ev.FireClients = function(_self: any, players: { any }, a1: any, a2: any, a3: any)
 			validateClientList(runtime, players)
-			fireTargets(players, nil, a1, a2, a3)
+			fire(players, nil, a1, a2, a3)
 		end
 		ev.FireAllClients = function(_self: any, a1: any, a2: any, a3: any)
-			fireTargets(Players:GetPlayers(), nil, a1, a2, a3)
+			fire(Players:GetPlayers(), nil, a1, a2, a3)
 		end
 		ev.FireAllExcept = function(_self: any, exceptPlayer: any, a1: any, a2: any, a3: any)
-			fireTargets(Players:GetPlayers(), exceptPlayer, a1, a2, a3)
+			fire(Players:GetPlayers(), exceptPlayer, a1, a2, a3)
+		end
+	elseif directFixed and argCount == 4 then
+		ev.FireClient = function(_self: any, player: any, a1: any, a2: any, a3: any, a4: any)
+			writeOneFixed(player, a1, a2, a3, a4)
+		end
+		ev.FireClients = function(_self: any, players: { any }, a1: any, a2: any, a3: any, a4: any)
+			validateClientList(runtime, players)
+			fireTargetsFixed(players, nil, a1, a2, a3, a4)
+		end
+		ev.FireAllClients = function(_self: any, a1: any, a2: any, a3: any, a4: any)
+			fireTargetsFixed(Players:GetPlayers(), nil, a1, a2, a3, a4)
+		end
+		ev.FireAllExcept = function(_self: any, exceptPlayer: any, a1: any, a2: any, a3: any, a4: any)
+			fireTargetsFixed(Players:GetPlayers(), exceptPlayer, a1, a2, a3, a4)
+		end
+	elseif directFixed and argCount == 5 then
+		ev.FireClient = function(_self: any, player: any, a1: any, a2: any, a3: any, a4: any, a5: any)
+			writeOneFixed(player, a1, a2, a3, a4, a5)
+		end
+		ev.FireClients = function(_self: any, players: { any }, a1: any, a2: any, a3: any, a4: any, a5: any)
+			validateClientList(runtime, players)
+			fireTargetsFixed(players, nil, a1, a2, a3, a4, a5)
+		end
+		ev.FireAllClients = function(_self: any, a1: any, a2: any, a3: any, a4: any, a5: any)
+			fireTargetsFixed(Players:GetPlayers(), nil, a1, a2, a3, a4, a5)
+		end
+		ev.FireAllExcept = function(_self: any, exceptPlayer: any, a1: any, a2: any, a3: any, a4: any, a5: any)
+			fireTargetsFixed(Players:GetPlayers(), exceptPlayer, a1, a2, a3, a4, a5)
 		end
 	else
 		ev.FireClient = function(_self: any, player: any, ...: any)
@@ -515,7 +618,19 @@ local function makeClientFire(runtime: any, ev: any)
 			end
 		end
 	else
-		if fixedSize ~= nil then
+		if fixedSize ~= nil and argCount == 4 then
+			ev.FireServer = function(_self: any, a1: any, a2: any, a3: any, a4: any)
+				q.maxPacketSize = if isUnreliable then Config.MaxUnreliablePacketSize else Config.MaxPacketSize
+				qWriteFixed(q, eventId, nil, fixedSize, hasInstance, encode, a1, a2, a3, a4)
+				if runtime._hbConn == nil then ensureHeartbeat(runtime) end
+			end
+		elseif fixedSize ~= nil and argCount == 5 then
+			ev.FireServer = function(_self: any, a1: any, a2: any, a3: any, a4: any, a5: any)
+				q.maxPacketSize = if isUnreliable then Config.MaxUnreliablePacketSize else Config.MaxPacketSize
+				qWriteFixed(q, eventId, nil, fixedSize, hasInstance, encode, a1, a2, a3, a4, a5)
+				if runtime._hbConn == nil then ensureHeartbeat(runtime) end
+			end
+		elseif fixedSize ~= nil then
 			ev.FireServer = function(_self: any, ...: any)
 				q.maxPacketSize = if isUnreliable then Config.MaxUnreliablePacketSize else Config.MaxPacketSize
 				qWriteFixed(q, eventId, nil, fixedSize, hasInstance, encode, ...)
@@ -1498,6 +1613,7 @@ local function dispatchCalls(
 	if not ok then
 		-- Wire/decode error: drop remainder of packet silently.
 		runtime._stats.DecodeErrors += 1
+		runtime._stats.LastDecodeError = tostring(heldOffset)
 		return nil, nil
 	end
 
@@ -1745,17 +1861,20 @@ end
 local function receivePacket(runtime: any, isUnreliable: boolean, player: any, buf: any, instances: any)
 	if typeof(buf) ~= "buffer" then
 		runtime._stats.DecodeErrors += 1
+		runtime._stats.LastDecodeError = `Celer: expected a buffer packet, got {typeof(buf)}`
 		return
 	end
 	local len = bufLen(buf)
 	local maxSize = if isUnreliable then Config.MaxUnreliablePacketSize else Config.MaxPacketSize
 	if len < 2 or len > maxSize then
 		runtime._stats.DecodeErrors += 1
+		runtime._stats.LastDecodeError = `Celer: packet size {len} outside 2 to {maxSize} bytes`
 		return
 	end
 	local callCount = readu16(buf, 0)
 	if callCount == 0 then
 		runtime._stats.DecodeErrors += 1
+		runtime._stats.LastDecodeError = "Celer: packet declares zero calls"
 		return
 	end
 	local instList: { any }? = if type(instances) == "table" then instances else nil
@@ -1858,6 +1977,7 @@ function Protocol.createRuntime(gameObj: any, remoteParent: any?)
 		_frameByteCounts = {},
 		_stats = {
 			DecodeErrors = 0,
+			LastDecodeError = nil,
 			FrameCapDrops = 0,
 			UnknownEventDrops = 0,
 			RateLimited = 0,

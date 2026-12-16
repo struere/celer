@@ -8,6 +8,7 @@ local Move = Celer:register("Move", Data.Vector3F32, Data.NumberU8) :: Celer.Eve
 local Ask = Celer:register("Ask", Data.String):Response(Data.Boolean) :: Celer.Function<(string), (boolean)>
 local SrvOnly = Celer:register("SrvOnly", Data.NumberU8) :: Celer.ServerEvent<number>
 local CliOnly = Celer:register("CliOnly", Data.NumberU8) :: Celer.ClientEvent<number>
+local Rows = Celer:register("Rows", Data.view({ id = Data.NumberU8 })) :: Celer.Event<Celer.View<{ id: number }>>
 
 local function wrong(player: Player)
 	Move:FireServer("not a vector", 1) -- error: argument type
@@ -37,6 +38,10 @@ local function wrong(player: Player)
 	CliOnly:FireClient(player, 1) -- error: ClientEvent has no FireClient
 	SrvOnly:FireServer(1) -- error: ServerEvent has no FireServer
 	Celer.Config.NoSuchField = 1 -- error: unknown Config field
+	Celer.Config.CompiledCodecs = "bad" -- error: CompiledCodecs must be table or nil
+	Rows.OnClientEvent:Connect(function(view)
+		view:each(1) -- error: field names must be strings
+	end)
 	print(text, player)
 end
 

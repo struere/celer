@@ -32,6 +32,7 @@ export type Config = Config.Config
 
 export type Stats = {
 	DecodeErrors: number,
+	LastDecodeError: string?,
 	FrameCapDrops: number,
 	UnknownEventDrops: number,
 	RateLimited: number,
@@ -183,6 +184,8 @@ export type Data = {
 export type View<T> = {
 	len: (self: View<T>) -> number,
 	get: (self: View<T>, index: number, field: string) -> any,
+	-- `for i, x, y in view:each("x", "y") do`
+	each: (self: View<T>, ...string) -> (() -> (number?, ...any)),
 	readInto: (self: View<T>, index: number, into: T) -> T,
 	toTable: (self: View<T>, index: number) -> T,
 }
@@ -240,7 +243,7 @@ local data: Data = Schema.Data :: any
 local cfg: Config = Config :: any
 
 local Celer = {
-	VERSION = "0.2.2",
+	VERSION = "0.3.0",
 	Data = data,
 	Config = cfg,
 }

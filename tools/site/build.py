@@ -406,11 +406,13 @@ Release: [v{version}]({REPO}/-/releases/v{version}). [Source on GitLab]({REPO}).
 - **A schema for every argument**: numbers, varints, packed bitflags, strings,
   Roblox datatypes, structs, arrays, maps, `Data.oneOf`, `Data.Any`, and
   quantized values.
-- **Receive modes** that skip building a table per element when that is the cost.
+- **Receive modes & optional struct codegen** (`Data.refilled`, `Data.columns`,
+  `Data.view` with `view:each(...)`, and optional `tools/gen_codecs.luau`
+  literal-key struct codecs with no wire-format change).
 - **Hostile input handled by construction**: lengths are capped before
   allocating, bad packets are dropped, one player cannot answer another's
-  invoke, and `Celer:stats()` / `Config.MaxBytesPerFrame` monitor and bound
-  inbound traffic.
+  invoke, and `Celer:stats()` (with `LastDecodeError`) / `Config.MaxBytesPerFrame`
+  monitor and bound inbound traffic.
 - **Payload measurement & directional Luau types** (`Celer:measure`,
   `ServerEvent` / `ClientEvent` / `ServerFunction` / `ClientFunction`).
 
@@ -509,6 +511,7 @@ def benchmarks_page(readme: str, design: str, version: str) -> str:
     polish = section(design, "### Codec polish, load-probe hardening, and rejected experiments", "docs/DESIGN.md")
     non_entities = demote_headings(section(design, "## Non-Entities codec optimizations (15 December 2026)", "docs/DESIGN.md"), 1)
     v022_notes = demote_headings(section(design, "## Hardening, runtime stats, and dispatch/codec polish (16 December 2026)", "docs/DESIGN.md"), 1)
+    v030_notes = demote_headings(section(design, "## Struct codegen, receive-mode, and hot-path optimizations (16 December 2026)", "docs/DESIGN.md"), 1)
 
     return site_links(f"""# Benchmarks
 
@@ -571,11 +574,13 @@ it (100 entities per message). [What each mode hands the listener](api.md#receiv
 
 {lune_table(rows, "receive", RECEIVE_MODES, "Schema")}
 
-## Multi-library benchmark (LuneBlox, `v{version}`)
+## Multi-library benchmark (LuneBlox, `v0.2.2`)
 
-All {total_libs} libraries compared headlessly on `luneblox` (`v{version}`, i7-12700F P-cores,
+All {total_libs} libraries compared headlessly on `luneblox` (`v0.2.2`, i7-12700F P-cores,
 `250` payloads/frame across {rounds} rounds of {frames} frames, `64 MB` baseline heap,
 all traffic limits lifted, `0%` packet loss and payload equality verified).
+`v0.3.0` retains this baseline across core workloads while adding optional `CompiledCodecs`,
+faster `Data.refilled`, `View:each`, `Dict`, and 5–8 argument improvements documented below.
 In `@native`, only modules declaring `--!native` or `@native` compile natively,
 matching Roblox servers. Raw `Roblox` (`RemoteEvent`) is excluded from CPU charts
 because headless `FireServer` passes table references without Roblox's engine
@@ -619,9 +624,13 @@ serialization. **Milliseconds per frame, lower is better.**
 
 {non_entities}
 
-### Hardening, runtime stats, and dispatch/codec polish (`v{version}`)
+### Hardening, runtime stats, and dispatch/codec polish (`0.2.2`)
 
 {v022_notes}
+
+### Struct codegen, receive-mode, and hot-path optimizations (`{version}`)
+
+{v030_notes}
 
 ## Run them yourself
 

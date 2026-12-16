@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.3.0 - 2026-12-16
+
+No wire format or schema hash changes vs `0.2.x`; servers and clients can upgrade independently.
+
+### Added
+
+- **Optional build-time struct codec generator (`tools/gen_codecs.luau`) & `Celer.Config.CompiledCodecs`:** generates a `--!native` module of literal-key struct codecs (`table.clone(template)` + literal field accesses) from declarations, validated once per schema at registration in `src/Codecs/Compiled.luau` with automatic fallback to runtime codecs for unlisted schemas (`--check` flag supported in CI).
+- **`View:each(...fields)`:** zero-table row iterator on `Data.view` structs yielding `(index, v1, ...)` with upfront field validation and specialized fast paths (1–6 all-`u8` and 1–3 mixed fixed-size fields).
+- **`Stats.LastDecodeError`:** optional string field on `Celer:stats()` capturing the most recent decode/packet error recorded in `DecodeErrors`.
+
+### Performance
+
+- **Compiled struct codecs (opt-in `CompiledCodecs`, `64 MB` full Celer):** cuts `Entities` AoS (`250 × 100` six-`u8` structs) native mean by `-20.5%` in `luneblox` (`5.071 → 4.033 ms`; `Fire -38.4%`) and `-27.4%` in `lune` (`5.389 → 3.910 ms`), interpreted by `-9.3%` / `-11.3%`; `Data.refilled` + `CompiledCodecs` drops native `Entities` to **`1.095 ms` (`luneblox`) / `1.021 ms` (`lune`)** (`-52%` / `-57%` vs runtime `refilled`, `P99 1.34 / 1.21 ms`).
+- **`Data.refilled` interpreted 6-`u8` batching:** uses 5-row `string.byte` slices (`useStrByteForU8StructDecode`, one transient buffer string per message with no per-row struct tables), cutting `receive: refilled` by **`-46.7%` to `-51.0%`** in paired Lune runs and `-30.79%` in isolated `baseline.csv` (`7.240 → 5.065 ms`, `Dec -50.94%`).
+- **`View:each` multi-field iteration:** reading all 6 `Entity` fields drops decode time by **`-69.0%` / `-72.3%`** interpreted (`13.842 → 4.297 ms` in `luneblox`, `18.371 → 5.097 ms` in `lune`) and **`-67.2%` / `-65.8%`** `@native` (`4.010 → 1.317 ms` / `3.973 → 1.358 ms`) vs `view:get`.
+- **`Dict` (`{ [String]: NumberU8 }`) encode & decode polish:** local-bound writer primitives, running offset cursor, `local k: string` annotation, and omission of redundant `klen > maxStrLen` checks when `maxStrLen >= 255` cut `100 map entries` enqueue by **`-10.8%`** interpreted / **`-10.3%`** `@native` paired and improved `baseline.csv` `Dict` to `8.948 ms` interp (`-7.2%` vs `0.2.2`) / `5.107 ms` native (`-4.7%`).
+- **6–8 arg codec unroll & non-vararg 0–5 arg fixed writers:** `compileUnrolled6to8` (`Compiler.luau`) and inlined arity-specialized fixed writers (`Queue.luau` / `Protocol.luau`) cut 6- and 8-arg `FireServer` by `-12.7%` to `-13.8%` enqueue and `-21.6%` to `-29.6%` deliver, cut 5-arg native `FireServer` / `FireAllClients` enqueue by `-9.5%` / `-5.4%`, and lowered `FiveArgs` native to `0.085 ms` (`11,719 FPS`).
+
 ## 0.2.2 - 2026-12-16
 
 No wire format or schema hash changes.

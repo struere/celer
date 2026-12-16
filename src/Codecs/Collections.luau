@@ -1513,17 +1513,23 @@ local function compileStringU8Map(
 	-- string or table (and writestring a table), the comparisons a value that is
 	-- not a number. Anything unusual raises and `encode` redoes the map checked.
 	local function writeUsualMap(buf: buffer, off: number, val: { [any]: any }): number
+		-- Locals, so the loop does not read upvalues for every pair.
+		local ws, wu8, cap = writestring, writeu8, shortCap
 		local o = off + 7
 		local count = 0
 		for k, v in val do
 			local klen = #k
-			if klen > shortCap or not (v >= 0 and v <= 255) then
+			if klen > cap or not (v >= 0 and v <= 255) then
 				error("unusual")
 			end
-			writeu8(buf, o, klen)
-			writestring(buf, o + 1, k, klen)
-			writeu8(buf, o + 1 + klen, v)
-			o += 2 + klen
+			wu8(buf, o, klen)
+			-- One cursor through the pair: length byte, key bytes, value byte.
+			-- An empty key writes nothing.
+			local p = o + 1
+			ws(buf, p, k)
+			p += klen
+			wu8(buf, p, v)
+			o = p + 1
 			count += 1
 		end
 		if count > maxMapLen then
@@ -1652,6 +1658,50 @@ local function compileStringU8Map(
 	-- "s1" keys cannot exceed 255 bytes; a lower limit needs the checked loop.
 	local unpackDecode = useStringDecode and maxStrLen >= 255
 
+	-- Reads `count` pairs of one slice into `out` and returns the offset after
+	-- them. The length byte is at most 255, so a limit of 255 or more never
+	-- needs the key length checked; only a lower one uses the checked loop.
+	local function readSlicePairsChecked(buf: buffer, off: number, count: number, sliceEnd: number, out: { [string]: number }): number
+		local o = off
+		for _ = 1, count do
+			if o + 2 > sliceEnd then
+				error("Celer: corrupt map slice")
+			end
+			local klen = readu8(buf, o)
+			if klen > maxStrLen then
+				error("Celer: decoded map key exceeds limit")
+			end
+			local valOff = o + 1 + klen
+			if valOff + 1 > sliceEnd then
+				error("Celer: corrupt map slice")
+			end
+			local k: string = if klen > 0 then readstring(buf, o + 1, klen) else ""
+			out[k] = readu8(buf, valOff)
+			o = valOff + 1
+		end
+		return o
+	end
+
+	local function readSlicePairs(buf: buffer, off: number, count: number, sliceEnd: number, out: { [string]: number }): number
+		local o = off
+		for _ = 1, count do
+			if o + 2 > sliceEnd then
+				error("Celer: corrupt map slice")
+			end
+			local klen = readu8(buf, o)
+			local valOff = o + 1 + klen
+			if valOff + 1 > sliceEnd then
+				error("Celer: corrupt map slice")
+			end
+			local k: string = if klen > 0 then readstring(buf, o + 1, klen) else ""
+			out[k] = readu8(buf, valOff)
+			o = valOff + 1
+		end
+		return o
+	end
+
+	local readPairs = if maxStrLen < 255 then readSlicePairsChecked else readSlicePairs
+
 	local function decode(buf: buffer, off: number, limit: number, instances: { any }?): ({ [string]: number }, number)
 		if off + 2 > limit then
 			error("Celer: buffer underrun")
@@ -1734,22 +1784,7 @@ local function compileStringU8Map(
 				end
 			else
 				local sliceEnd = o + byteLen
-				for _ = 1, count do
-					if o + 2 > sliceEnd then
-						error("Celer: corrupt map slice")
-					end
-					local klen = readu8(buf, o)
-					if klen > maxStrLen then
-						error("Celer: decoded map key exceeds limit")
-					end
-					local valOff = o + 1 + klen
-					if valOff + 1 > sliceEnd then
-						error("Celer: corrupt map slice")
-					end
-					local k = if klen > 0 then readstring(buf, o + 1, klen) else ""
-					out[k] = readu8(buf, valOff)
-					o = valOff + 1
-				end
+				o = readPairs(buf, o, count, sliceEnd, out)
 				if o ~= sliceEnd then
 					error("Celer: corrupt map slice")
 				end

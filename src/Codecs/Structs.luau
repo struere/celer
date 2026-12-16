@@ -351,7 +351,15 @@ local function compileAllU8Struct(keys: { string }, template: { [string]: any })
 	}
 end
 
-function Structs.compile(keys: { string }, fieldCodecs: { any }, tagField: string?, tagValue: string?)
+-- `compiled` is this struct's checked entry in Config.CompiledCodecs, if it has one
+-- (see Compiled.luau). It replaces only `encode` and `decode`.
+function Structs.compile(
+	keys: { string },
+	fieldCodecs: { any },
+	tagField: string?,
+	tagValue: string?,
+	compiled: any?
+): any
 	local n = #keys
 	local encoders = tableCreate(n)
 	local decoders = tableCreate(n)
@@ -384,6 +392,22 @@ function Structs.compile(keys: { string }, fieldCodecs: { any }, tagField: strin
 		end
 	end
 
+	if compiled ~= nil then
+		local made = if isAllU8
+			then compiled.makeU8Struct(template)
+			else compiled.makeStruct(encoders, decoders, template)
+		return {
+			fixedSize = fixedSize,
+			minSize = minSize,
+			hasInstance = hasInstance,
+			keys = keys,
+			template = template,
+			isAllU8 = isAllU8,
+			compiled = compiled,
+			encode = made.encode,
+			decode = made.decode,
+		}
+	end
 	if isAllU8 then
 		return compileAllU8Struct(keys, template)
 	end
@@ -478,6 +502,18 @@ function Structs.compileU8StructArray(structCodec: any, config: any, hints: any,
 	local fieldCount = #keys
 	local template = structCodec.template
 	local maxArrayLen = math.min(maxLenOverride or config.MaxArrayLength, 65535)
+	if structCodec.compiled ~= nil then
+		-- Collections checks the minimum length around this codec.
+		local made = structCodec.compiled.makeU8Array(maxArrayLen, 0, hints)
+		return {
+			fixedSize = nil,
+			minSize = 2,
+			hasInstance = false,
+			sizeFn = made.sizeFn,
+			encode = made.encode,
+			decode = made.decode,
+		}
+	end
 	local useLutEncode = hints.useLutForU8StructEncode == true
 	local useStrByteDecode = hints.useStrByteForU8StructDecode == true
 

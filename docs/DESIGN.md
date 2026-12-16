@@ -1955,3 +1955,37 @@ vs the `v0.2.1` baseline, `core` `@native` moves `Booleans` `1.960 → 1.796 ms`
 | `Strings` | native | **10.309** (2.623 / 7.420) | **Celer** (10.309) | **#1** (`-3.2%` vs QuickNet² `10.648`) |
 | `Vectors` | interpreted | 2.438 (1.343 / 1.073) | QuickNet² (2.355) | **#2** (beats Courier `2.711`) |
 | `Vectors` | native | **0.342** (0.083 / 0.247) | **Celer** (0.342) | **#1** (`2,921 FPS`, `3.25×` vs BitNet `1.113`, `4.37×` vs QN² `1.496`) |
+
+## Struct codegen, receive-mode, and hot-path optimizations (16 December 2026)
+
+`v0.3.0` targets the main remaining throughput and ergonomics gaps found after `v0.2.2` while preserving 100% wire-format and schema-hash compatibility (`src/Signal.luau` untouched).
+
+### H0 Entities GC-vs-CPU study (`0x5555`, 250 × 100 structs/fr, 30+200 frames)
+
+Running `V1_real_dynamic` (runtime `keys` parameter, matching `Structs.luau`), `V2_clone_both` (`table.clone(template)` with literal field stores and literal-key encoder), and `V4_duptable_both` (literal `{ ... }` constructor decode + literal encode) on `64 MB` heaps in both `luneblox 0.10.13` and `lune 0.10.4` resolved why codegen libraries appear `3×` faster on short 40-frame native medians: literal `DUPTABLE` constructors trigger GC checks incrementally across fewer heavy pauses (`17–20` drops/200 frames vs `37–44` smoother cycles with `table.clone`), nearly doubling P99 while losing to `table.clone` + literal stores on mean:
+
+| Runtime (`64 MB`) | Mode | `V1_real_dynamic` Med / Mean / P99 (ms) | `V2_clone_both` Med / Mean / P99 (ms) | `V4_duptable_both` Med / Mean / P99 (ms) |
+|---|---|---:|---:|---:|
+| `luneblox 0.10.13` | interpreted | `5.777` / `6.610` / `12.718` | **`4.933` / `5.689` / `11.515`** (`-13.9%` Mean) | `5.441` / `5.748` / `13.264` |
+| `luneblox 0.10.13` | `@native` | `3.502` / `3.922` / `5.292` | **`3.266` / `2.867` / `5.778`** (`-26.9%` Mean) | `2.626` / `3.118` / `11.583` (`2×` P99) |
+| `lune 0.10.4` | interpreted | `6.520` / `7.361` / `13.963` | **`5.646` / `6.438` / `12.072`** (`-12.5%` Mean) | `5.976` / `6.380` / `15.268` |
+| `lune 0.10.4` | `@native` | `3.786` / `4.277` / `7.329` | **`2.458` / `2.881` / `4.917`** (`-32.6%` Mean) | `2.556` / `3.021` / `11.662` (`2.4×` P99) |
+
+On `luneblox 0.10.13` `@native`, `V2_clone_both` cut Enc Mean `-43.0%` (`1.152 → 0.657 ms`) and Dec Mean `-20.2%` (`2.770 → 2.210 ms`) vs `V1_real_dynamic`. Because `V2_clone_both` won BOTH mean and P99, `tools/gen_codecs.luau` generates `table.clone(template)` with literal field names.
+
+### Adopted changes and measured results (`0x5555`)
+
+- **`B1` (`tools/gen_codecs.luau`, `src/Codecs/Compiled.luau`, `Config.CompiledCodecs`):** Optional build-time literal-key struct codec generator hooked at registration (`Compiled.luau` loaded lazily only when `Config.CompiledCodecs ~= nil`; one-time sample round-trip verification per `(module, canonicalSchema)`). Full-Celer `64 MB` (`25+100` frames, `250 × 100` six-`u8` structs):
+  - `aos_runtime` → `aos+compiled`: `luneblox` native **`5.004 → 3.922 ms` Med** (**`-20.5%` Mean**, `Fire 1.266 → 0.780 ms`), interp `6.844 → 6.020 ms` Med (`-9.3%` Mean); `lune` native **`5.143 → 3.887 ms` Med** (**`-27.4%` Mean**), interp `7.579 → 6.546 ms` Med (`-11.3%` Mean).
+  - `refilled_runtime` → `refilled+compiled`: `luneblox` native **`2.279 → 1.095 ms` Med** (**`-52.0%` Mean**, `P99 1.336`, `Dec 0.450 ms`), interp `5.089 → 4.460 ms` Med; `lune` native **`2.380 → 1.021 ms` Med** (**`-57.1%` Mean**, `Dec 0.355 ms`), interp `5.806 → 5.188 ms` Med.
+- **`A1` (`src/Codecs/ReceiveModes.luau`):** Added 5-row `string.byte` batching (`fillStrByte`) to interpreted `Data.refilled` six-`u8` decoding (`useStrByteForU8StructDecode == true`, allocating ~1 transient buffer string/message while avoiding per-row struct tables): paired `receive: refilled` dropped **`4.600 → 2.285 ms` (`-50.1%`, no reads)**, **`4.687 → 2.302 ms` (`-51.0%`, `x` read)**, and **`5.114 → 2.730 ms` (`-46.7%`, full rows)**; `baseline.csv` dropped `7.240 → 5.065 ms` (**`-30.79%`**, `Dec -50.94%`). (An initial `+46.0%` paired flag on native `refilled, full rows` traced to a single worker's `entStr` load probe flipping on `0.0368 vs 0.0383 ms`; isolating that case re-measured `-0.9%` (`1.6466 → 1.6135 ms`).)
+- **`B2` (`src/Codecs/ReceiveModes.luau`, `src/init.luau`):** Added `View:each(...fields)` zero-table iterator (specialized for 1–6 all-`u8` and 1–3 mixed fixed-size fields). Reading all 6 fields dropped Decode **`13.842 → 4.297 ms` (`-69.0%`)** interp / **`4.010 → 1.317 ms` (`-67.2%`)** native in `luneblox 64MB`, and **`18.371 → 5.097 ms` (`-72.3%`)** interp / **`3.973 → 1.358 ms` (`-65.8%`)** native in `lune 64MB`. For a single field, `each("x")` beat `get` interpreted (`-9.4%` / `-22.1%`), while numeric `view:get(i, "x")` remains faster `@native` (`0.72–0.73 ms` vs `1.09–1.21 ms` Dec) due to generic `for` iterator closure calls.
+- **`A2` (`src/Codecs/Collections.luau`):** Local-bound inner upvalues (`ws`, `wu8`, `cap`) and single running cursor in `writeUsualMap`, plus typed `local k: string` and specialized `readSlicePairs` omitting `klen > maxStrLen` when `maxStrLen >= 255`: paired `100 map entries` enqueue **`-10.8%` (`2.887 → 2.619 ms`)** interp / **`-10.3%` (`0.857 → 0.796 ms`)** native (`baseline.csv` `Dict` `9.644 → 8.948 ms` interp / `5.359 → 5.107 ms` native).
+- **`A3` (`src/Compiler.luau`, `src/Queue.luau`, `src/Protocol.luau`):** Unrolled 6–8 arg codecs (`compileUnrolled6to8`) and arity-specialized fixed writers (`makeFixedWriter0..5` + `fireTargetsFixed` with inlined prologue): `6-arg u8 FireServer` enqueue **`-13.8%` / deliver `-29.5%`** interp (`-12.7%` / `-23.5%` native); `8-arg` enqueue **`-12.9%` / deliver `-29.6%`** interp (`-12.8%` / `-21.6%` native); `5-arg FireServer` native enqueue **`-9.5%`**; `5-arg FireAllClients` native enqueue **`-5.4%`**; `FiveArgs` native `0.090 → 0.085 ms` (`11,719 FPS`).
+- **`A5` (`src/Protocol.luau`, `src/init.luau`):** Exposed `Stats.LastDecodeError: string?` on `Celer:stats()`.
+
+### Throughput comparison & rejected changes
+
+- **`v0.2.2 → v0.3.0` (`benchmarks/results/baseline.csv` comparison, 24 isolated rows):** `6` `FASTER (>5%)`, **`0` slower** (`core native Booleans` `1.796 → 1.796 ms` on pre-bump comparison and `1.837 ms` in final `v0.3.0` `baseline.csv`).
+- **Rejected — `beginFixed` shared prologue helper (`Queue.luau`):** Calling a 5-return helper per `makeFixedWriter0..5` invocation regressed interpreted `FiveArgs` (`0.343 → 0.355 ms`, `Enc +6.0%`) and paired 5-arg `FireServer` (`+7.3%`). Replacing it with an inline prologue while keeping shared `failFixed` eliminated the interpreted cost (`0.342–0.344 ms`).
+- **Rejected — `A4` (`sizeFn` on `Data.String` and `Data.Buffer` in `Primitives.luau`):** Bypassing `pcall` via `Queue:writeSized1` sped `@native` 64 B enqueue by `-23.1%` / `-16.7%` (`0.031 → 0.024` / `0.035 → 0.029 ms`), but slowed **interpreted** enqueue by **`+7.1%` / `+12.5%`** (`0.109 → 0.117` / `0.113 → 0.125 ms`) because `sizeFn` plus `encode` checked `type`, `#`/length, and bounds twice vs `writeVar1`. Reverted.

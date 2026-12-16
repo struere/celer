@@ -11,6 +11,9 @@ local Input = Celer:register("Input", Data.VarUInt32, Data.VarInt32, Data.flags(
 local Bridge = Celer:register("Bridge", Data.Any, Data.oneOf(Data.NumberU8, Data.string(16), Data.Any)) :: Celer.Event<any, any>
 local Forward = Celer:register("Forward", Data.any({ enums = { Enum.KeyCode }, unsupported = "nil" })) :: Celer.Event<any>
 
+type Row = { id: number, pos: Vector3 }
+local Rows = Celer:register("Rows", Data.view({ id = Data.NumberU8, pos = Data.Vector3F32 })) :: Celer.Event<Celer.View<Row>>
+
 local srvEv = Celer:register("SrvEv", Data.NumberU8) :: Celer.ServerEvent<number>
 local cliEv = Celer:register("CliEv", Data.NumberU8) :: Celer.ClientEvent<number>
 local srvFn = Celer:register("SrvFn", Data.String):Response(Data.Boolean) :: Celer.ServerFunction<(string), (boolean)>
@@ -59,6 +62,14 @@ local function client()
 		print(n)
 	end)
 	Input:FireServer(120, -3, { jump = true })
+	Rows.OnClientEvent:Connect(function(view: Celer.View<Row>)
+		for i, id, pos in view:each("id", "pos") do
+			print(i, id + 1, (pos :: Vector3).X)
+		end
+		local nextRow = view:each("id")
+		local index: number?, id = nextRow()
+		print(index, id, view:toTable(1).pos.X)
+	end)
 	local position, flags = Move.OnClientEvent:Wait()
 	print(position.Z + flags)
 	Ask:SetResponseTimeout(5)
@@ -93,8 +104,11 @@ local function measure()
 	local cfg: Celer.Config = Celer.Config
 	cfg.KeepSchemas = true
 	cfg.MaxBytesPerFrame = nil
+	cfg.CompiledCodecs = { _format = 1, structs = {} }
+	cfg.CompiledCodecs = nil
 	local st: Celer.Stats = Celer:stats()
-	print(st.DecodeErrors, st.FrameCapDrops, st.UnknownEventDrops, st.RateLimited, st.EarlyDrops, st.InvokeTimeouts)
+	local lastError: string? = st.LastDecodeError
+	print(lastError, st.DecodeErrors, st.FrameCapDrops, st.UnknownEventDrops, st.RateLimited, st.EarlyDrops, st.InvokeTimeouts)
 end
 
 return { server, client, measure }
