@@ -585,7 +585,7 @@ def main() -> None:
     write("api.md", site_links(read("docs/API.md"), "docs"))
     write("design.md", design_page(design))
     write("benchmarks.md", benchmarks_page(readme, design))
-    write("changelog.md", read("CHANGELOG.md"))
+    write("changelog.md", site_links(read("CHANGELOG.md")))
     (OUT / "assets").mkdir()
     shutil.copyfile(ROOT / "tools" / "site" / "bench.css", OUT / "assets" / "bench.css")
     print(f"wrote {len(list(OUT.glob('*.md')))} pages to {OUT.relative_to(ROOT)}")
