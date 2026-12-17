@@ -486,8 +486,9 @@ local function makeColumnField(key: string, elemCodec: any, config: any, hints: 
 	elseif primKind == "v3" then
 		local useBuiltin = hints.hasVector3Builtin == true
 		if useBuiltin then
-			local writevec = (buffer :: any).writevectorf32x3
-			local readvec = (buffer :: any).readvectorf32x3
+			-- No cast: only a plain `buffer.x` compiles to a fastcall.
+			local writevec = buffer.writevectorf32x3
+			local readvec = buffer.readvectorf32x3
 			return {
 				hasInstance = false,
 				minBytes = function(count: number): number

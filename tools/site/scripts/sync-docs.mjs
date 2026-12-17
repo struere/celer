@@ -761,6 +761,87 @@ function buildHeavyStress({ session, flat, perf, date, celerVersion, runCount, r
 	return { firesPerFrame, workloads };
 }
 
+// The "on main" Studio session: code that is not released yet, measured in its own
+// session, so it never stands in for the release in the tables above. Optional:
+// delete the CSV once a release session replaces it.
+const MAIN_VECTORS_CSV = 'benchmarks/results/studio-vectors-main.csv';
+const MAIN_VECTORS_LIBRARIES = [
+	{ name: 'Celer', design: 'Celer', page: 'Celer, main', current: true },
+	{ name: 'QuickNetSquaredNew', design: 'QuickNet²', page: 'QuickNet²' },
+	{ name: 'CelerPrev', design: 'CelerPrev', page: 'Celer {release}', release: true },
+	{ name: 'CelerAA', design: 'CelerAA', page: 'Celer {release}, second copy' },
+	{ name: 'Courier', design: 'Courier', page: 'Courier' },
+	{ name: 'QuickNet', design: 'QuickNet', page: 'QuickNet' },
+];
+
+function buildStudioMain({ design, readme, changelog, release }) {
+	if (!existsSync(path.join(ROOT, MAIN_VECTORS_CSV))) return null;
+	const heads = headingsOf(changelog.split('\n')).filter((h) => h.level === 2);
+	assert(heads[0]?.text === 'Unreleased', `${MAIN_VECTORS_CSV} shows unreleased code, but CHANGELOG.md has no "## Unreleased" section; delete the CSV once a release session replaces it`);
+
+	const found = section(design, 2, (t) => t.startsWith('Vector3 fastcalls'), 'DESIGN.md Vector3 fastcalls');
+	const flat = found.body.replace(/\s+/g, ' ');
+	const head = /Studio Play Solo, 4× load \(`FiresPerFrame = (\d+)`, `Vectors` only, (\d+) rounds/.exec(flat);
+	assert(head, 'DESIGN.md Vector3 fastcalls: the Play Solo paragraph must say "Studio Play Solo, 4× load (`FiresPerFrame = <n>`, `Vectors` only, <n> rounds"');
+	const [firesPerFrame, rounds] = head.slice(1).map(Number);
+
+	const rows = parseCsv(readText(MAIN_VECTORS_CSV), MAIN_VECTORS_CSV);
+	const byLibrary = new Map(MAIN_VECTORS_LIBRARIES.map((l) => [l.name, new Map()]));
+	for (const r of rows) {
+		assert(r.test === 'Vectors' && r.status === 'ok' && r.lost_pct === '0.0%', `${MAIN_VECTORS_CSV}: run ${r.run} ${r.library} is ${r.test}, ${r.status}, ${r.lost_pct} lost`);
+		const runs = byLibrary.get(r.library);
+		assert(runs, `${MAIN_VECTORS_CSV}: unexpected library ${r.library}`);
+		assert(!runs.has(r.run), `${MAIN_VECTORS_CSV}: run ${r.run} of ${r.library} appears twice`);
+		runs.set(r.run, num(r.fps, `${MAIN_VECTORS_CSV} ${r.library} run ${r.run}`));
+	}
+	const runIds = [...byLibrary.get('Celer').keys()];
+	assert(runIds.length > 1, `${MAIN_VECTORS_CSV}: no runs`);
+	for (const [name, runs] of byLibrary) {
+		assert(runs.size === runIds.length && runIds.every((id) => runs.has(id)), `${MAIN_VECTORS_CSV}: ${name} does not have the same ${runIds.length} runs as Celer`);
+	}
+
+	const entries = MAIN_VECTORS_LIBRARIES.map((l) => {
+		const fps = runIds.map((id) => byLibrary.get(l.name).get(id));
+		return { ...l, page: l.page.replace('{release}', release), medianFps: median(fps), meanFps: mean(fps), minFps: Math.min(...fps), maxFps: Math.max(...fps) };
+	});
+	const pairedGain = (other) => mean(runIds.map((id) => byLibrary.get('Celer').get(id) - byLibrary.get(other).get(id)));
+
+	// DESIGN.md holds the long form; it has to say what the CSV says.
+	const table = markdownTable(found.body.slice(found.body.indexOf('Studio Play Solo, 4× load')), 'DESIGN.md Vector3 fastcalls Play Solo');
+	assert(table.rows.length === entries.length, `DESIGN.md Vector3 fastcalls table has ${table.rows.length} rows, the CSV ${entries.length} libraries`);
+	for (const e of entries) {
+		const row = table.rows.find((r) => r[0] === e.design);
+		assert(row, `DESIGN.md Vector3 fastcalls table has no ${e.design} row`);
+		const c = medianMean(row[1], `DESIGN.md Vector3 fastcalls ${e.design}`);
+		assert(
+			c.median === e.medianFps && Math.abs(c.mean - e.meanFps) < 0.051 && c.minFps === e.minFps && c.maxFps === e.maxFps,
+			`DESIGN.md Vector3 fastcalls ${e.design}: "${row[1]}", the CSV gives ${e.medianFps} (${e.meanFps.toFixed(1)}) [${e.minFps}..${e.maxFps}]`
+		);
+	}
+	const gains = { release: pairedGain('CelerPrev'), quicknet2: pairedGain('QuickNetSquaredNew') };
+	for (const [other, gain] of [['CelerPrev', gains.release], ['QuickNet²', gains.quicknet2]]) {
+		const m = new RegExp(`Celer − ${other} \`\\+([\\d.]+)\``).exec(flat);
+		assert(m && Math.abs(Number(m[1]) - gain) < 0.051, `DESIGN.md Vector3 fastcalls: "Celer − ${other}" must read \`+${gain.toFixed(1)}\``);
+	}
+
+	const celer = entries[0];
+	const quicknet2 = entries.find((e) => e.name === 'QuickNetSquaredNew');
+	const prev = entries.find((e) => e.release);
+	const prose = section(readme, 2, 'Performance', 'README Performance').body.replace(/\s+/g, ' ');
+	const said = `Celer ran at **${celer.medianFps}** FPS against QuickNet² \`${quicknet2.medianFps}\` and ${release}'s \`${prev.medianFps}\``;
+	assert(prose.includes(said), `README Performance must say "${said}"`);
+
+	return {
+		firesPerFrame,
+		rounds,
+		runs: runIds.length,
+		entries,
+		gains,
+		designAnchor: `/design/#${slugify(found.title)}`,
+		changelogAnchor: `/changelog/#${slugify(heads[0].text)}`,
+	};
+}
+
 // ---------------------------------------------------------------------------
 // Data: quickstart.json and example-files.json
 // ---------------------------------------------------------------------------
@@ -817,7 +898,7 @@ function buildExampleFiles(exampleReadme) {
 // ---------------------------------------------------------------------------
 
 /** Copies each CSV into public/data/ (cleaned first) and describes it for the page. */
-function buildDownloads(version, baseline, studio, rivals) {
+function buildDownloads(version, baseline, studio, rivals, studioMain) {
 	const dir = path.join(SITE_DIR, 'public/data');
 	rmSync(dir, { recursive: true, force: true });
 	ensureDir(dir);
@@ -854,6 +935,14 @@ function buildDownloads(version, baseline, studio, rivals) {
 			expectRows: rivals.rows.length,
 		},
 	];
+	if (studioMain) {
+		specs.push({
+			filename: path.posix.basename(MAIN_VECTORS_CSV),
+			label: 'Roblox Studio, Vectors on main (4x stress)',
+			description: `${studioMain.firesPerFrame.toLocaleString('en-US')} msgs/frame, ${studioMain.runs} runs x ${studioMain.rounds} rounds of Vectors: unreleased main beside two copies of v${studio.celerVersion} and 3 core libraries`,
+			expectRows: studioMain.entries.length * studioMain.runs,
+		});
+	}
 
 	return specs.map(({ expectRows, ...d }) => {
 		const rel = `benchmarks/results/${d.filename}`;
@@ -985,6 +1074,7 @@ function main() {
 	const baseline = buildBaseline();
 	const rivals = buildRivals();
 	const studio = buildStudio(readme, design);
+	const studioMain = buildStudioMain({ design, readme, changelog, release: studio.celerVersion });
 	const benchmarks = {
 		version,
 		repoUrl: REPO_URL,
@@ -993,7 +1083,7 @@ function main() {
 		baseline,
 		rivals,
 		studio,
-		downloads: buildDownloads(version, baseline, studio, rivals),
+		downloads: buildDownloads(version, baseline, studio, rivals, studioMain),
 	};
 	const quickstart = buildQuickStart(readme);
 	const exampleFiles = buildExampleFiles(exampleReadme);
@@ -1136,6 +1226,29 @@ The four files that hold the game's logic, as they are in the repository.
 		assert(e, `Studio 4x ${testName} has no ${label} entry`);
 		return e;
 	};
+	let studioMainBlock = '';
+	if (studioMain) {
+		const best = Math.max(...studioMain.entries.map((e) => e.medianFps));
+		const rows = studioMain.entries
+			.map((e) => {
+				const shown = e.medianFps === best ? `**${e.medianFps}**` : `${e.medianFps}`;
+				return `|${e.page}|${shown} (${e.meanFps.toFixed(1)}) \`[${e.minFps}..${e.maxFps}]\`|`;
+			})
+			.join('\n');
+		const signed = (x) => `${x >= 0 ? '+' : '−'}${Math.abs(x).toFixed(1)}`;
+		studioMainBlock = `
+
+### On main, not yet released
+
+Since ${benchmarks.studio.celerVersion}, Celer's Vector3 codecs call \`buffer.writevectorf32x3\` and \`buffer.readvectorf32x3\`, which Studio 0.751 provides, as builtin fastcalls (see the [changelog](${studioMain.changelogAnchor}) and the [design notes](${studioMain.designAnchor})). The tables above still show ${benchmarks.studio.celerVersion}, the version you install today. This is a separate ${studioMain.runs}-run session of Vectors at four times the load (${studioMain.firesPerFrame.toLocaleString('en-US')} messages a frame, ${studioMain.rounds} rounds), with two copies of the ${benchmarks.studio.celerVersion} code loaded beside the new one. Frames per second, median (mean) and the range of runs, higher is better:
+
+|Library|FPS|
+|---|---|
+${rows}
+
+Paired by run, the new code gains ${signed(studioMain.gains.release)} FPS on ${benchmarks.studio.celerVersion} and leads QuickNet² by ${signed(studioMain.gains.quicknet2)}. Six libraries load here instead of four, so every row sits lower than in the 4× table above.`;
+	}
+
 	const heavyBooleansCeler = heavyEntry('Booleans', 'Celer');
 	const heavyBooleansQn2 = heavyEntry('Booleans', 'QuickNet²');
 	const heavyNumbersCeler = heavyEntry('Numbers', 'Celer');
@@ -1162,7 +1275,7 @@ ${workloadList}
 
 ## In Roblox Studio (${benchmarks.studio.celerVersion})
 
-<StudioBenchmarks data={benchmarks} />
+<StudioBenchmarks data={benchmarks} />${studioMainBlock}
 
 ## v${version}, under Lune
 

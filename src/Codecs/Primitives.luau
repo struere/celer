@@ -309,8 +309,9 @@ local FIXED_PRIMITIVES: { [string]: Codec } = {
 
 local function makeVector3Codec(useVecBuiltin: boolean): Codec
 	if useVecBuiltin then
-		local writevec = (buffer :: any).writevectorf32x3
-		local readvec = (buffer :: any).readvectorf32x3
+		-- No cast: only a plain `buffer.x` compiles to a fastcall.
+		local writevec = buffer.writevectorf32x3
+		local readvec = buffer.readvectorf32x3
 		return {
 			primKind = "v3",
 			fixedSize = 12,

@@ -371,7 +371,9 @@ local function runLoadProbe()
 		u8EncMode = "char"
 		dtU8EncBest = dtU8EncChar
 	end
-	local useStrU8Dec = u8EncMode ~= "loop" or dtU8DecStr < dtU8DecLoop * 0.95
+	-- Native codegen selects the plain u8 loop encoder; keep the loop decoder with it
+	-- rather than letting the short probe race flip native loads to string.byte.
+	local useStrU8Dec = u8EncMode ~= "loop"
 	local useLutEnt = dtEntEncStr < dtEntEncLoop * 0.90
 	local useStrDecEnt = dtEntDecStr < dtEntDecLoop * 0.70
 	local useRowsBool = dtBoolRows < dtBoolBtest * 0.90

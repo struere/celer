@@ -186,8 +186,10 @@ Measurement pitfalls:
   (native code generation was not active); ModuleScripts created at runtime
   are never native. Check before trusting a native number.
 - Studio run-to-run noise is about ±10%; use several runs, median.
-- `buffer.readvectorf32x3`/`writevectorf32x3` are in the Luau docs but not in
-  Roblox 0.749; detect them at load.
+- `buffer.readvectorf32x3`/`writevectorf32x3` were not in Roblox 0.749 and are
+  in Studio 0.751 (Edit, and both Play VMs); detect them at load. Call them as a
+  plain `buffer.x` or a local set from one: `(buffer :: any).x` is not a builtin
+  to the compiler, and costs a full call per vector (see "Vector3 fastcalls").
 - Under Lune, passing `environment = env` to `luau.load` disables
   `LUAU_SAFEENV`, which turns off Luau fastcalls and `--!native` codegen (~40x
   slower on tight loops). `benchmarks/throughput.luau` wraps loaded modules in
@@ -312,7 +314,7 @@ At 4× load (`FiresPerFrame = 1000`, `4` rounds, 10 runs; `[min..max]` is the lo
 |Vectors|135 (133.0) `[120..140]`|123 (123.2) `[116..128]`|**188.5** (187.8) `[172..196]`|169 (168.5) `[160..176]`|
 |Booleans|83 (82.4) `[77..84]`|62 (61.6) `[60..62]`|87 (86.1) `[84..87]`|**100** (99.3) `[94..101]`|
 
-Numbers leads QuickNet² by +12.6 mean `[+6.4, +18.6]` and Courier by +39.5 `[+34.4, +43.9]`, with 0 vs 1,025 client bytes allocated per message. Booleans leads QuickNet² by +13.2 `[+11.6, +14.6]` and Courier by +16.9 `[+15.0, +18.8]`. Vectors trails QuickNet² by -19.3 `[-24.3, -14.0]`, which is a loss, and leads Courier by +35.5 `[+30.7, +40.5]`.
+Numbers leads QuickNet² by +12.6 mean `[+6.4, +18.6]` and Courier by +39.5 `[+34.4, +43.9]`, with 0 vs 1,025 client bytes allocated per message. Booleans leads QuickNet² by +13.2 `[+11.6, +14.6]` and Courier by +16.9 `[+15.0, +18.8]`. Vectors trails QuickNet² by -19.3 `[-24.3, -14.0]`, which is a loss, and leads Courier by +35.5 `[+30.7, +40.5]`. This session ran Studio 0.751, so Celer took the `writevectorf32x3` path, without fastcalls; after the fix it leads QuickNet² at this load (see "Vector3 fastcalls").
 
 ### Earlier session: 9 December 2026 (v0.1.2)
 
@@ -2075,3 +2077,96 @@ Roblox's `SerializationService:SerializeValue` / `DeserializeValue` ([DevForum a
 - **Framing & C2S safety:** Because `SerializeValue` allocates a fresh standalone `buffer` rather than writing into an existing queue buffer at an offset, Celer's batched queue would still copy on flush; furthermore, shared-table DAG deduplication/expansion requires Studio verification before any untrusted C2S input could be allowed.
 
 Games sending read-only server-to-client engine value trees can wrap a `SerializeValue` buffer in `Data.buffer(maxBytes)` today; any dedicated `0.4.0` opt-in S2C schema requires real Roblox Studio measurements showing it outperforms `Data.buffer(maxBytes)` + `Data.Any`.
+
+## Vector3 fastcalls and the native `u8` decoder (17 December 2026)
+
+Following up the v0.3.1 comparison's two open gaps: Studio 4× `Vectors` (trailing
+QuickNet² by 19 FPS) and LuneBlox `@native` load-to-load swings.
+
+**Which path ran.** The v0.3.1 Studio session (07:56–08:32) ran Studio
+0.751.0.7511587, installed the night before, and 0.751 has
+`buffer.writevectorf32x3`/`readvectorf32x3` in Edit and in both Play VMs.
+The probe found them 20 of 20 times (`hasVector3Builtin`), so every Vector3 codec
+took the builtin path. The `ipairs` + `vector.magnitude` encoder and the
+`Vector3.new` decoder, which the follow-up audit had looked at, did not run at
+all there. Native code was still off in Studio (`1.00×`).
+
+**The cast.** Every builtin call site fetched the functions as
+`(buffer :: any).writevectorf32x3`. Luau's compiler gives a fastcall only when the
+callee is `global.name`, or a local never reassigned and set from one
+(`getBuiltin` in `Compiler/src/Builtins.cpp`); the type assertion hides the
+global, so each vector paid for an ordinary call to a C function. The cast was
+there because luau-lsp 1.70.1 does not know the two names; 1.71.0 (Luau 0.750)
+does, and the type check now uses it with the old solver.
+
+Kernels in Studio's VM (1,000 messages of 100 vectors, 150 rotated rounds,
+median; `build/studio-vec-study/kernels.py`):
+
+|Encode|ms|vs shipped|
+|---|---|---|
+|shipped: cast, unroll-2, checks|2.002|0|
+|identical copy|2.002|-0.6% `[-1.1, +0.3]`|
+|plain name, unroll-2, checks|1.316|-34.2%|
+|plain name, no checks (unroll 1/2/4/8, or `ipairs`)|0.99–1.01|-50%|
+|0.749 path: `ipairs` + `magnitude` + three `writef32`|3.171|+57.9%|
+
+|Decode|ms|vs shipped|
+|---|---|---|
+|shipped: cast, unroll-4|2.552|0|
+|plain name, unroll-1 / 2 / 4 / 8|1.88 / 1.78 / 1.80 / 1.81|-27% to -31%|
+|0.749 path: `Vector3.new` unroll-4 / unroll-2|2.774 / 2.825|+10% / +12%|
+
+The builtin itself refuses everything that is not a vector (numbers, strings,
+booleans, plain tables, tables with `__add`, `CFrame`, `Vector2`, `nil`), so the
+array encoder no longer checks each element: it writes under `pcall`, and on a
+failure checks the elements to name the bad one, or raises the original error
+(no room left, a metamethod's own error). The single-value and column codecs keep
+their checks and gain only the fastcall. The unroll-2 `Vector3.new` decode the
+audit proposed is slower than what ran, and was not tried further.
+
+Whole source trees in Studio's VM (`micro_vec.py`, 120 rounds, change in the
+median, 95% interval; an identical copy stayed within `±2%`):
+
+|Shape|Encode|Decode|
+|---|---|---|
+|`{ Vector3F32 }` × 100|-48.2% `[-48.8, -47.4]`|-27.3% `[-32.4, -22.5]`|
+|× 10 / × 4 / × 2|-41% / -28% / -16%|-28% / -17% / -13%|
+|× 1|+0.5% `[+0.1, +0.8]`|-7.0%|
+|`Vector3F32`|-20.5%|-26.5%|
+|`{ { id = u8, pos, dir } }` × 20|-15.3%|-11.4%|
+|`Data.columns({ pos })` × 100|-34.3%|-35.5%|
+|`Data.Any` list of 100 vectors|-6.1%|-8.1%|
+
+The minified build (`darklua`, as released) matched `src` within noise.
+
+Studio Play Solo, 4× load (`FiresPerFrame = 1000`, `Vectors` only, 4 rounds, two
+sets of 5 runs with the copies in opposite order). `Celer` is the new `src`,
+`CelerPrev` and `CelerAA` both the old code. Median (mean) `[min..max]`:
+
+|Library|FPS|
+|---|---|
+|Celer|**149** (147.7) `[140..153]`|
+|QuickNet²|138 (139.0) `[132..146]`|
+|CelerPrev|129 (129.0) `[122..138]`|
+|CelerAA|128 (126.4) `[120..130]`|
+|Courier|108 (108.6) `[101..118]`|
+|QuickNet|100 (98.3) `[90..104]`|
+
+Paired by run: Celer − CelerPrev `+18.7` `[+15.0, +22.1]` (10/10), Celer −
+QuickNet² `+8.7` `[+5.6, +12.2]` (9/10), the A/A pair `-2.6` `[-6.0, +0.6]`.
+Six libraries load here instead of four, so every row sits lower than in the
+v0.3.1 table; the old code still trails QuickNet² by about the same margin.
+Lune and LuneBlox have neither function and keep the `writef32` path: `paired.luau
+--group typed` showed no change in either mode.
+
+**Native `u8` decode.** The probe set `useStringForU8Decode` from a short race
+even when it had picked the plain loop encoder, which only native code picks.
+With fresh LuneBlox `@native` loads (24 a side, 200 frames, 64 MB held,
+`0x5555`), the old code's server took `string.byte` on 18 of 24 loads; that and the
+`useStringForU8Array` it implies cost native `Numbers` 6.3% `[-8.0, -4.6]` of total
+(decode 3.8%), against an identical copy at `-0.5%` `[-2.7, +1.7]`. A loop encoder
+now always gets the loop decoder. In Lune the race rarely went wrong (1 in 20),
+and `reliable.luau` (12 blocks) shows no change there either way.
+
+Scripts and raw data are in `build/studio-vec-study/` and
+`build/weakness-study/out/num_final.tsv`.

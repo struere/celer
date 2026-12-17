@@ -1256,8 +1256,23 @@ local function compileVector3Array(maxArrayLen: number, useVecBuiltin: boolean, 
 	end
 
 	if useVecBuiltin then
-		local writevec = (buffer :: any).writevectorf32x3
-		local readvec = (buffer :: any).readvectorf32x3
+		-- Named without a cast: the compiler makes a fastcall only of a plain
+		-- `buffer.x`, and these loops are little else (Studio 0.751: encode -50%,
+		-- decode -30%).
+		local writevec = buffer.writevectorf32x3
+		local readvec = buffer.readvectorf32x3
+
+		-- The builtin refuses anything but a vector, so nothing is checked here.
+		local function writeUsualVec3(buf: buffer, off: number, val: { any }, n: number): number
+			writeu16(buf, off, n)
+			local o = off + 2
+			for i = 1, n do
+				writevec(buf, o, val[i])
+				o += 12
+			end
+			return o
+		end
+
 		return {
 			fixedSize = nil,
 			minSize = 2,
@@ -1271,31 +1286,19 @@ local function compileVector3Array(maxArrayLen: number, useVecBuiltin: boolean, 
 				if n > maxArrayLen then
 					error(`Celer: array length {n} exceeds limit {maxArrayLen}`)
 				end
-				writeu16(buf, off, n)
-				local o = off + 2
-				local n2 = n - (n % 2)
-				for i = 1, n2, 2 do
-					local v1 = val[i]
-					if type(v1) ~= "vector" and typeof(v1) ~= "Vector3" then
-						error(`Celer: expected Vector3 in array, got {typeof(v1)}`)
-					end
-					local v2 = val[i + 1]
-					if type(v2) ~= "vector" and typeof(v2) ~= "Vector3" then
-						error(`Celer: expected Vector3 in array, got {typeof(v2)}`)
-					end
-					writevec(buf, o, v1)
-					writevec(buf, o + 12, v2)
-					o += 24
+				local ok, res = pcall(writeUsualVec3, buf, off, val, n)
+				if ok then
+					return res
 				end
-				for i = n2 + 1, n do
+				-- Name the element at fault; anything else (no room left, an error
+				-- from a metamethod) goes on as it was.
+				for i = 1, n do
 					local v = val[i]
-					if type(v) ~= "vector" and typeof(v) ~= "Vector3" then
+					if type(v) ~= "vector" then
 						error(`Celer: expected Vector3 in array, got {typeof(v)}`)
 					end
-					writevec(buf, o, v)
-					o += 12
 				end
-				return o
+				error(res, 0)
 			end,
 			decode = function(buf: buffer, off: number, limit: number): ({ Vector3 }, number)
 				if off + 2 > limit then

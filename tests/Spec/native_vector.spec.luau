@@ -195,4 +195,122 @@ do
 	Celer.Config.FastPathMode = "auto"
 end
 
+-- Studio 0.751 added `buffer.readvectorf32x3` and `buffer.writevectorf32x3`, and
+-- Celer takes another path through every Vector3 codec when they exist. Lune has
+-- neither, so stand-ins that raise as the real ones do go into `buffer` here.
+do
+	local calls = { read = 0, write = 0 }
+	local withVectors: any = table.clone(buffer :: any)
+	function withVectors.writevectorf32x3(b: buffer, offset: number, v: any)
+		if type(v) ~= "vector" then
+			error(`invalid argument #3 to 'writevectorf32x3' (vector expected, got {type(v)})`)
+		elseif offset < 0 or offset + 12 > buffer.len(b) then
+			error("buffer access out of bounds")
+		end
+		calls.write += 1
+		buffer.writef32(b, offset, v.x)
+		buffer.writef32(b, offset + 4, v.y)
+		buffer.writef32(b, offset + 8, v.z)
+	end
+	function withVectors.readvectorf32x3(b: buffer, offset: number): vector
+		calls.read += 1
+		return vector.create(buffer.readf32(b, offset), buffer.readf32(b, offset + 4), buffer.readf32(b, offset + 8))
+	end
+	local builtinLoader = Loader.new({
+		Vector3 = { new = vector.create, zero = vector.zero, one = vector.one },
+		buffer = withVectors,
+	})
+	local builtin = builtinLoader:require("src/init.luau")
+	local D = builtin.Data
+	assert(builtinLoader:require("src/Codecs/init.luau").probeResults.hasVector3Builtin, "builtins not detected")
+
+	local function codecOf(celer: any, schema: any): any
+		return celer._Compiler.compileType(schema, celer.Config)
+	end
+	local function wireOf(codec: any, value: any): string
+		local buf = buffer.create(65536)
+		return buffer.readstring(buf, 0, (codec.encode(buf, 0, value, {})))
+	end
+	local function refuses(codec: any, value: any, label: string)
+		local ok, err = pcall(wireOf, codec, value)
+		assert(not ok and string.find(tostring(err), "Celer: expected Vector3", 1, true) ~= nil, `builtin {label}: {err}`)
+	end
+
+	local list: { any } = {}
+	for i = 1, 101 do
+		list[i] = vector.create(i * 1.25, -i * 0.5, i * 0.25)
+	end
+	local schemas = {
+		{ "single", D.Vector3F32, Data.Vector3F32, sample },
+		{ "array", { D.Vector3F32 }, { Data.Vector3F32 }, list },
+		{ "column", D.columns({ pos = D.Vector3F32 }), Data.columns({ pos = Data.Vector3F32 }), { pos = list } },
+		{ "any", D.Any, Data.Any, { list[1], "x", { at = list[2] } } },
+		{ "struct", { { pos = D.Vector3F32 } }, { { pos = Data.Vector3F32 } }, { { pos = list[1] }, { pos = list[2] } } },
+	}
+	local function same(a: any, b: any): boolean
+		if type(a) ~= "table" or type(b) ~= "table" then
+			return a == b
+		end
+		for key, value in a do
+			if not same(value, b[key]) then
+				return false
+			end
+		end
+		for key in b do
+			if a[key] == nil then
+				return false
+			end
+		end
+		return true
+	end
+	-- Either side may lack the builtins, so the bytes have to agree.
+	for _, case in schemas :: { any } do
+		local label, with, without = case[1], codecOf(builtin, case[2]), codecOf(Celer, case[3])
+		calls.read, calls.write = 0, 0
+		local wire = wireOf(with, case[4])
+		assert(wire == wireOf(without, case[4]), `builtin {label}: bytes differ`)
+		local back, last = with.decode(buffer.fromstring(wire), 0, #wire, {})
+		assert(last == #wire and same(back, case[4]), `builtin {label}: round trip`)
+		assert(calls.write > 0 and calls.read > 0, `builtin {label}: did not use the builtins`)
+	end
+
+	local arrays = codecOf(builtin, { D.Vector3F32 })
+	for _, count in { 0, 1, 2, 3, 4, 5, 7, 8 } do
+		local sub = table.move(list, 1, count, 1, table.create(count))
+		local wire = wireOf(arrays, sub)
+		assert(#wire == 2 + count * 12, `builtin array {count}: size`)
+		assert(same((arrays.decode(buffer.fromstring(wire), 0, #wire, {})), sub), `builtin array {count}: round trip`)
+	end
+	for _, pos in { 1, 2, 50, 100, 101 } do
+		for _, bad in { fakeAdd, fakeAddZero, fakeTable, "x", 5, true } :: { any } do
+			local copy = table.clone(list)
+			copy[pos] = bad
+			refuses(arrays, copy, `array at {pos}`)
+		end
+	end
+	local holedList = table.clone(list)
+	holedList[50] = nil
+	if #holedList == 101 then
+		refuses(arrays, holedList, "array hole")
+	end
+	refuses(codecOf(builtin, D.Vector3F32), fakeTable, "single")
+	refuses(codecOf(builtin, D.columns({ pos = D.Vector3F32 })), { pos = { list[1], fakeTable } }, "column")
+
+	-- No room left is the queue's signal to grow, and a caller's own error stays its own.
+	local okOob, errOob = pcall(arrays.encode, buffer.create(50), 0, list, {})
+	assert(not okOob and string.find(tostring(errOob), "buffer access out of bounds", 1, true) ~= nil, `builtin oob: {errOob}`)
+	local raising = setmetatable({}, {
+		__len = function()
+			return 2
+		end,
+		__index = function()
+			error("mine", 0)
+		end,
+	})
+	local okMine, errMine = pcall(arrays.encode, buffer.create(50), 0, raising, {})
+	assert(not okMine and errMine == "mine", `builtin metamethod error: {errMine}`)
+	local short = wireOf(arrays, list)
+	assert(not pcall(arrays.decode, buffer.fromstring(short), 0, #short - 1, {}), "builtin array: underrun accepted")
+end
+
 print("native_vector.spec: all native-vector Vector3 tests passed")

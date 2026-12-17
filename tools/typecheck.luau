@@ -16,7 +16,7 @@ local Toolchain = require("./lib/toolchain")
 -- scripts/globalTypes.d.luau at the luau-lsp release tag. Update the hash with
 -- the luau-lsp pin in rokit.toml and .gitlab-ci.yml.
 local DEFINITIONS_SHA256 = {
-	["1.70.1"] = "2857efa8245485f8c25c19c018ee1ef9b46afab4efd2ea70fc3257cd3faf7080",
+	["1.71.0"] = "e722cb7e0c4f50402f29c1d60d45fa9be107a5166627b0d3fa503c307df4069f",
 }
 
 local OUT = "build/typecheck"
@@ -65,7 +65,8 @@ local function main(): boolean
 		local fixture, lines = case[1] :: string, case[2] :: { number }
 		local result = Toolchain.run(
 			luauLsp,
-			{ "analyze", `--sourcemap={sourcemap}`, `--definitions={defs}`, fixture }
+			-- The old solver, which luau-lsp 1.71.0 no longer uses by default.
+			{ "analyze", "--flag:LuauSolverV2=false", `--sourcemap={sourcemap}`, `--definitions={defs}`, fixture }
 		)
 		local failures = Diagnostics.evaluate(fixture, lines, result.code, result.stdout .. "\n" .. result.stderr)
 		if #failures == 0 then

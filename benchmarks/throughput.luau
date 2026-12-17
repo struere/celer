@@ -686,14 +686,32 @@ local function runProbeWorker(modeName: string)
 		probe.timings.boolDecode.rows * 1000,
 		probe.timings.boolDecode.btest * 1000
 	))
-	local u8 = probe.timings.u8Encode
+	local t = probe.timings
 	print(string.format(
-		"PROBE2	%s	u8Encode=%s (char %.4f, lut %.4f, loop %.4f)",
+		"PROBE2\t%s\tu8Encode=%s (char %.4f, lut %.4f, loop %.4f) | u8Dec=%s (%.4f vs %.4f) | strArrEnc=%s (%.4f vs %.4f) | strArrDec=%s (%.4f vs %.4f) | entDec=%s (%.4f vs %.4f) | boolEnc=%s (%.4f vs %.4f) | vec3Enc=%s (%.4f vs %.4f)",
 		modeName,
 		tostring(probe.u8EncodeMode),
-		u8.char * 1000,
-		u8.lut * 1000,
-		u8.loop * 1000
+		t.u8Encode.char * 1000,
+		t.u8Encode.lut * 1000,
+		t.u8Encode.loop * 1000,
+		tostring(probe.useStringForU8Decode),
+		t.u8Decode.string * 1000,
+		t.u8Decode.loop * 1000,
+		tostring(probe.useStringForStringArrayEncode),
+		t.stringArrayEncode.string * 1000,
+		t.stringArrayEncode.loop * 1000,
+		tostring(probe.useStringForStringArrayDecode),
+		t.stringArrayDecode.string * 1000,
+		t.stringArrayDecode.loop * 1000,
+		tostring(probe.useStrByteForU8StructDecode),
+		t.u8StructDecode.strbyte * 1000,
+		t.u8StructDecode.loop * 1000,
+		tostring(probe.useTreeForBoolEncode),
+		t.boolEncode.tree * 1000,
+		t.boolEncode.branch * 1000,
+		tostring(probe.useIpairsForVec3Encode),
+		t.vec3Encode.ipairs * 1000,
+		t.vec3Encode.unroll4 * 1000
 	))
 end
 
@@ -795,6 +813,10 @@ for _, modeName in modes do
 	local fields = parseLineWithPrefix(out, "PROBE")
 	if fields ~= nil then
 		print(`[{fields[2]}] {fields[3]}`)
+	end
+	local fields2 = parseLineWithPrefix(out, "PROBE2")
+	if fields2 ~= nil then
+		print(`[{fields2[2]}] {fields2[3]}`)
 	end
 end
 

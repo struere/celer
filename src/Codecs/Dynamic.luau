@@ -290,8 +290,10 @@ function Dynamic.compileAny(config: any, hints: any, enums: { any }?, sendNil: b
 	local maxNodes = config.MaxAnyNodes or 8192
 
 	local v3Codec = Primitives.get("v3", config, hints) :: any
-	local writevec: any = if hints.hasVector3Builtin then (buffer :: any).writevectorf32x3 else nil
-	local readvec: any = if hints.hasVector3Builtin then (buffer :: any).readvectorf32x3 else nil
+	-- Only a plain `buffer.x`, with no cast or condition, compiles to a fastcall.
+	local useVecBuiltin = hints.hasVector3Builtin == true
+	local writevec = buffer.writevectorf32x3
+	local readvec = buffer.readvectorf32x3
 
 	-- Rarer types, by typeof on the way out and by tag on the way in. Numbers,
 	-- strings, booleans, nil, vectors and tables are handled inline below.
@@ -313,7 +315,7 @@ function Dynamic.compileAny(config: any, hints: any, enums: { any }?, sendNil: b
 	end
 	decoders[T_BUF + 1] = Primitives.makeBufferCodec(maxBuf).decode
 
-	if writevec ~= nil then
+	if useVecBuiltin then
 		encoders.Vector3 = function(buf: buffer, off: number, v: any): number
 			writeu8(buf, off, T_V3)
 			writevec(buf, off + 1, v)
@@ -930,7 +932,7 @@ function Dynamic.compileAny(config: any, hints: any, enums: { any }?, sendNil: b
 			return off + 1
 		elseif kind == "vector" then
 			writeu8(buf, off, T_V3)
-			if writevec ~= nil then
+			if useVecBuiltin then
 				writevec(buf, off + 1, v)
 			else
 				local vec: vector = v
@@ -1119,7 +1121,7 @@ function Dynamic.compileAny(config: any, hints: any, enums: { any }?, sendNil: b
 			if off + 12 > limit then
 				error("Celer: buffer underrun")
 			end
-			if readvec ~= nil then
+			if useVecBuiltin then
 				return readvec(buf, off), off + 12
 			end
 			return Vector3.new(readf32(buf, off), readf32(buf, off + 4), readf32(buf, off + 8)), off + 12

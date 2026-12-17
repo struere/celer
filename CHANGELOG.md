@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+No wire format or schema hash changes; servers and clients can upgrade independently.
+
+### Performance
+
+- **Vector3 codecs use the `buffer.writevectorf32x3` / `readvectorf32x3` fastcalls (`src/Codecs/Collections.luau`, `Primitives.luau`, `ReceiveModes.luau`, `Dynamic.luau`):** Roblox Studio 0.751 has both functions, and Celer already used them, but it fetched them through `(buffer :: any)`, which stops the Luau compiler from making them builtin fastcalls. Named plainly, and with the array encoder letting the builtin reject non-vectors (a failure is checked again to name the bad element), Studio's VM encodes 1,000 arrays of 100 `Vector3` in `1.04` instead of `2.03 ms` (`-48%`) and decodes them in `1.71` instead of `2.42 ms` (`-27%`); a single `Vector3` encodes `-21%` / decodes `-27%`, `Data.columns` `-34%` / `-36%`, structs with two `Vector3` fields `-15%` / `-11%`, `Data.Any` `-6%` / `-8%`. In Studio Play Solo at 4× load (1,000 messages of 100 vectors a frame, 10 runs), `Vectors` rose from `129` to `149` FPS median, paired `+18.7` `[+15.0, +22.1]`, and now leads QuickNet² by `+8.7` `[+5.6, +12.2]` instead of trailing it. Runtimes without the functions keep the `writef32` path.
+- **Native `u8` arrays keep the loop decoder (`src/Codecs/init.luau`):** when the load probe picks the plain loop encoder (native code), it no longer races `string.byte` against the loop decoder, a short race that picked the slower decoder on 18 of 24 LuneBlox `@native` server loads. Native LuneBlox `Numbers` (24 fresh loads a side, 200 frames, 64 MB held): total `-6.3%` `[-8.0, -4.6]`, decode `-3.8%`, with an identical-copy control at `-0.5%` `[-2.7, +1.7]`. Interpreted loads are unchanged.
+
+### Changed
+
+- **Type checks need luau-lsp 1.71.0** (`rokit.toml`, `.gitlab-ci.yml`, `tools/typecheck.luau`), which knows the two vector functions; `tools/typecheck.luau` keeps the old type solver with `--flag:LuauSolverV2=false`.
+- **Probe logging:** `benchmarks/throughput.luau` prints every probe choice with its timings for each mode, and `tools/studio/bench.py` writes the Studio probe's choices to `probe.json` before a run.
+
 ## 0.3.1 - 2026-12-16
 
 No wire format or schema hash changes vs `0.2.x` / `0.3.0`; servers and clients can upgrade independently.

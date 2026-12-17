@@ -49,6 +49,10 @@ local function assertAnswered(results: any, label: string)
 		assert(type(results.timings[name]) == "table", `{label}: timing {name}`)
 	end
 	assert(results.timings.boolDecode.rows > 0 and results.timings.boolDecode.btest > 0, `{label}: boolean timings`)
+	assert(
+		results.useStringForU8Decode == (results.u8EncodeMode ~= "loop"),
+		`{label}: useStringForU8Decode ({tostring(results.useStringForU8Decode)}) mismatch for u8EncodeMode {results.u8EncodeMode}`
+	)
 end
 
 -- 1. Requiring Celer times every family; nothing times anything again.

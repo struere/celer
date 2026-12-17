@@ -13,6 +13,7 @@ Every run and the median are printed; raw console logs go to --out.
 import argparse
 import collections
 import csv
+import json
 import math
 import pathlib
 import statistics
@@ -226,6 +227,49 @@ def parse(text: str) -> dict:
     return results
 
 
+def read_probe(studio: Studio) -> dict:
+    """Inspect Celer's load-time probe results on the pushed `src/` inside Studio's VM."""
+    raw = studio.luau(
+        f"""local bench = {BENCH}
+local hasShared = type(shared) == "table"
+local prev = if hasShared then rawget(shared, "__CelerLoadProbe4") else nil
+if hasShared then
+	rawset(shared, "__CelerLoadProbe4", nil)
+end
+local mod = bench.Vendor.celer:Clone()
+local Codecs = require(mod.Codecs)
+local p = Codecs.probeResults
+local out = {{
+	vec3ZeroType = type(Vector3.zero),
+	vec3ZeroTypeof = typeof(Vector3.zero),
+	vectorLibType = type(vector),
+	vectorMagnitudeType = if type(vector) == "table" then type((vector :: any).magnitude) else "nil",
+	hasVector3Builtin = p.hasVector3Builtin,
+	u8EncodeMode = p.u8EncodeMode,
+	useStringForU8Decode = p.useStringForU8Decode,
+	useStringForU8Array = p.useStringForU8Array,
+	useStringForStringArray = p.useStringForStringArray,
+	useStringForStringArrayEncode = p.useStringForStringArrayEncode,
+	useStringForStringArrayDecode = p.useStringForStringArrayDecode,
+	useStringForU8StructArray = p.useStringForU8StructArray,
+	useLutForU8StructEncode = p.useLutForU8StructEncode,
+	useStrByteForU8StructDecode = p.useStrByteForU8StructDecode,
+	useStringForDictEncode = p.useStringForDictEncode,
+	useStringForDictDecode = p.useStringForDictDecode,
+	useRowsForBoolDecode = p.useRowsForBoolDecode,
+	useTreeForBoolEncode = p.useTreeForBoolEncode,
+	useIpairsForVec3Encode = p.useIpairsForVec3Encode,
+	timings = p.timings,
+}}
+mod:Destroy()
+if hasShared then
+	rawset(shared, "__CelerLoadProbe4", prev)
+end
+return game:GetService("HttpService"):JSONEncode(out)"""
+    )
+    return json.loads(raw)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--tests", default="", help="comma separated; default all six")
@@ -256,6 +300,22 @@ def main() -> None:
     try:
         studio.luau(f"{BENCH}.Vendor.celer:Destroy() return 'ok'")
         studio.push_tree(f"{BENCH}.Vendor", "celer", ROOT / "src")
+        probe = read_probe(studio)
+        (out / "probe.json").write_text(json.dumps(probe, indent=2) + "\n", encoding="utf-8")
+        v3 = probe["timings"]["vec3Encode"]
+        print(
+            f"studio probe: vec3={probe['vec3ZeroType']}/{probe['vec3ZeroTypeof']} "
+            f"mag={probe['vectorMagnitudeType']} v3builtin={probe['hasVector3Builtin']} "
+            f"vec3Ipairs={probe['useIpairsForVec3Encode']} ({v3['ipairs'] * 1000:.3f} vs {v3['unroll4'] * 1000:.3f} ms)"
+        )
+        print(
+            f"studio flags: u8={probe['u8EncodeMode']}/dec={probe['useStringForU8Decode']} "
+            f"str={probe['useStringForStringArrayEncode']}/{probe['useStringForStringArrayDecode']} "
+            f"ent={probe['useLutForU8StructEncode']}/{probe['useStrByteForU8StructDecode']} "
+            f"dict={probe['useStringForDictEncode']}/{probe['useStringForDictDecode']} "
+            f"bool={probe['useTreeForBoolEncode']}/{probe['useRowsForBoolDecode']}",
+            flush=True,
+        )
         for name, source in copies.items():
             studio.push_tree(f"{BENCH}.Vendor", name.lower(), source)
             studio.luau(f'{BENCH}.Vendor.{name.lower()}:SetAttribute("CelerBenchCopy", true) return "ok"')

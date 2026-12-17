@@ -157,8 +157,12 @@ because its generated code writes literal field names into bytecode. Under 4×
 load (1,000 messages a frame, 10 Studio runs), Celer leads `Numbers` at **107**
 FPS (`103.5` mean) vs QuickNet² `93.5` and Courier `64`, and `Booleans` at **100**
 FPS (`99.3` mean) vs QuickNet² `87` and Courier `83`, while `Vectors` at `169`
-FPS (`168.5` mean) trails QuickNet² `188.5` and leads Courier `135`. Every run
-and the measurements behind this are in
+FPS (`168.5` mean) trails QuickNet² `188.5` and leads Courier `135`. On `main`,
+not yet released, the Vector3 codecs call Studio 0.751's buffer vector builtins
+as fastcalls: in a separate 10-run 4× `Vectors` session Celer ran at **149** FPS
+against QuickNet² `138` and 0.3.1's `129` (see the
+[changelog](CHANGELOG.md#unreleased)). Every run and the measurements behind
+this are in
 [docs/DESIGN.md](docs/DESIGN.md#studio-results).
 
 ## Multi-library benchmark (LuneBlox)
