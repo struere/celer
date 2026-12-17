@@ -85,6 +85,16 @@ export interface LibraryMeta {
 	displayName: string;
 }
 
+/** One raw CSV offered for download from the benchmarks page. */
+export interface CsvDownload {
+	filename: string;
+	href: string;
+	label: string;
+	description: string;
+	rows: number;
+	bytes: number;
+}
+
 export interface BenchmarksData {
 	version: string;
 	repoUrl: string;
@@ -115,6 +125,7 @@ export interface BenchmarksData {
 		workloads: StudioWorkload[];
 		heavyStress: HeavyStressWorkload[];
 	};
+	downloads: CsvDownload[];
 }
 
 export interface QuickStartTab {

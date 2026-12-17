@@ -28,3 +28,4 @@ __pycache__/
 /tools/site/src/data/benchmarks.json
 /tools/site/src/data/quickstart.json
 /tools/site/src/data/example-files.json
+/tools/site/public/data/

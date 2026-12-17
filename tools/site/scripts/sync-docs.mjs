@@ -3,9 +3,10 @@
 // own Markdown, CSV and Luau files. Nothing generated is committed; run it
 // before `astro dev` or `astro build` (see the scripts in package.json).
 //
-//   src/content/docs/       pages (plain .md, three .mdx)
+//   src/content/docs/       pages (plain .md, four .mdx)
 //   src/content/fragments/  plain .md bodies that pages embed through MdFragment
 //   src/data/*.json         benchmark, quick-start and example data
+//   public/data/            the benchmark CSVs offered for download
 //
 // Fragments and pages that carry Luau prose are plain .md on purpose: in MDX a
 // bare `<A>` or `{ Entity }` is parsed as JSX. The .mdx pages only hold text
@@ -16,7 +17,7 @@
 // Studio tables, or a relative link to a file that does not exist throws, and
 // the process exits 1 with the reason.
 
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -812,6 +813,96 @@ function buildExampleFiles(exampleReadme) {
 }
 
 // ---------------------------------------------------------------------------
+// Raw CSV downloads
+// ---------------------------------------------------------------------------
+
+/** Copies each CSV into public/data/ (cleaned first) and describes it for the page. */
+function buildDownloads(version, baseline, studio, rivals) {
+	const dir = path.join(SITE_DIR, 'public/data');
+	rmSync(dir, { recursive: true, force: true });
+	ensureDir(dir);
+
+	const uniqueBaselineTests = new Set(baseline.map((r) => `${r.suite}/${r.test}`)).size;
+	const okCount = rivals.rows.filter((r) => r.status === 'ok').length;
+	const skipCount = rivals.rows.length - okCount;
+	const skippedLibs = [...new Set(rivals.rows.filter((r) => r.status !== 'ok').map((r) => r.displayName))];
+	const breakdown = skipCount > 0 ? `${okCount} ok + ${skipCount} ${skippedLibs.join('/')} skips` : `${okCount} ok`;
+
+	const specs = [
+		{
+			filename: 'studio-core.csv',
+			label: 'Roblox Studio (1x)',
+			description: `${studio.firesPerFrame.toLocaleString('en-US')} msgs/frame, ${studio.runs} runs x ${studio.rounds} rounds across ${studio.workloads[0].entries.length} core libraries (v${studio.celerVersion})`,
+			expectRows: studio.workloads.length * studio.workloads[0].entries.length * studio.runs,
+		},
+		{
+			filename: 'studio-4x.csv',
+			label: 'Roblox Studio (4x stress)',
+			description: `${studio.heavyFiresPerFrame.toLocaleString('en-US')} msgs/frame, ${studio.runs} runs x ${studio.rounds} rounds on ${studio.heavyStress.map((w) => w.test).join(', ')} (v${studio.celerVersion})`,
+			expectRows: studio.heavyStress.length * studio.heavyStress[0].entries.length * studio.runs,
+		},
+		{
+			filename: 'baseline.csv',
+			label: 'Lune throughput',
+			description: `${baseline.length} rows (${uniqueBaselineTests} isolated workloads across interpreted and @native) (v${version})`,
+			expectRows: baseline.length,
+		},
+		{
+			filename: 'rivals.csv',
+			label: `${rivals.totalLibs}-library LuneBlox comparison`,
+			description: `${rivals.rows.length} rows (${breakdown}), ${rivals.rounds} rounds x ${rivals.frames} frames on 64 MB heap (v${rivals.version})`,
+			expectRows: rivals.rows.length,
+		},
+	];
+
+	return specs.map(({ expectRows, ...d }) => {
+		const rel = `benchmarks/results/${d.filename}`;
+		const rows = parseCsv(readText(rel), d.filename).length;
+		assert(rows === expectRows, `${rel} has ${rows} data rows, expected ${expectRows}`);
+		const bytes = Buffer.byteLength(readFileSync(path.join(ROOT, rel)));
+		copyFileSync(path.join(ROOT, rel), path.join(dir, d.filename));
+		return { ...d, href: `/data/${d.filename}`, rows, bytes };
+	});
+}
+
+// The immutable v0.2.0 Lune results (git show v0.2.0:benchmarks/results/baseline.csv).
+const V020_BASELINE = [
+	{ suite: 'core', mode: 'interpreted', test: 'Booleans', before: 6.856 },
+	{ suite: 'core', mode: 'interpreted', test: 'Entities', before: 7.03 },
+	{ suite: 'core', mode: 'interpreted', test: 'Strings', before: 5.511 },
+	{ suite: 'core', mode: 'interpreted', test: 'Numbers', before: 3.468 },
+	{ suite: 'core', mode: 'interpreted', test: 'Dict', before: 10.092 },
+	{ suite: 'core', mode: 'interpreted', test: 'Vectors', before: 3.539 },
+	{ suite: 'core', mode: 'native', test: 'Booleans', before: 1.84 },
+	{ suite: 'core', mode: 'native', test: 'Entities', before: 4.07 },
+	{ suite: 'core', mode: 'native', test: 'Strings', before: 4.887 },
+	{ suite: 'core', mode: 'native', test: 'Numbers', before: 3.279 },
+	{ suite: 'core', mode: 'native', test: 'Dict', before: 5.697 },
+	{ suite: 'core', mode: 'native', test: 'Vectors', before: 0.57 },
+	{ suite: 'receive', mode: 'interpreted', test: 'Entities (AoS)', before: 6.987 },
+	{ suite: 'receive', mode: 'interpreted', test: 'Entities (refilled)', before: 7.544 },
+	{ suite: 'receive', mode: 'interpreted', test: 'Entities (view)', before: 3.177 },
+	{ suite: 'receive', mode: 'interpreted', test: 'Entities (view+get)', before: 6.077 },
+	{ suite: 'receive', mode: 'interpreted', test: 'Entities (columns)', before: 3.221 },
+	{ suite: 'receive', mode: 'native', test: 'Entities (AoS)', before: 4.143 },
+	{ suite: 'receive', mode: 'native', test: 'Entities (refilled)', before: 2.394 },
+	{ suite: 'receive', mode: 'native', test: 'Entities (view)', before: 1.161 },
+	{ suite: 'receive', mode: 'native', test: 'Entities (view+get)', before: 1.866 },
+	{ suite: 'receive', mode: 'native', test: 'Entities (columns)', before: 2.378 },
+	{ suite: 'fivearg', mode: 'interpreted', test: 'FiveArgs', before: 0.555 },
+	{ suite: 'fivearg', mode: 'native', test: 'FiveArgs', before: 0.275 },
+];
+
+const IMPROVEMENT_HIGHLIGHTS = [
+	'fivearg/native/FiveArgs',
+	'core/native/Numbers',
+	'core/native/Vectors',
+	'receive/interpreted/Entities (refilled)',
+	'core/native/Dict',
+	'core/interpreted/Dict',
+];
+
+// ---------------------------------------------------------------------------
 // Fragments and pages
 // ---------------------------------------------------------------------------
 
@@ -891,14 +982,18 @@ function main() {
 	ensureDir(path.join(SITE_DIR, 'src/data'));
 
 	// ---- data -----------------------------------------------------------
+	const baseline = buildBaseline();
+	const rivals = buildRivals();
+	const studio = buildStudio(readme, design);
 	const benchmarks = {
 		version,
 		repoUrl: REPO_URL,
 		workloads: WORKLOADS,
 		receiveModes: RECEIVE_MODES,
-		baseline: buildBaseline(),
-		rivals: buildRivals(),
-		studio: buildStudio(readme, design),
+		baseline,
+		rivals,
+		studio,
+		downloads: buildDownloads(version, baseline, studio, rivals),
 	};
 	const quickstart = buildQuickStart(readme);
 	const exampleFiles = buildExampleFiles(exampleReadme);
@@ -929,8 +1024,8 @@ function main() {
 	for (const f of BENCH_FRAGMENTS) {
 		const found = section(design, f.level, f.title);
 		assert(found.body.length > 0, `DESIGN.md: "${f.title}" is empty`);
-		// The page puts the heading at level 3, so its sub-headings belong at level 4.
-		fragments[f.id] = transform(found.body, { srcFile: 'docs/DESIGN.md', anchorBase: '/design/', shift: 3 - f.level });
+		// The history page puts the heading at level 2, so its sub-headings belong at level 3.
+		fragments[f.id] = transform(found.body, { srcFile: 'docs/DESIGN.md', anchorBase: '/design/', shift: 2 - f.level });
 	}
 	for (const [id, text] of Object.entries(fragments)) writeOut(path.join(fragmentsDir, `${id}.md`), text);
 
@@ -1002,20 +1097,62 @@ The four files that hold the game's logic, as they are in the repository.
 `;
 
 	const workloadList = benchmarks.workloads.map((w) => `- **${w.name}**: ${mdxEscape(w.description[0].toLowerCase() + w.description.slice(1))}`).join('\n');
-	const narrative = BENCH_FRAGMENTS.map((f) => `### ${f.title}\n\n<MdFragment id="${f.id}" />`).join('\n\n');
 	assert(benchmarking.includes('lune run benchmarks/throughput.luau') && benchmarking.includes('tools/studio/bench.py'), 'docs/BENCHMARKING.md no longer shows the benchmark commands');
+
+	// Lune medians now against the v0.2.0 checkpoints, computed from baseline.csv.
+	assert(V020_BASELINE.length === benchmarks.baseline.length, `v0.2.0 baseline has ${V020_BASELINE.length} rows, baseline.csv has ${benchmarks.baseline.length}`);
+	const compared = V020_BASELINE.map((c) => {
+		const row = benchmarks.baseline.find((r) => r.suite === c.suite && r.mode === c.mode && r.test === c.test);
+		assert(row, `baseline.csv has no ${c.suite} ${c.mode} ${c.test} row`);
+		const change = ((row.median_ms - c.before) / c.before) * 100;
+		const percent = `${change > 0 ? '+' : change < 0 ? '−' : ''}${Math.abs(change).toFixed(1)}%`;
+		return { key: `${c.suite}/${c.mode}/${c.test}`, ...c, now: row.median_ms, change, percent };
+	});
+	const comparedByKey = new Map(compared.map((c) => [c.key, c]));
+	const improvementRows = IMPROVEMENT_HIGHLIGHTS.map((key) => {
+		const c = comparedByKey.get(key);
+		assert(c, `Missing v0.2.0 improvement highlight ${key}`);
+		return `|${c.test}|${c.mode}|${c.before.toFixed(3)}|${c.now.toFixed(3)}|${c.percent}|`;
+	}).join('\n');
+
+	const slower = compared.filter((c) => c.change > 0);
+	let improvementSummary;
+	if (slower.length === 0) {
+		improvementSummary = `Six highlighted rows of ${compared.length}; all ${compared.length} rows are faster than v0.2.0.`;
+	} else {
+		const minSlow = Math.min(...slower.map((c) => c.change)).toFixed(1);
+		const maxSlow = Math.max(...slower.map((c) => c.change)).toFixed(1);
+		const allSameMode = slower.every((c) => c.mode === slower[0].mode);
+		const modeLabel = allSameMode ? `${slower[0].mode} rows` : 'rows';
+		const names = slower.map((c) => (allSameMode ? c.test : `${c.test} (${c.mode})`)).join(', ');
+		const range = minSlow === maxSlow ? `${minSlow}%` : `${minSlow}% to ${maxSlow}%`;
+		improvementSummary = `Six highlighted rows of ${compared.length}; ${slower.length} ${modeLabel} (${names}) are ${range} slower.`;
+	}
+
+	const heavyEntry = (testName, label) => {
+		const w = benchmarks.studio.heavyStress.find((s) => s.test === testName);
+		assert(w, `Studio 4x load has no ${testName} workload`);
+		const e = w.entries.find((item) => (label === 'Celer' ? item.isCurrent : item.label === label));
+		assert(e, `Studio 4x ${testName} has no ${label} entry`);
+		return e;
+	};
+	const heavyBooleansCeler = heavyEntry('Booleans', 'Celer');
+	const heavyBooleansQn2 = heavyEntry('Booleans', 'QuickNet²');
+	const heavyNumbersCeler = heavyEntry('Numbers', 'Celer');
+	const heavyNumbersQn2 = heavyEntry('Numbers', 'QuickNet²');
+
 	mdx.benchmarks = `${frontmatter({
 		title: 'Benchmarks',
 		description: "Celer's throughput in Roblox Studio and under Lune, against other Roblox networking libraries.",
 		toc: { min: 2, max: 3 },
 	})}
-import MdFragment from '../../components/MdFragment.astro';
 import StudioBenchmarks from '../../components/StudioBenchmarks.astro';
 import BenchmarkExplorer from '../../components/BenchmarkExplorer.astro';
 import ReceiveModesExplorer from '../../components/ReceiveModesExplorer.astro';
+import CsvDownloads from '../../components/CsvDownloads.astro';
 import benchmarks from '../../data/benchmarks.json';
 
-How fast Celer is, where the frame goes, and what was tried and dropped. The numbers come from \`benchmarks/results/\` and from the Studio sessions recorded in the [design notes](/design/#studio-results).
+How fast Celer ${version} is, measured in Roblox Studio and under Lune. The numbers come from \`benchmarks/results/\`. Earlier sessions, per-release studies and rejected experiments are in [Benchmark history](/benchmark-history/); the methods are in the [design notes](/design/#studio-results).
 
 ## Six workloads
 
@@ -1039,11 +1176,19 @@ ${workloadList}
 
 <BenchmarkExplorer data={benchmarks} section="rivals" />
 
-## Studio analysis, recent optimizations, and rejected ideas
+## How Celer improved
 
-The long form of every study is in the [design notes](/design/).
+Median milliseconds a frame under Lune, v0.2.0 against v${version}. Lower is better. ${improvementSummary}
 
-${narrative}
+|Workload|Mode|v0.2.0 ms|v${version} ms|Change|
+|---|---|---:|---:|---:|
+${improvementRows}
+
+In the v${benchmarks.studio.celerVersion} Studio session at four times the load, Celer ran Booleans at ${heavyBooleansCeler.medianFps} FPS against ${heavyBooleansQn2.medianFps} for QuickNet², and Numbers at ${heavyNumbersCeler.medianFps} against ${heavyNumbersQn2.medianFps}. v0.3.1 also hardened \`Data.Any\`: the heap a nested-list decode of 8,384 bytes allocates fell from 3,962.2 KB to 0.0 KB, and native delivery of paired \`Data.Any\` workloads takes 5.2% to 36.8% less time. [Benchmark history](/benchmark-history/) has each release's full study.
+
+## Download raw CSVs
+
+<CsvDownloads data={benchmarks} />
 
 ## Run them yourself
 
@@ -1054,6 +1199,19 @@ python tools/studio/bench.py --libs all --runs 3 --rounds 4 --csv build/studio.c
 \`\`\`
 
 [How to compare against other libraries in Studio](${BLOB_URL}docs/BENCHMARKING.md)
+`;
+
+	const history = BENCH_FRAGMENTS.map((f) => `## ${f.title}\n\n<MdFragment id="${f.id}" />`).join('\n\n');
+	mdx['benchmark-history'] = `${frontmatter({
+		title: 'Benchmark history',
+		description: 'Earlier Studio analyses, per-release optimization studies, and rejected benchmark experiments.',
+		toc: { min: 2, max: 3 },
+	})}
+import MdFragment from '../../components/MdFragment.astro';
+
+What was measured earlier, what each release changed, and what was tried and dropped. The current numbers are on [Benchmarks](/benchmarks/); the long form of every study is in the [design notes](/design/).
+
+${history}
 `;
 
 	for (const [name, text] of Object.entries(mdx)) {

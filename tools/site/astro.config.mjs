@@ -62,6 +62,7 @@ export default defineConfig({
 					label: 'Internals & Data',
 					items: [
 						{ label: 'Benchmarks', slug: 'benchmarks' },
+						{ label: 'Benchmark history', slug: 'benchmark-history' },
 						{ label: 'Design', slug: 'design' },
 						{ label: 'Changelog', slug: 'changelog' },
 					],

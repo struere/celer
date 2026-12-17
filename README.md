@@ -265,7 +265,7 @@ npm run dev     # local dev preview
 
 The pages and chart datasets come from this README, `docs/`,
 `examples/player-state/`, `CHANGELOG.md`, and
-`benchmarks/results/{baseline,rivals}.csv`.
+`benchmarks/results/{baseline,rivals,studio-core,studio-4x}.csv`.
 
 ## License
 

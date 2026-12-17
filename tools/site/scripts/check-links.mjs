@@ -24,6 +24,7 @@ const EXPECTED_ROUTES = [
 	'upgrading/index.html',
 	'api/index.html',
 	'benchmarks/index.html',
+	'benchmark-history/index.html',
 	'design/index.html',
 	'changelog/index.html',
 ];
