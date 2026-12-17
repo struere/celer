@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.2 - 2026-12-17
 
 No wire format or schema hash changes; servers and clients can upgrade independently.
 
@@ -13,6 +13,7 @@ No wire format or schema hash changes; servers and clients can upgrade independe
 
 - **Type checks need luau-lsp 1.71.0** (`rokit.toml`, `.gitlab-ci.yml`, `tools/typecheck.luau`), which knows the two vector functions; `tools/typecheck.luau` keeps the old type solver with `--flag:LuauSolverV2=false`.
 - **Probe logging:** `benchmarks/throughput.luau` prints every probe choice with its timings for each mode, and `tools/studio/bench.py` writes the Studio probe's choices to `probe.json` before a run.
+- **Lune baseline re-recorded for 0.3.2 (`benchmarks/results/baseline.csv`):** Lune has no vector builtins, so only the native `u8` decoder changed there. Against the 0.3.1 file most rows read `1-4%` slower, but 0.3.1 measured again in the same pinned session read the same: against it, 0.3.2 is within `±1%` on most rows and faster on native `Numbers` (`-4.4%`, decode `-7.5%`). The shift is the machine, not the release.
 
 ## 0.3.1 - 2026-12-16
 

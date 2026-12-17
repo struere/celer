@@ -59,8 +59,8 @@ lune run tools/schema_check.luau --server examples/player-state/shared/Declarati
 
 ```text
 Celer schema check: can this client use this server?
-  server  examples/player-state/shared/Declarations.luau (Celer 0.3.1, source ed18af4d1e9c)
-  client  examples/player-state/old-client/Declarations.luau (Celer 0.3.1, source ed18af4d1e9c)
+  server  examples/player-state/shared/Declarations.luau (Celer 0.3.2, source 54982f096b28)
+  client  examples/player-state/old-client/Declarations.luau (Celer 0.3.2, source 54982f096b28)
 
 INCOMPATIBLE  Chat
     declaration: server missing
