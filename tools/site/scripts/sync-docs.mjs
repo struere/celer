@@ -27,10 +27,10 @@ const BLOB_URL = `${REPO_URL}/-/blob/main/`;
 const TREE_URL = `${REPO_URL}/-/tree/main/`;
 const VERBOSE = process.argv.includes('--verbose');
 
-// The release the multi-library CSV was recorded for (rivals.csv has no version column).
-const RIVALS_VERSION = '0.2.2';
-// The Celer version of the Studio session in the README's Performance table.
-const STUDIO_VERSION = '0.1.2';
+// Nothing about a release is written down here. The Studio session's date and
+// version come from the "### <date> session (v<version>)" heading in
+// docs/DESIGN.md, and the multi-library run's from benchmarks/results/rivals.meta.json.
+const SESSION_HEADING = /^(\d{1,2} \w+ \d{4}) session \(v(\d+\.\d+\.\d+)\)$/;
 
 // ---------------------------------------------------------------------------
 // Small utilities
@@ -509,7 +509,25 @@ function buildBaseline() {
 	return baseline;
 }
 
+/** benchmarks/results/rivals.meta.json: { version, date, luneblox }, written when rivals.csv is recorded. */
+function readRivalsMeta() {
+	let meta;
+	try {
+		meta = JSON.parse(readText('benchmarks/results/rivals.meta.json'));
+	} catch (error) {
+		fail(`benchmarks/results/rivals.meta.json: ${error instanceof Error ? error.message : error}`);
+	}
+	assert(meta && typeof meta === 'object' && !Array.isArray(meta), 'rivals.meta.json is not an object');
+	const keys = Object.keys(meta).sort().join(',');
+	assert(keys === 'date,luneblox,version', `rivals.meta.json: expected exactly version, date and luneblox, found ${keys}`);
+	assert(/^\d+\.\d+\.\d+$/.test(meta.version), `rivals.meta.json: version "${meta.version}" is not x.y.z`);
+	assert(/^\d{1,2} \w+ \d{4}$/.test(meta.date), `rivals.meta.json: date "${meta.date}" is not like "17 December 2026"`);
+	assert(/^\d+\.\d+\.\d+$/.test(meta.luneblox), `rivals.meta.json: luneblox "${meta.luneblox}" is not x.y.z`);
+	return { version: meta.version, date: meta.date, luneblox: meta.luneblox };
+}
+
 function buildRivals() {
+	const meta = readRivalsMeta();
 	const rows = parseCsv(readText('benchmarks/results/rivals.csv'), 'rivals.csv');
 	const numeric = ['rounds', 'frames', 'fire_ms', 'fire_p99', 'flush_ms', 'flush_p99', 'decode_ms', 'decode_p99', 'total_ms', 'total_p99', 'fps', 'bytes_per_msg', 'zstd_bytes_per_msg'];
 	const out = rows.map((r, n) => {
@@ -527,6 +545,13 @@ function buildRivals() {
 
 	const ok = out.filter((r) => r.status === 'ok');
 	assert(ok.length > 0, 'rivals.csv has no ok rows');
+	// A row that ran must have returned the data it was sent; only ByteNet's Dict and Strings are skipped.
+	for (const r of ok) assert(r.same === 'ok', `rivals.csv: ${r.lib} (${r.mode}) ${r.test} is ok but Same is "${r.same}"`);
+	const skipped = out.filter((r) => r.status !== 'ok');
+	assert(
+		skipped.length === 4 && skipped.every((r) => r.status === 'skip' && r.lib === 'ByteNet' && (r.test === 'Dict' || r.test === 'Strings')),
+		`rivals.csv: expected exactly the 4 ByteNet Dict and Strings rows to be skipped, found ${skipped.map((r) => `${r.lib} ${r.mode} ${r.test} (${r.status})`).join(', ') || 'none'}`
+	);
 	const rounds = new Set(ok.map((r) => r.rounds));
 	const frames = new Set(ok.map((r) => r.frames));
 	assert(rounds.size === 1, `rivals.csv: rounds differ between ok rows (${[...rounds].join(', ')})`);
@@ -548,6 +573,9 @@ function buildRivals() {
 	}
 
 	return {
+		version: meta.version,
+		date: meta.date,
+		luneblox: meta.luneblox,
 		rounds: [...rounds][0],
 		frames: [...frames][0],
 		totalLibs: ids.length,
@@ -578,20 +606,39 @@ function markdownTable(markdown, what) {
 	return { header, rows };
 }
 
-/** "**111** (109.0)" -> { median: 111, mean: 109 }; "212" -> { median: 212 } */
+/**
+ * One table cell: "**111** (109.0)" -> { median: 111, mean: 109 }, "212" -> { median: 212 }, and
+ * "107 (103.5) `[88..110]`" -> { median: 107, mean: 103.5, minFps: 88, maxFps: 110 }.
+ * A field the cell does not carry is undefined.
+ */
 function medianMean(cell, what) {
-	const m = /^\**\s*([\d.,]+)\s*\**(?:\s*\(\s*([\d.,]+)\s*\))?$/.exec(cell.trim());
-	assert(m, `${what}: cannot read "${cell}" as a median or "median (mean)"`);
-	return { median: num(m[1], what), mean: m[2] === undefined ? undefined : num(m[2], what) };
+	const m = /^\**\s*([\d.,]+)\s*\**(?:\s*\(\s*([\d.,]+)\s*\))?(?:\s*`?\[\s*([\d.,]+)\s*\.\.\s*([\d.,]+)\s*\]`?)?$/.exec(cell.trim());
+	assert(m, `${what}: cannot read "${cell}" as "median", "median (mean)" or "median (mean) [min..max]"`);
+	const read = (text) => (text === undefined ? undefined : num(text, what));
+	const out = { median: num(m[1], what), mean: read(m[2]), minFps: read(m[3]), maxFps: read(m[4]) };
+	if (out.minFps !== undefined) assert(out.minFps <= out.median && out.median <= out.maxFps, `${what}: "${cell}" has a median outside its range`);
+	return out;
 }
 
-function runList(text, what) {
+function runList(text, what, count) {
 	const runs = text.split(',').map((t) => num(t.trim(), what));
-	assert(runs.length === 10, `${what}: expected 10 runs, found ${runs.length}`);
+	assert(runs.length === count, `${what}: expected ${count} runs, found ${runs.length}`);
 	return runs;
 }
 
 function buildStudio(readme, design) {
+	// The session is the one "### <date> session (v<version>)" heading of "## Studio results".
+	const studioResults = section(design, 2, 'Studio results', 'DESIGN.md Studio results').body;
+	const sessions = headingsOf(studioResults.split('\n')).filter((h) => h.level === 3 && SESSION_HEADING.test(h.text));
+	assert(sessions.length === 1, `DESIGN.md Studio results: expected exactly one "### <date> session (v<version>)" heading, found ${sessions.length}`);
+	const [, date, celerVersion] = SESSION_HEADING.exec(sessions[0].text);
+	const session = section(studioResults, 3, sessions[0].text, 'DESIGN.md Studio session').body;
+	const flat = session.replace(/\s+/g, ' ');
+
+	const intro = /(\d+)-run Studio session \((\d+) rounds each, (\d+) messages a frame/.exec(flat);
+	assert(intro, `DESIGN.md ${date} session: the intro must say "<n>-run Studio session (<n> rounds each, <n> messages a frame"`);
+	const [runCount, rounds, firesPerFrame] = intro.slice(1).map(Number);
+
 	// The README table is what the site shows; DESIGN.md holds the runs behind it.
 	const perf = section(readme, 2, 'Performance', 'README Performance').body;
 	const noteLines = [];
@@ -605,41 +652,48 @@ function buildStudio(readme, design) {
 	}
 	const sessionNote = plainText(noteLines.join(' '));
 	assert(/session/.test(sessionNote) && /Studio/.test(sessionNote), 'README Performance: the session note is missing');
+	const noted = /(\d{1,2} \w+ \d{4}), Celer (\d+\.\d+\.\d+)/.exec(sessionNote);
+	assert(noted, 'README Performance: the session note must give "(<date>, Celer <version>)"');
+	assert(noted[1] === date && noted[2] === celerVersion, `README Performance says ${noted[1]} / Celer ${noted[2]}, DESIGN.md says ${date} / v${celerVersion}`);
 
 	const readmeTable = markdownTable(perf, 'README Performance');
 	assert(readmeTable.header[0] === 'Test', 'README Performance table: first column is not "Test"');
 	const libraries = readmeTable.header.slice(1);
-	assert(libraries.length === 4 && libraries.at(-1) === 'Celer', `README Performance table: unexpected libraries ${libraries.join(', ')}`);
+	const readmeCeler = /^Celer(?: (\d[\d.]*))?$/.exec(libraries.at(-1) ?? '');
+	assert(libraries.length === 4 && readmeCeler, `README Performance table: unexpected libraries ${libraries.join(', ')}`);
+	assert(readmeCeler[1] === undefined || readmeCeler[1] === celerVersion, `README Performance table says Celer ${readmeCeler[1]}, the session is ${celerVersion}`);
 	assert(readmeTable.rows.length === WORKLOADS.length, `README Performance table: expected ${WORKLOADS.length} rows, found ${readmeTable.rows.length}`);
 	const readmeRows = new Map(readmeTable.rows.map((r) => [r[0], r.slice(1)]));
 	for (const w of WORKLOADS) assert(readmeRows.has(w.name), `README Performance table has no ${w.name} row`);
 
 	// DESIGN.md: the same session with means, then every Celer run.
-	const session = section(design, 3, (t) => t.startsWith('9 December 2026 session'), '9 December 2026 session').body;
-	const designTable = markdownTable(session, 'DESIGN.md 9 December session');
-	assert(designTable.header.length === libraries.length + 1, 'DESIGN.md 9 December table has different libraries than the README table');
+	const designTable = markdownTable(session, `DESIGN.md ${date} session`);
+	assert(designTable.header.length === libraries.length + 1, `DESIGN.md ${date} table has different libraries than the README table`);
+	assert(designTable.header.at(-1) === `Celer ${celerVersion}`, `DESIGN.md ${date} table: the last column is "${designTable.header.at(-1)}", expected "Celer ${celerVersion}"`);
 	const designRows = new Map(designTable.rows.map((r) => [r[0], r.slice(1)]));
 
-	const flat = session.replace(/\s+/g, ' ');
 	const runsMatch = /Every Celer run: (.*?)\. Every QuickNet² run: (.*?)\.(?: |$)/.exec(flat);
-	assert(runsMatch, 'DESIGN.md 9 December session: the "Every Celer run" paragraph is missing');
+	assert(runsMatch, `DESIGN.md ${date} session: the "Every Celer run" paragraph is missing`);
 	const perTest = (text, what) => {
 		const map = new Map();
 		for (const part of text.split(';')) {
 			const m = /^\s*(\w+) (.+)$/.exec(part);
 			assert(m, `${what}: cannot read "${part}"`);
-			map.set(m[1], runList(m[2], `${what} ${m[1]}`));
+			map.set(m[1], runList(m[2], `${what} ${m[1]}`, runCount));
 		}
 		return map;
 	};
 	const celerRuns = perTest(runsMatch[1], 'Every Celer run');
 	const quicknet2Runs = perTest(runsMatch[2], 'Every QuickNet² run');
-	for (const w of WORKLOADS) assert(celerRuns.has(w.name), `DESIGN.md has no Celer runs for ${w.name}`);
+	for (const w of WORKLOADS) {
+		assert(celerRuns.has(w.name), `DESIGN.md has no Celer runs for ${w.name}`);
+		assert(quicknet2Runs.has(w.name), `DESIGN.md has no QuickNet² runs for ${w.name}`);
+	}
 
 	const workloads = WORKLOADS.map((w) => {
 		const readmeCells = readmeRows.get(w.name);
 		const designCells = designRows.get(w.name);
-		assert(designCells, `DESIGN.md 9 December table has no ${w.name} row`);
+		assert(designCells, `DESIGN.md ${date} table has no ${w.name} row`);
 		const entries = libraries.map((library, i) => {
 			const shortName = library.replace(/\s+\d[\d.]*$/, '');
 			const isCeler = shortName === 'Celer';
@@ -661,69 +715,49 @@ function buildStudio(readme, design) {
 		return { test: w.name, entries };
 	});
 
-	return { sessionNote, workloads, heavyStress: buildHeavyStress(design) };
+	const heavy = buildHeavyStress({ session, flat, perf, date, celerVersion, runCount, rounds });
+	return { sessionNote, celerVersion, date, runs: runCount, rounds, firesPerFrame, heavyFiresPerFrame: heavy.firesPerFrame, workloads, heavyStress: heavy.workloads };
 }
 
-function buildHeavyStress(design) {
-	// Numbers and Vectors at 1,000 messages a frame: a table of "median (mean)".
-	const session = section(design, 3, (t) => t.startsWith('9 December 2026 session'), '9 December 2026 session').body;
+const HEAVY_TESTS = ['Numbers', 'Vectors', 'Booleans'];
+
+function buildHeavyStress({ session, flat, perf, date, celerVersion, runCount, rounds }) {
+	// The "At 4× load" table: "median (mean) [min..max]" per library, one row per test.
 	const at = session.indexOf('At 4× load');
-	assert(at >= 0, 'DESIGN.md 9 December session: the 4× load table is missing');
+	assert(at >= 0, `DESIGN.md ${date} session: the 4× load table is missing`);
+	const head = /At 4× load \(`FiresPerFrame = (\d+)`, `(\d+)` rounds, (\d+) runs/.exec(flat.slice(flat.indexOf('At 4× load')));
+	assert(head, `DESIGN.md ${date} session: "At 4× load" must be followed by "(\`FiresPerFrame = <n>\`, \`<n>\` rounds, <n> runs"`);
+	const [firesPerFrame, heavyRounds, heavyRuns] = head.slice(1).map(Number);
+	assert(heavyRounds === rounds && heavyRuns === runCount, `DESIGN.md ${date} 4× load: ${heavyRuns} runs of ${heavyRounds} rounds, the session has ${runCount} of ${rounds}`);
+
 	const table = markdownTable(session.slice(at), 'DESIGN.md 4× load');
 	const cols = table.header.slice(1);
-	assert(cols.join('|') === 'Courier|QuickNet²|Celer 0.1.2', `DESIGN.md 4× table has unexpected libraries: ${cols.join(', ')}`);
-	const rowOf = (name) => {
-		const row = table.rows.find((r) => r[0] === name);
-		assert(row, `DESIGN.md 4× table has no ${name} row`);
-		return row.slice(1).map((cell, i) => ({ label: cols[i], ...medianMean(cell, `4× ${name} ${cols[i]}`) }));
-	};
-	// DESIGN.md records min and max only for the Celer 0.1.2 Booleans run, so the others are null.
-	const entry = (cell, isCeler, bounds) => ({
-		label: cell.label,
-		isCeler,
-		medianFps: cell.median,
-		meanFps: cell.mean,
-		minFps: bounds?.[0] ?? null,
-		maxFps: bounds?.[1] ?? null,
+	assert(cols.join('|') === `Courier|QuickNet|QuickNet²|Celer ${celerVersion}`, `DESIGN.md 4× table has unexpected libraries: ${cols.join(', ')}`);
+	assert(table.rows.map((r) => r[0]).join('|') === HEAVY_TESTS.join('|'), `DESIGN.md 4× table rows are ${table.rows.map((r) => r[0]).join(', ')}, expected ${HEAVY_TESTS.join(', ')}`);
+
+	const workloads = table.rows.map((row) => {
+		const test = row[0];
+		const entries = row.slice(1).map((cell, i) => {
+			const what = `4× ${test} ${cols[i]}`;
+			const c = medianMean(cell, what);
+			assert(c.mean !== undefined && c.minFps !== undefined, `${what}: "${cell}" needs a mean and a [min..max] range`);
+			const isCeler = cols[i].startsWith('Celer');
+			return { label: cols[i], isCeler, isCurrent: isCeler, medianFps: c.median, meanFps: c.mean, minFps: c.minFps, maxFps: c.maxFps };
+		});
+		assert(entries.some((e) => e.isCurrent), `4× ${test}: no Celer entry`);
+		return { test, title: test, scale: 4, entries };
 	});
-	const fromTable = (name) => rowOf(name).map((c) => entry(c, c.label.startsWith('Celer')));
 
-	// Booleans: the paragraph that records the 10-run 4× proof.
-	const flat = design.replace(/\s+/g, ' ');
-	const at4 = flat.indexOf('In a 10-run 4× `Booleans` Studio proof');
-	assert(at4 >= 0, 'DESIGN.md: the 4× Booleans proof is missing');
-	const text = flat.slice(at4, at4 + 900);
-	const read = (re, what) => {
-		const m = re.exec(text);
-		assert(m, `DESIGN.md 4× Booleans proof: cannot find ${what}`);
-		return m;
-	};
-	const celer = read(/`Celer`\s+reached \*\*([\d.]+)\*\* median \/ \*\*([\d.]+)\*\* mean FPS \(`\[(\d+)\.\.(\d+)\]`/, 'Celer 0.1.2');
-	const v011 = read(/`Celer v0\.1\.1` \(\*\*([\d.]+)\*\* \/ `([\d.]+)`/, 'Celer v0.1.1');
-	const qn2 = read(/`QuickNet²` \(\*\*([\d.]+)\*\* \/ `([\d.]+)`/, 'QuickNet²');
-	const courier = read(/`Courier` \(\*\*([\d.]+)\*\* \/ `([\d.]+)`/, 'Courier');
-	const qn = read(/`QuickNet` \(\*\*([\d.]+)\*\* \/ `([\d.]+)`/, 'QuickNet');
-	const booleans = [
-		entry({ label: 'Celer 0.1.2', median: num(celer[1], 'Celer'), mean: num(celer[2], 'Celer') }, true, [num(celer[3], 'min'), num(celer[4], 'max')]),
-		entry({ label: 'Celer 0.1.1', median: num(v011[1], 'v0.1.1'), mean: num(v011[2], 'v0.1.1') }, true),
-		entry({ label: 'QuickNet²', median: num(qn2[1], 'QuickNet²'), mean: num(qn2[2], 'QuickNet²') }, false),
-		entry({ label: 'Courier', median: num(courier[1], 'Courier'), mean: num(courier[2], 'Courier') }, false),
-		entry({ label: 'QuickNet', median: num(qn[1], 'QuickNet'), mean: num(qn[2], 'QuickNet') }, false),
-	];
-
-	const result = [
-		{ title: `Numbers (${STUDIO_VERSION}, 9 Dec — 1,000/fr)`, scale: 4, entries: fromTable('Numbers') },
-		{ title: `Vectors (${STUDIO_VERSION}, 9 Dec — 1,000/fr)`, scale: 4, entries: fromTable('Vectors') },
-		{ title: `Booleans (${STUDIO_VERSION}, Dec — 1,000/fr)`, scale: 4, entries: booleans },
-	];
-	for (const w of result) {
-		assert(w.entries.some((e) => e.isCeler), `${w.title}: no Celer entry`);
-		for (const e of w.entries) assert(Number.isFinite(e.medianFps) && Number.isFinite(e.meanFps), `${w.title} ${e.label}: missing median or mean`);
+	// The README sentence quotes the same headline numbers; they must agree with the table.
+	const prose = perf.replace(/\s+/g, ' ');
+	for (const w of workloads) {
+		const m = new RegExp(`\`${w.test}\` at (?:\\*\\*([\\d.]+)\\*\\*|\`([\\d.]+)\`) FPS \\(\`([\\d.]+)\` mean\\)`).exec(prose);
+		assert(m, `README Performance: the 4× ${w.test} sentence must read "\`${w.test}\` at **<median>** FPS (\`<mean>\` mean)"`);
+		const celer = w.entries.find((e) => e.isCurrent);
+		const [shownMedian, shownMean] = [Number(m[1] ?? m[2]), Number(m[3])];
+		assert(shownMedian === celer.medianFps && shownMean === celer.meanFps, `README says 4× ${w.test} is ${shownMedian} (${shownMean}), DESIGN.md says ${celer.medianFps} (${celer.meanFps})`);
 	}
-	// The README sentence quotes the same headline numbers; they must agree.
-	const celerNumbers = result[0].entries.find((e) => e.isCeler);
-	assert(celerNumbers.medianFps === 102.5 && celerNumbers.meanFps === 101.1, 'DESIGN.md 4× Numbers no longer reads 102.5 (101.1); check the README text too');
-	return result;
+	return { firesPerFrame, workloads };
 }
 
 // ---------------------------------------------------------------------------
@@ -989,7 +1023,7 @@ Every benchmark sends the six payloads of Courier's throughput bench, 250 messag
 
 ${workloadList}
 
-## In Roblox Studio (${STUDIO_VERSION})
+## In Roblox Studio (${benchmarks.studio.celerVersion})
 
 <StudioBenchmarks data={benchmarks} />
 
@@ -1001,7 +1035,7 @@ ${workloadList}
 
 <ReceiveModesExplorer data={benchmarks} />
 
-## Multi-library benchmark (LuneBlox, v${RIVALS_VERSION})
+## Against ${benchmarks.rivals.serializedCount - 1} other libraries (${benchmarks.rivals.version})
 
 <BenchmarkExplorer data={benchmarks} section="rivals" />
 

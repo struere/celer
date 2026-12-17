@@ -30,7 +30,7 @@ const describeRuns = (e: StudioEntry) => {
 	const range = spread(e);
 	return range
 		? `${fps(range.min)} to ${fps(range.max)} FPS, ${e.runs.length} runs`
-		: 'median of 10 runs';
+		: `median of ${studio.runs} runs`;
 };
 
 const workloads = studio.workloads.map((w) => ({ ...w, entries: fastestFirst(w.entries) }));
@@ -40,35 +40,26 @@ const libraries = [...(studio.workloads[0]?.entries ?? [])]
 const hasRuns = workloads.some((w) => w.entries.some((e) => e.runs.length > 1));
 
 // The three loads share a scale, so their panels can be compared with each other.
-// The generated data leaves a minimum or maximum empty where the notes do not give one.
-const known = (n: number | null | undefined): n is number => typeof n === 'number' && Number.isFinite(n);
-const stress = studio.heavyStress.map((w) => {
-	const entries = fastestFirst(w.entries);
-	const current = entries.find((e) => e.isCeler);
-	return {
-		title: w.title.replace(' — ', ', '),
-		entries: entries.map((e) => ({
-			...e,
-			// An older Celer can be in the list; only the faster, current one is highlighted.
-			isCurrent: e === current,
-			range: known(e.minFps) && known(e.maxFps) ? { min: e.minFps, max: e.maxFps } : undefined,
-		})),
-	};
-});
-const stressPeak = Math.max(1, ...stress.flatMap((w) => w.entries.map((e) => e.range?.max ?? e.medianFps)));
+// Every entry carries the lowest and highest run, and `isCurrent` marks this release's Celer.
+const stress = studio.heavyStress.map((w) => ({
+	title: w.title,
+	entries: fastestFirst(w.entries).map((e) => ({ ...e, range: { min: e.minFps, max: e.maxFps } })),
+}));
+const fires = studio.heavyFiresPerFrame.toLocaleString('en-US');
+const stressPeak = Math.max(1, ...stress.flatMap((w) => w.entries.map((e) => e.range.max)));
 const stressScale = Math.ceil(stressPeak / 20) * 20;
 ---
 
 <div class="cx studio not-content">
 	<div class="cx-frame">
 		<div class="cx-body">
-			<p class="cx-title">Frames per second in Roblox Studio, Celer 0.1.2</p>
+			<p class="cx-title">Frames per second in Roblox Studio, Celer {studio.celerVersion}</p>
 			<p class="cx-note">
-				Higher is better; 240 FPS cap, the right edge of each chart. 250 messages a frame.
+				Higher is better; 240 FPS cap, the right edge of each chart. {studio.firesPerFrame} messages a frame.
 				{hasRuns && 'Where every run was published, a line spans the lowest to the highest.'}
 			</p>
 			<div class="cx-legend">
-				<span><i class="cx-c1"></i>Celer 0.1.2</span>
+				<span><i class="cx-c1"></i>Celer {studio.celerVersion}</span>
 				<span><i class="cx-rest"></i>Other libraries</span>
 			</div>
 			<div class="groups">
@@ -145,10 +136,10 @@ const stressScale = Math.ceil(stressPeak / 20) * 20;
 		stress.length > 0 && (
 			<div class="cx-frame">
 				<div class="cx-body">
-					<p class="cx-title">Four times the load, Celer 0.1.2</p>
+					<p class="cx-title">Four times the load, Celer {studio.celerVersion}</p>
 					<p class="cx-note">
-						1,000 messages a frame, which keeps every library below the cap. Higher is better. Bars
-						are the median of 10 runs; a line spans the lowest to the highest where both are known.
+						{fires} messages a frame, which keeps every library below the cap. Higher is better. Bars
+						are the median of {studio.runs} runs; a line spans the lowest to the highest run.
 					</p>
 					<div class="groups stress" style={`--cx-ticks:${TICKS}`}>
 						{stress.map((w) => (
@@ -163,7 +154,7 @@ const stressScale = Math.ceil(stressPeak / 20) * 20;
 													class:list={['cx-fill', e.isCurrent ? 'cx-c1' : 'cx-rest']}
 													style={share(e.medianFps, stressScale)}
 												/>
-												{e.range && <span class="span" style={line(e.range, stressScale)} />}
+												<span class="span" style={line(e.range, stressScale)} />
 											</span>
 											<span class="cx-value">{fps(e.medianFps)}</span>
 										</div>
@@ -176,7 +167,7 @@ const stressScale = Math.ceil(stressPeak / 20) * 20;
 				<div class="cx-body table">
 					<div class="cx-scroll" tabindex="0" role="region" aria-label="Results under four times the load">
 						<table>
-							<caption>FPS at 1,000 messages a frame</caption>
+							<caption>FPS at {fires} messages a frame</caption>
 							<thead>
 								<tr>
 									{['Test', 'Library', 'Min', 'Median', 'Mean', 'Max'].map((label) => (
@@ -192,10 +183,10 @@ const stressScale = Math.ceil(stressPeak / 20) * 20;
 												<span class:list={[{ 'sr-only': i > 0 }]}>{w.title}</span>
 											</th>
 											<td>{e.label}</td>
-											<td>{e.range ? fps(e.range.min) : '–'}</td>
+											<td>{fps(e.range.min)}</td>
 											<td>{fps(e.medianFps)}</td>
 											<td>{e.meanFps.toFixed(1)}</td>
-											<td>{e.range ? fps(e.range.max) : '–'}</td>
+											<td>{fps(e.range.max)}</td>
 										</tr>
 									))
 								)}

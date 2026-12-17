@@ -135,29 +135,29 @@ Check these when you switch:
 ## Performance
 
 Courier's throughput bench in Roblox Studio, FPS, median of 10 runs in one
-session (9 December 2026, Celer `0.1.2`), higher is better. Studio caps at 240
+session (17 December 2026, Celer `0.3.1`), higher is better. Studio caps at 240
 and the bench counts in steps of 4.
 
 |Test|Courier|QuickNet|QuickNet² 0.6.2|Celer|
 |---|---|---|---|---|
-|Booleans|220|202|216|212|
-|Dict|97|96|98|111|
-|Entities|175|140|164|168|
-|Numbers|192|192|212|212|
-|Strings|58.5|56|67|71.5|
-|Vectors|220|224|226|228|
+|Booleans|220|210|216|226|
+|Dict|96|99|104|113|
+|Entities|176|142|160.5|165|
+|Numbers|202.5|194.5|208.5|220|
+|Strings|56|62|72|76|
+|Vectors|224|218|222|218|
 
-Celer wins Dict (+13 median over QuickNet², 95% CI `[+7.2, +13.7]` on the mean)
-and Strings (+4.5), beats QuickNet² on Entities (+4), and ties QuickNet² on
-Numbers (212 each, with 0 vs 1,024 bytes per message client allocation), Vectors
-(at the 240 cap) and Booleans (within run-to-run noise of about 9%). Courier
-leads Entities by 7 and Booleans by 8 because its generated code writes literal
-field names into bytecode. Under 4× load (1,000 messages a frame, 10 Studio
-runs), Celer leads `Numbers` at **102.5** FPS (`101.1` mean) vs QuickNet² `89`
-and Courier `64`, a gap that is a tie at 250 messages, and `Vectors` is a tie
-within noise (Celer `136`, QuickNet² `140`, Courier `131`). At 4× `Booleans`
-load, Celer `0.1.2` led at **86** FPS (`84.3` mean) vs Celer `0.1.1` `81`,
-QuickNet² `74`, Courier `74`, and QuickNet `54` in an earlier session. Every run
+Celer wins Dict (+10.6 mean over QuickNet², 95% CI `[+8.2, +13.0]`), Strings
+(+4.8, `[+2.0, +7.6]`) and Numbers (+7.7, `[+3.0, +12.1]`) over both QuickNet²
+and Courier, and beats QuickNet² on Entities (+5.2, `[+3.4, +7.1]`). Booleans
+and Vectors are ties near the 240 cap (Booleans `+7.5 [-0.5, +15.4]`, Vectors
+`-5.3 [-12.8, +2.7]` against QuickNet²), with 0 vs 1,024 bytes per message
+client allocation on Numbers. Courier leads Entities by 9.8 (`[8.1, 11.5]`)
+because its generated code writes literal field names into bytecode. Under 4×
+load (1,000 messages a frame, 10 Studio runs), Celer leads `Numbers` at **107**
+FPS (`103.5` mean) vs QuickNet² `93.5` and Courier `64`, and `Booleans` at **100**
+FPS (`99.3` mean) vs QuickNet² `87` and Courier `83`, while `Vectors` at `169`
+FPS (`168.5` mean) trails QuickNet² `188.5` and leads Courier `135`. Every run
 and the measurements behind this are in
 [docs/DESIGN.md](docs/DESIGN.md#studio-results).
 
@@ -168,21 +168,28 @@ Headless comparison of Celer against 18 networking libraries (`Courier`, `QuickN
 `Packet`, `Warp`, `Satset`, `BitNet`, `Lync`, `PakNet`, `Squash`, `VoidSentryUltimate`,
 plus raw `Roblox` excluded from CPU ranks because headless `FireServer` skips engine
 serialization), `250` payloads/frame on `luneblox 0.10.13` (i7-12700F P-cores,
-median ms/frame across 3 rounds, lower is better, `0%` loss, `Same` verified):
+median ms/frame across 3 rounds, lower is better, `0%` loss, `Same` verified,
+`v0.3.1`, 17 December 2026):
 
 | Test | Celer (interp / `@native`) | #1 Serialized (interp) | #1 Serialized (`@native`) | Celer B/msg (zstd) |
 |---|---|---|---|---:|
-| Booleans | **5.27 ms** / 2.28 ms | **Celer** (5.27) | QuickNet² (2.21) | 127 (127) |
-| Entities | 8.13 ms / 5.56 ms | Courier (5.26) | Courier (1.89) | 602 (602) |
-| Strings | **11.36 ms** / **10.31 ms** | **Celer** (11.36) | **Celer** (10.31) | 3298 (2112) |
-| Numbers | 2.57 ms / **1.63 ms** | QuickNet² (2.55) | **Celer** (1.63) | 1002 (1002) |
-| Dict | **10.35 ms** / **7.27 ms** | **Celer** (10.35) | **Celer** (7.27) | 2005 (1435) |
-| Vectors | 2.44 ms / **0.34 ms** | QuickNet² (2.36) | **Celer** (0.34) | 1202 (1067) |
+| Booleans | **5.17 ms** / 2.22 ms | **Celer** (5.17) | QuickNet² (2.11) | 127 (127) |
+| Entities | 7.83 ms / 5.35 ms | Courier (5.75) | Courier (1.89) | 602 (602) |
+| Strings | **11.39 ms** / 11.85 ms | **Celer** (11.39) | QuickNet² (10.04) | 3298 (2112) |
+| Numbers | 2.55 ms / **1.55 ms** | QuickNet² (2.49) | **Celer** (1.55) | 1002 (1002) |
+| Dict | **10.08 ms** / **7.10 ms** | **Celer** (10.08) | **Celer** (7.10) | 2005 (1435) |
+| Vectors | 2.45 ms / **0.35 ms** | QuickNet² (2.41) | **Celer** (0.35) | 1202 (1067) |
+
+Celer ranks among 17 serialized libraries on Dict and Strings (`ByteNet` skips
+both) and among 18 on the other workloads. `@native` Strings is `#4/17`
+(`11.85 ms`, behind QuickNet², NetRayCompile and Courier): its decode and load-probe
+timing is bimodal between processes, and a 7-round pinned diagnostic put Celer at
+`10.98 ms` against QuickNet² `10.60 ms`.
 
 All 19 libraries are also wired into `bench-courier.rbxl` in the benchmark suite
 for Studio runs via `python tools/studio/bench.py --libs all`. Complete per-library
 timings (`Fire`, `Flush`, `Decode`, `Total`, `FPS`, wire bytes) are in
-[docs/DESIGN.md](docs/DESIGN.md#hardening-runtime-stats-and-dispatchcodec-polish-16-december-2026) and
+[docs/DESIGN.md](docs/DESIGN.md#multi-library-headless-comparison-luneblox) and
 [benchmarks/results/rivals.csv](benchmarks/results/rivals.csv).
 
 ## Large struct arrays
@@ -194,7 +201,7 @@ full-Celer measurements):
 
 | Schema | ms/frame | What the listener gets |
 | --- | ---: | --- |
-| `{ Entity }` | 3.7 | a new array of new tables |
+| `{ Entity }` | 3.8 | a new array of new tables |
 | `Data.refilled({ Entity })` | 2.1 | the same tables, refilled: copy what you keep |
 | `Data.refilled({ Entity })` + `CompiledCodecs` | 1.0 | the same pooled tables with literal-key generated codecs (64 MB Lune) |
 | `Data.columns(Entity)` | 1.7 | one array per field (a different wire format) |

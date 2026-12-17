@@ -59,13 +59,16 @@ export interface StudioWorkload {
 export interface HeavyStressEntry {
 	label: string;
 	isCeler: boolean;
+	/** The Celer of the session the table records; the one that is highlighted. */
+	isCurrent: boolean;
 	medianFps: number;
 	meanFps: number;
-	minFps: number | null;
-	maxFps: number | null;
+	minFps: number;
+	maxFps: number;
 }
 
 export interface HeavyStressWorkload {
+	test: string;
 	title: string;
 	scale: number;
 	entries: HeavyStressEntry[];
@@ -89,6 +92,10 @@ export interface BenchmarksData {
 	receiveModes: ReceiveModeMeta[];
 	baseline: BaselineRow[];
 	rivals: {
+		/** The Celer release rivals.csv was recorded for (benchmarks/results/rivals.meta.json). */
+		version: string;
+		date: string;
+		luneblox: string;
 		rounds: number;
 		frames: number;
 		totalLibs: number;
@@ -98,6 +105,13 @@ export interface BenchmarksData {
 	};
 	studio: {
 		sessionNote: string;
+		/** Celer's version and the date of the Studio session in docs/DESIGN.md. */
+		celerVersion: string;
+		date: string;
+		runs: number;
+		rounds: number;
+		firesPerFrame: number;
+		heavyFiresPerFrame: number;
 		workloads: StudioWorkload[];
 		heavyStress: HeavyStressWorkload[];
 	};
