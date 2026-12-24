@@ -4,7 +4,7 @@ Celer is a runtime-schema networking library for Roblox: events and functions
 declared with Luau schemas, batched into one buffer per frame, with codecs
 built once per event when it is registered.
 
-Release: [v0.3.2](https://gitlab.com/adiont/iterum/celer/-/releases/v0.3.2) · [Docs & benchmarks](https://celer-03641a.gitlab.io/)
+Release: [v0.3.3](https://gitlab.com/adiont/iterum/celer/-/releases/v0.3.3) · [Docs & benchmarks](https://celer-03641a.gitlab.io/)
 
 ## Install
 
@@ -189,7 +189,7 @@ median ms/frame across 3 rounds, lower is better, `0%` loss, `Same` verified,
 
 Celer ranks among 17 serialized libraries on Dict and Strings (`ByteNet` skips
 both) and among 18 on the other workloads. The generated row is Celer with
-`Celer.Config.CompiledCodecs` set, as Courier and others also generate code; the
+`Celer.Config.CompiledCodecs` set (0.3.3's generator), as Courier and others also generate code; the
 default is `#4` on Entities. Identical code differs by about 4% between rows here, so
 `@native` Booleans and Strings are ties. Medians leave out most garbage collection
 pauses: by mean, generated Entities is `6.10` / `3.42 ms` against Courier's `6.71` /

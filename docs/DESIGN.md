@@ -897,7 +897,7 @@ libraries per workload, and `17` for Dict and Strings.
 
 **Celer (generated)** is a second entry for Celer, not a library, and takes no place in
 the ranks below. It is the same `src/` with `Celer.Config.CompiledCodecs` from the
-generator on `main` (literal rows, after `v0.3.2`), as Courier, Blink, Zap, BlinkBlox and
+generator released in `v0.3.3` (literal rows), as Courier, Blink, Zap, BlinkBlox and
 NetRay also run generated code. Only Entities holds a struct; in the other five tests it
 runs the same code as Celer, so the gap between the two there is this run's noise: about
 `4%` (native Dict).

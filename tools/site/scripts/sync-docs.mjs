@@ -777,10 +777,11 @@ function buildHeavyStress({ session, flat, perf, date, celerVersion, runCount, r
 	return { firesPerFrame, workloads };
 }
 
-// A Vectors-only Studio session of the current version, beside copies of the version
+// A Vectors-only Studio session of MAIN_VECTORS_VERSION, beside copies of the version
 // the full Studio session above measured. Optional: delete the CSV once a full
-// session of the current version replaces it.
+// session of that version or a later one replaces it.
 const MAIN_VECTORS_CSV = 'benchmarks/results/studio-vectors-4x.csv';
+const MAIN_VECTORS_VERSION = '0.3.2';
 const MAIN_VECTORS_LIBRARIES = [
 	{ name: 'Celer', design: 'Celer', page: 'Celer {version}', current: true },
 	{ name: 'QuickNetSquaredNew', design: 'QuickNet²', page: 'QuickNet²' },
@@ -790,9 +791,10 @@ const MAIN_VECTORS_LIBRARIES = [
 	{ name: 'QuickNet', design: 'QuickNet', page: 'QuickNet' },
 ];
 
-function buildStudioMain({ design, readme, changelog, release, version }) {
+function buildStudioMain({ design, readme, changelog, release }) {
+	const version = MAIN_VECTORS_VERSION;
 	if (!existsSync(path.join(ROOT, MAIN_VECTORS_CSV))) return null;
-	assert(release !== version, `The Studio session is already v${version}; delete ${MAIN_VECTORS_CSV}`);
+	assert(release.localeCompare(version, 'en', { numeric: true }) < 0, `The Studio session (v${release}) already covers v${version}; delete ${MAIN_VECTORS_CSV}`);
 	const heads = headingsOf(changelog.split('\n')).filter((h) => h.level === 2 && h.text.startsWith(`${version} - `));
 	assert(heads.length === 1, `CHANGELOG.md: expected one "## ${version} - ..." heading for ${MAIN_VECTORS_CSV}`);
 
@@ -849,6 +851,7 @@ function buildStudioMain({ design, readme, changelog, release, version }) {
 	assert(prose.includes(said), `README Performance must say "${said}"`);
 
 	return {
+		version,
 		firesPerFrame,
 		rounds,
 		runs: runIds.length,
@@ -956,7 +959,7 @@ function buildDownloads(version, baseline, studio, rivals, studioMain) {
 		specs.push({
 			filename: path.posix.basename(MAIN_VECTORS_CSV),
 			label: 'Roblox Studio, Vectors (4x stress)',
-			description: `${studioMain.firesPerFrame.toLocaleString('en-US')} msgs/frame, ${studioMain.runs} runs x ${studioMain.rounds} rounds of Vectors: v${version} beside two copies of v${studio.celerVersion} and 3 core libraries`,
+			description: `${studioMain.firesPerFrame.toLocaleString('en-US')} msgs/frame, ${studioMain.runs} runs x ${studioMain.rounds} rounds of Vectors: v${studioMain.version} beside two copies of v${studio.celerVersion} and 3 core libraries`,
 			expectRows: studioMain.entries.length * studioMain.runs,
 		});
 	}
@@ -1023,6 +1026,7 @@ const BENCH_FRAGMENTS = [
 	{ id: 'bench-v030', level: 2, title: 'Struct codegen, receive-mode, and hot-path optimizations (16 December 2026)' },
 	{ id: 'bench-v031', level: 2, title: 'Data.Any hardening and dynamic codec optimizations (16 December 2026)' },
 	{ id: 'bench-v032', level: 2, title: 'Vector3 fastcalls and the native `u8` decoder (17 December 2026)' },
+	{ id: 'bench-v033', level: 2, title: 'Generated rows from table literals (23 December 2026)' },
 ];
 
 const PAGES = {
@@ -1092,7 +1096,7 @@ function main() {
 	const baseline = buildBaseline();
 	const rivals = buildRivals();
 	const studio = buildStudio(readme, design);
-	const studioMain = buildStudioMain({ design, readme, changelog, release: studio.celerVersion, version });
+	const studioMain = buildStudioMain({ design, readme, changelog, release: studio.celerVersion });
 	const benchmarks = {
 		version,
 		repoUrl: REPO_URL,
@@ -1256,15 +1260,15 @@ The four files that hold the game's logic, as they are in the repository.
 		const signed = (x) => `${x >= 0 ? '+' : '−'}${Math.abs(x).toFixed(1)}`;
 		studioMainBlock = `
 
-### Vectors in ${version}
+### Vectors in ${studioMain.version}
 
-The tables above come from the ${benchmarks.studio.celerVersion} session. ${version} changes the Vector3 codecs, which now call \`buffer.writevectorf32x3\` and \`buffer.readvectorf32x3\` as builtin fastcalls where Studio 0.751 provides them (see the [changelog](${studioMain.changelogAnchor}) and the [design notes](${studioMain.designAnchor})); its other change, native \`u8\` decoding, does not run in Studio, which interprets. This is a separate ${studioMain.runs}-run session of Vectors at four times the load (${studioMain.firesPerFrame.toLocaleString('en-US')} messages a frame, ${studioMain.rounds} rounds), with two copies of the ${benchmarks.studio.celerVersion} code loaded beside ${version}. Frames per second, median (mean) and the range of runs, higher is better:
+The tables above come from the ${benchmarks.studio.celerVersion} session. ${studioMain.version} changes the Vector3 codecs, which now call \`buffer.writevectorf32x3\` and \`buffer.readvectorf32x3\` as builtin fastcalls where Studio 0.751 provides them (see the [changelog](${studioMain.changelogAnchor}) and the [design notes](${studioMain.designAnchor})); its other change, native \`u8\` decoding, does not run in Studio, which interprets. This is a separate ${studioMain.runs}-run session of Vectors at four times the load (${studioMain.firesPerFrame.toLocaleString('en-US')} messages a frame, ${studioMain.rounds} rounds), with two copies of the ${benchmarks.studio.celerVersion} code loaded beside ${studioMain.version}. Frames per second, median (mean) and the range of runs, higher is better:
 
 |Library|FPS|
 |---|---|
 ${rows}
 
-Paired by run, ${version} gains ${signed(studioMain.gains.release)} FPS on ${benchmarks.studio.celerVersion} and leads QuickNet² by ${signed(studioMain.gains.quicknet2)}. Six libraries load here instead of four, so every row sits lower than in the 4× table above.`;
+Paired by run, ${studioMain.version} gains ${signed(studioMain.gains.release)} FPS on ${benchmarks.studio.celerVersion} and leads QuickNet² by ${signed(studioMain.gains.quicknet2)}. Six libraries load here instead of four, so every row sits lower than in the 4× table above.`;
 	}
 
 	const heavyBooleansCeler = heavyEntry('Booleans', 'Celer');

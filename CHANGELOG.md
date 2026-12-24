@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.3.3 - 2026-12-24
 
-No change to `src/`, the wire format or schema hashes. Run `tools/gen_codecs.luau` again to get the faster decoders; modules it wrote before still work.
+No wire format or schema hash changes; servers and clients can upgrade independently. The runtime is 0.3.2's (only `Celer.VERSION` differs in `src/`), so the Lune baseline is not re-recorded. To get the faster decoders, run `tools/gen_codecs.luau` again; modules it wrote before still work.
 
 ### Performance
 
@@ -14,7 +14,7 @@ No change to `src/`, the wire format or schema hashes. Run `tools/gen_codecs.lua
 
 ### Documentation
 
-- **The 19-library LuneBlox comparison is re-recorded for 0.3.2 (24 December 2026):** `benchmarks/results/rivals.csv` gains a `CelerGenerated` entry (Celer with `Config.CompiledCodecs`, shown apart from the 19 libraries) and a `total_mean` column, since medians leave out most garbage collection pauses. The benchmarks page shows both. With generated codecs Celer has the lowest Entities median and mean in both modes; without them it is `#4` by median.
+- **The 19-library LuneBlox comparison is re-recorded (24 December 2026), with 0.3.2's runtime and this release's generator:** `benchmarks/results/rivals.csv` gains a `CelerGenerated` entry (Celer with `Config.CompiledCodecs`, shown apart from the 19 libraries) and a `total_mean` column, since medians leave out most garbage collection pauses. The benchmarks page shows both. With generated codecs Celer has the lowest Entities median and mean in both modes; without them it is `#4` by median.
 
 ## 0.3.2 - 2026-12-17
 
