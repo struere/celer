@@ -145,11 +145,13 @@ end
 -- is its name as a string.
 local function block(out: Writer, keys: { string }, text: string)
 	for part in string.gmatch(text, "([^\n]*)\n") do
-		part = string.gsub(part, "%.@(%d)", function(index: string): string
-			return access(keys[tonumber(index) :: number])
-		end)
-		part = string.gsub(part, "@Q(%d)", function(index: string): string
-			return quote(keys[tonumber(index) :: number])
+		-- In one pass, so that a field which is itself named "@Q1" is left alone.
+		part = string.gsub(part, "(%.?)@(Q?)(%d)", function(dot: string, name: string, index: string): string?
+			local key = keys[tonumber(index) :: number]
+			if name == "Q" then
+				return dot .. quote(key)
+			end
+			return if dot == "." then access(key) else nil
 		end)
 		line(out, part)
 	end

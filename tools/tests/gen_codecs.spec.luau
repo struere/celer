@@ -192,7 +192,7 @@ do
 		" "
 	)
 	local contextual = { "continue", "type", "export", "typeof", "self", "buf", "off", "template", "v", "o", "_", "__index" }
-	local strange = { "", " ", "a b", "a-b", "1", "é", "\0", "\n", "\r\n", "\t", "\127", "\255", '"', "'", "\\", "\\n", "%d", "{x}", "`", "]]", "--" }
+	local strange = { "", " ", "a b", "a-b", "1", "é", "\0", "\n", "\r\n", "\t", "\127", "\255", '"', "'", "\\", "\\n", "%d", "{x}", "`", "]]", "--", "@Q1", ".@1", "@Q2.@3" }
 	local names = {}
 	for _, list in { reserved, contextual, strange } do
 		table.move(list, 1, #list, #names + 1, names)
@@ -271,6 +271,34 @@ do
 		local isLiteral = string.find(source, "out[i] = { w1 = ", 1, true) ~= nil
 		assert(isLiteral == literal, `{count} fields: literal rows {isLiteral}`)
 		assert(register(path, luau.load(source)(), Celer) == 1, "the rows match the runtime codec")
+
+		-- Six fields have a second decoder, on string.byte: five rows a step, then the rest.
+		for _, row in { "out[i] = { w1 = a1, ", "out[i + 1] = { w1 = b1, ", "out[i + 4] = { w1 = e1, " } do
+			assert((string.find(source, row, 1, true) ~= nil) == (count == 6), `{count} fields: {row}`)
+		end
+		local _, entry = next(luau.load(source)().structs)
+		for _, useStrByte in { false, true } do
+			local codec = entry.makeU8Array(11, 0, { useStrByteForU8StructDecode = useStrByte })
+			for rows = 0, 11 do
+				local sent = {}
+				for i = 1, rows do
+					sent[i] = {}
+					for f = 1, count do
+						sent[i][`w{f}`] = (i * 37 + f * 11) % 256
+					end
+				end
+				local size = 2 + rows * count
+				local buf = buffer.create(size)
+				assert(codec.encode(buf, 0, sent) == size, "encoded size")
+				local got, last = codec.decode(buf, 0, size)
+				assert(last == size and #got == rows, `{count} fields, {rows} rows: length`)
+				for i, row in sent do
+					for key, value in row do
+						assert(got[i][key] == value, `{count} fields, {rows} rows: row {i} {key}`)
+					end
+				end
+			end
+		end
 	end
 end
 

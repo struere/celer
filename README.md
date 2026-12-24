@@ -220,7 +220,7 @@ avoids per-row tables and cuts decode time by `3.0x–3.6x` compared with
 `view:get`. For hot struct schemas that must return plain tables, generate an
 optional lookup module with `lune run tools/gen_codecs.luau --declarations ... --out ...`
 and assign `Celer.Config.CompiledCodecs` before `register` (same wire format and
-schema hashes). For arrays of all-`u8` structs this is what puts Celer ahead of
+schema hashes). For arrays of all-`u8` structs of up to 32 fields this is what puts Celer ahead of
 Courier in Studio: 138 FPS against 134, and 128 without it (medians of 10 runs).
 
 ## Docs

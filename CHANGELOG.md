@@ -8,6 +8,10 @@ No change to `src/`, the wire format or schema hashes. Run `tools/gen_codecs.lua
 
 - **Generated `u8` struct arrays build their rows from table literals (`tools/lib/gen_codecs.luau`):** `{ Struct }` arrays of up to 32 `NumberU8` fields decode with `out[i] = { id = ..., x = ... }` instead of a `table.clone(template)` call and a store per field. In Studio Play Solo (Entities, 10 paired runs) a game using `Config.CompiledCodecs` now runs ahead of Courier, `+3.7` FPS `[+1.1, +6.2]`, where the clones were level with it (`+0.1` `[-2.0, +2.2]`) and Celer without generated codecs is `6.6` behind. The cost is less even garbage collection: the slowest tenth of Studio samples starts at `120` FPS against `126` with clones (Courier `116`), and in LuneBlox the P99 frame rises to Courier's level. Details in `docs/DESIGN.md`.
 
+### Fixed
+
+- **Field names such as `"@Q1"` (`tools/lib/gen_codecs.luau`):** a struct of six `NumberU8` fields with a field named `@Q` and a digit from 1 to 6 made `tools/gen_codecs.luau` write a module that did not compile.
+
 ## 0.3.2 - 2026-12-17
 
 No wire format or schema hash changes; servers and clients can upgrade independently.

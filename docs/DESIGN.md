@@ -2220,7 +2220,8 @@ the worst are longer, like those of the other generators. Probably a literal let
 collector step at every row and a clone does not, so a cycle ends within a frame or two
 instead of spreading over many; that was not measured on its own.
 
-**Scope.** Only rows of all-`u8` arrays changed. `{ { r, g, b } }` gained as well (decode
+**Scope.** Only rows of all-`u8` arrays that decode into new tables changed; refilled
+arrays still reuse theirs. `{ { r, g, b } }` gained as well (decode
 median -18% to -20% interpreted, about -30% `@native`). `{ { id = u16, name = string,
 position = Vector3, health = f32, alive = boolean } }` measured within 1% in both modes,
 so structs with other fields, and single structs (not measured), still clone. A table
