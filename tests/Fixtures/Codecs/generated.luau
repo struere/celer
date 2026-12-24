@@ -197,14 +197,7 @@ do
 				end
 				local out = tableCreate(count)
 				for i = 1, count do
-					local row = tableClone(template)
-					row[""] = readu8(buf, o)
-					row["1st"] = readu8(buf, o + 1)
-					row["a b"] = readu8(buf, o + 2)
-					row["end"] = readu8(buf, o + 3)
-					row["q\"\\\010\000{\195\169}`"] = readu8(buf, o + 4)
-					row.type = readu8(buf, o + 5)
-					out[i] = row
+					out[i] = { [""] = readu8(buf, o), ["1st"] = readu8(buf, o + 1), ["a b"] = readu8(buf, o + 2), ["end"] = readu8(buf, o + 3), ["q\"\\\010\000{\195\169}`"] = readu8(buf, o + 4), type = readu8(buf, o + 5) }
 					o += 6
 				end
 				return out, o
@@ -238,27 +231,16 @@ do
 						c1, c2, c3, c4, c5, c6,
 						d1, d2, d3, d4, d5, d6,
 						e1, e2, e3, e4, e5, e6 = stringByte(raw, p, p + 29)
-					local t1 = tableClone(template)
-					t1[""] = a1; t1["1st"] = a2; t1["a b"] = a3; t1["end"] = a4; t1["q\"\\\010\000{\195\169}`"] = a5; t1.type = a6
-					out[i] = t1
-					local t2 = tableClone(template)
-					t2[""] = b1; t2["1st"] = b2; t2["a b"] = b3; t2["end"] = b4; t2["q\"\\\010\000{\195\169}`"] = b5; t2.type = b6
-					out[i + 1] = t2
-					local t3 = tableClone(template)
-					t3[""] = c1; t3["1st"] = c2; t3["a b"] = c3; t3["end"] = c4; t3["q\"\\\010\000{\195\169}`"] = c5; t3.type = c6
-					out[i + 2] = t3
-					local t4 = tableClone(template)
-					t4[""] = d1; t4["1st"] = d2; t4["a b"] = d3; t4["end"] = d4; t4["q\"\\\010\000{\195\169}`"] = d5; t4.type = d6
-					out[i + 3] = t4
-					local t5 = tableClone(template)
-					t5[""] = e1; t5["1st"] = e2; t5["a b"] = e3; t5["end"] = e4; t5["q\"\\\010\000{\195\169}`"] = e5; t5.type = e6
-					out[i + 4] = t5
+					out[i] = { [""] = a1, ["1st"] = a2, ["a b"] = a3, ["end"] = a4, ["q\"\\\010\000{\195\169}`"] = a5, type = a6 }
+					out[i + 1] = { [""] = b1, ["1st"] = b2, ["a b"] = b3, ["end"] = b4, ["q\"\\\010\000{\195\169}`"] = b5, type = b6 }
+					out[i + 2] = { [""] = c1, ["1st"] = c2, ["a b"] = c3, ["end"] = c4, ["q\"\\\010\000{\195\169}`"] = c5, type = c6 }
+					out[i + 3] = { [""] = d1, ["1st"] = d2, ["a b"] = d3, ["end"] = d4, ["q\"\\\010\000{\195\169}`"] = d5, type = d6 }
+					out[i + 4] = { [""] = e1, ["1st"] = e2, ["a b"] = e3, ["end"] = e4, ["q\"\\\010\000{\195\169}`"] = e5, type = e6 }
 					p += 30
 				end
 				for i = n5 + 1, count do
-					local t = tableClone(template)
-					t[""], t["1st"], t["a b"], t["end"], t["q\"\\\010\000{\195\169}`"], t.type = stringByte(raw, p, p + 5)
-					out[i] = t
+					local a1, a2, a3, a4, a5, a6 = stringByte(raw, p, p + 5)
+					out[i] = { [""] = a1, ["1st"] = a2, ["a b"] = a3, ["end"] = a4, ["q\"\\\010\000{\195\169}`"] = a5, type = a6 }
 					p += 6
 				end
 				return out, o + count * 6
@@ -591,15 +573,7 @@ do
 				end
 				local out = tableCreate(count)
 				for i = 1, count do
-					local row = tableClone(template)
-					row.a = readu8(buf, o)
-					row.b = readu8(buf, o + 1)
-					row.c = readu8(buf, o + 2)
-					row.d = readu8(buf, o + 3)
-					row.e = readu8(buf, o + 4)
-					row.f = readu8(buf, o + 5)
-					row.g = readu8(buf, o + 6)
-					out[i] = row
+					out[i] = { a = readu8(buf, o), b = readu8(buf, o + 1), c = readu8(buf, o + 2), d = readu8(buf, o + 3), e = readu8(buf, o + 4), f = readu8(buf, o + 5), g = readu8(buf, o + 6) }
 					o += 7
 				end
 				return out, o
@@ -816,11 +790,7 @@ do
 				end
 				local out = tableCreate(count)
 				for i = 1, count do
-					local row = tableClone(template)
-					row.b = readu8(buf, o)
-					row.g = readu8(buf, o + 1)
-					row.r = readu8(buf, o + 2)
-					out[i] = row
+					out[i] = { b = readu8(buf, o), g = readu8(buf, o + 1), r = readu8(buf, o + 2) }
 					o += 3
 				end
 				return out, o
@@ -1177,10 +1147,7 @@ do
 				end
 				local out = tableCreate(count)
 				for i = 1, count do
-					local row = tableClone(template)
-					row.h = readu8(buf, o)
-					row.w = readu8(buf, o + 1)
-					out[i] = row
+					out[i] = { h = readu8(buf, o), w = readu8(buf, o + 1) }
 					o += 2
 				end
 				return out, o
@@ -1472,14 +1439,7 @@ do
 				end
 				local out = tableCreate(count)
 				for i = 1, count do
-					local row = tableClone(template)
-					row.id = readu8(buf, o)
-					row.vx = readu8(buf, o + 1)
-					row.vy = readu8(buf, o + 2)
-					row.x = readu8(buf, o + 3)
-					row.y = readu8(buf, o + 4)
-					row.z = readu8(buf, o + 5)
-					out[i] = row
+					out[i] = { id = readu8(buf, o), vx = readu8(buf, o + 1), vy = readu8(buf, o + 2), x = readu8(buf, o + 3), y = readu8(buf, o + 4), z = readu8(buf, o + 5) }
 					o += 6
 				end
 				return out, o
@@ -1513,27 +1473,16 @@ do
 						c1, c2, c3, c4, c5, c6,
 						d1, d2, d3, d4, d5, d6,
 						e1, e2, e3, e4, e5, e6 = stringByte(raw, p, p + 29)
-					local t1 = tableClone(template)
-					t1.id = a1; t1.vx = a2; t1.vy = a3; t1.x = a4; t1.y = a5; t1.z = a6
-					out[i] = t1
-					local t2 = tableClone(template)
-					t2.id = b1; t2.vx = b2; t2.vy = b3; t2.x = b4; t2.y = b5; t2.z = b6
-					out[i + 1] = t2
-					local t3 = tableClone(template)
-					t3.id = c1; t3.vx = c2; t3.vy = c3; t3.x = c4; t3.y = c5; t3.z = c6
-					out[i + 2] = t3
-					local t4 = tableClone(template)
-					t4.id = d1; t4.vx = d2; t4.vy = d3; t4.x = d4; t4.y = d5; t4.z = d6
-					out[i + 3] = t4
-					local t5 = tableClone(template)
-					t5.id = e1; t5.vx = e2; t5.vy = e3; t5.x = e4; t5.y = e5; t5.z = e6
-					out[i + 4] = t5
+					out[i] = { id = a1, vx = a2, vy = a3, x = a4, y = a5, z = a6 }
+					out[i + 1] = { id = b1, vx = b2, vy = b3, x = b4, y = b5, z = b6 }
+					out[i + 2] = { id = c1, vx = c2, vy = c3, x = c4, y = c5, z = c6 }
+					out[i + 3] = { id = d1, vx = d2, vy = d3, x = d4, y = d5, z = d6 }
+					out[i + 4] = { id = e1, vx = e2, vy = e3, x = e4, y = e5, z = e6 }
 					p += 30
 				end
 				for i = n5 + 1, count do
-					local t = tableClone(template)
-					t.id, t.vx, t.vy, t.x, t.y, t.z = stringByte(raw, p, p + 5)
-					out[i] = t
+					local a1, a2, a3, a4, a5, a6 = stringByte(raw, p, p + 5)
+					out[i] = { id = a1, vx = a2, vy = a3, x = a4, y = a5, z = a6 }
 					p += 6
 				end
 				return out, o + count * 6

@@ -153,7 +153,9 @@ and Courier, and beats QuickNet² on Entities (+5.2, `[+3.4, +7.1]`). Booleans
 and Vectors are ties near the 240 cap (Booleans `+7.5 [-0.5, +15.4]`, Vectors
 `-5.3 [-12.8, +2.7]` against QuickNet²), with 0 vs 1,024 bytes per message
 client allocation on Numbers. Courier leads Entities by 9.8 (`[8.1, 11.5]`)
-because its generated code writes literal field names into bytecode. Under 4×
+because its generated code writes literal field names into bytecode; with
+[generated codecs](#large-struct-arrays) of its own, Celer leads it by 3.7
+(`[+1.1, +6.2]`, a separate 10-run session on 23 December 2026). Under 4×
 load (1,000 messages a frame, 10 Studio runs), Celer leads `Numbers` at **107**
 FPS (`103.5` mean) vs QuickNet² `93.5` and Courier `64`, and `Booleans` at **100**
 FPS (`99.3` mean) vs QuickNet² `87` and Courier `83`, while `Vectors` at `169`
@@ -218,7 +220,8 @@ avoids per-row tables and cuts decode time by `3.0x–3.6x` compared with
 `view:get`. For hot struct schemas that must return plain tables, generate an
 optional lookup module with `lune run tools/gen_codecs.luau --declarations ... --out ...`
 and assign `Celer.Config.CompiledCodecs` before `register` (same wire format and
-schema hashes).
+schema hashes). For arrays of all-`u8` structs this is what puts Celer ahead of
+Courier in Studio: 138 FPS against 134, and 128 without it (medians of 10 runs).
 
 ## Docs
 

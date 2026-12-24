@@ -2170,3 +2170,69 @@ and `reliable.luau` (12 blocks) shows no change there either way.
 
 Scripts and raw data are in `build/studio-vec-study/` and
 `build/weakness-study/out/num_final.tsv`.
+
+## Generated rows from table literals (23 December 2026)
+
+Entities was the one workload where Celer was clearly behind: Courier, BlinkBlox and
+NetRayCompile generate code with literal field names. `tools/gen_codecs.luau` does so
+too, but built each row with `table.clone(template)`, a call to a C function 25,000
+times a frame. The H0 study above had preferred that to a literal constructor on a
+stand-alone decoder. Measured through all of Celer, the constructor has the lower mean.
+
+**Medians hide the collector.** `rivals.csv` ranks medians of 40 frames. On Entities
+most frames of a library with literal rows see no collection and a few see all of it
+(Courier native: median 1.9 ms, P99 13.4 ms), so its median leaves out work that it
+does. The tables below give the mean of all frames as well.
+
+Studio 0.751 Play Solo, Entities, 250 messages a frame, 10 runs of 4 rounds, all five in
+one session. `GenOld` and `GenNew` are the same `src/` with a module from the generator
+before and after:
+
+|Library|FPS median (mean)|P10 of samples, median of runs|
+|---|---|---|
+|Celer, new generated codecs|**138** (137.7) `[134..140]`|120|
+|Celer, old generated codecs|134 (134.1) `[130..138]`|126|
+|Courier|134 (134.0) `[128..138]`|116|
+|Celer, runtime codecs|128 (127.4) `[120..132]`|118|
+|QuickNet²|122 (122.4) `[112..130]`|111|
+
+Paired by run (95% bootstrap interval): new − Courier `+3.7` `[+1.1, +6.2]`, new − old
+`+3.6` `[+1.2, +5.9]`, old − Courier `+0.1` `[-2.0, +2.2]`, runtime − Courier `-6.6`
+`[-10.4, -3.0]`.
+
+LuneBlox, pinned, the bench's own payload pools, 100 frames in each of 4 fresh workers a
+row, ms per frame (median worker):
+
+|Library|Interpreted mean / median / P99|`@native` mean / median / P99|
+|---|---|---|
+|Celer, new generated codecs|**8.447** / 6.515 / 33.1|**5.000** / 3.061 / 30.2|
+|Celer, old generated codecs|8.774 / 8.651 / 19.0|5.351 / 5.336 / 13.5|
+|Courier|9.217 / 7.147 / 32.9|5.160 / 2.838 / 28.5|
+|Celer, runtime codecs|9.839 / 9.837 / 19.7|7.037 / 6.945 / 16.1|
+|BlinkBlox|10.959 / 9.158 / 34.7|8.613 / 6.433 / 39.7|
+|NetRayCompile|11.922 / 9.916 / 39.2|6.883 / 4.574 / 29.4|
+
+The workers' means overlap for the new codecs and Courier in `@native` (4.92–5.27 against
+4.95–5.32): level, not a win. Interpreted they do not.
+
+**What it costs.** Collection is less even: most frames are faster than with clones, and
+the worst are longer, like those of the other generators. Probably a literal lets the
+collector step at every row and a clone does not, so a cycle ends within a frame or two
+instead of spreading over many; that was not measured on its own.
+
+**Scope.** Only rows of all-`u8` arrays changed. `{ { r, g, b } }` gained as well (decode
+median -18% to -20% interpreted, about -30% `@native`). `{ { id = u16, name = string,
+position = Vector3, health = f32, alive = boolean } }` measured within 1% in both modes,
+so structs with other fields, and single structs (not measured), still clone. A table
+literal has a shape for at most 32 fields; wider rows clone. Reading into locals first,
+or `readu32` with `bit32.extract`, was no faster than `readu8` inside the literal.
+
+**The other rows behind a rival in `rivals.csv`** do not hold up on means over 6 fresh
+workers against QuickNet²: native Strings 11.75 against 11.64 ms, native Booleans 3.70
+against 3.64, interpreted Numbers 3.96 against 4.09, all with overlapping workers.
+Interpreted Vectors is 2.65 against 2.55, on the `writef32` path that Studio no longer
+runs. Nothing was changed for them. These used one lazily built payload pool a worker,
+so they do not compare with the tables above.
+
+Runtime codecs cannot follow: field names they learn at `register` are never literals.
+Scripts and raw frames are in `build/rival-study-1223/`.

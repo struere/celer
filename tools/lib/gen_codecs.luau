@@ -18,6 +18,8 @@ local FORMAT = 1
 
 -- More field codecs than this stay in their table: a function has 200 locals.
 local MAX_HOISTED = 32
+-- The most fields Luau gives a table literal a shape for.
+local MAX_SHAPE = 32
 
 local KEYWORDS: { [string]: boolean } = {}
 for word in
@@ -169,6 +171,24 @@ local function numbered(prefix: string, count: number): string
 	return table.concat(names, ", ")
 end
 
+-- A table literal with every field, for the rows of a u8 array: Luau copies its shape
+-- in one instruction, where `table.clone` is a call for each row. Wider structs clone
+-- a template. So do structs with other fields, whose decoders cost far more than the
+-- row (no difference measured).
+local function literalRow(keys: { string }, value: (index: number) -> string): string
+	local fields = table.create(#keys)
+	for i, key in keys do
+		fields[i] = `{if isIdent(key) then key else `[{quote(key)}]`} = {value(i)}`
+	end
+	return `\{ {table.concat(fields, ", ")} }`
+end
+
+local function readAt(offset: string): (index: number) -> string
+	return function(i: number): string
+		return `readu8(buf, {offset}{if i == 1 then "" else ` + {i - 1}`})`
+	end
+end
+
 local ENCODE = "encode = function(buf: buffer, off: number, val: any, instances: { any }): number"
 local DECODE = "decode = function(buf: buffer, off: number, limit: number, instances: { any }?): (any, number)"
 
@@ -236,7 +256,7 @@ end
 
 local function readRow(out: Writer, keys: { string }, into: string, offset: string)
 	for i, key in keys do
-		line(out, `{into}{access(key)} = readu8(buf, {offset}{if i == 1 then "" else ` + {i - 1}`})`)
+		line(out, `{into}{access(key)} = {readAt(offset)(i)}`)
 	end
 end
 
@@ -367,9 +387,9 @@ local function writeUnderrun(out: Writer, n: number)
 	block(out, {}, `if o + count * {n} > limit then\n\terror("Celer: buffer underrun")\nend\n`)
 end
 
--- Five six-field rows to a string.byte call, then the rest. `row(i)` is what makes
--- or finds the table of row `i`; it goes into `out` and `into`.
-local function writeStrByteRows(out: Writer, keys: { string }, row: (into: string, index: string) -> ())
+-- Five six-field rows to a string.byte call, then the rest. `row(i)` writes what finds
+-- the table of row `i`, which goes into `out` and `into`; without it rows are new.
+local function writeStrByteRows(out: Writer, keys: { string }, row: ((into: string, index: string) -> ())?)
 	block(out, keys, "local raw = readstring(buf, o, count * 6)\nlocal p = 1\nlocal n5 = count - (count % 5)\n")
 	enter(out, "for i = 1, n5, 5 do")
 	local names = {}
@@ -379,6 +399,12 @@ local function writeStrByteRows(out: Writer, keys: { string }, row: (into: strin
 	line(out, `local {table.concat(names, ",\n" .. string.rep("\t", out.depth + 1))} = stringByte(raw, p, p + 29)`)
 	for r, prefix in { "a", "b", "c", "d", "e" } do
 		local index = if r == 1 then "i" else `i + {r - 1}`
+		if row == nil then
+			line(out, `out[{index}] = {literalRow(keys, function(f)
+				return prefix .. f
+			end)}`)
+			continue
+		end
 		row(`t{r}`, index)
 		local stores = {}
 		for f, key in keys do
@@ -390,8 +416,16 @@ local function writeStrByteRows(out: Writer, keys: { string }, row: (into: strin
 	line(out, "p += 30")
 	leave(out, "end")
 	enter(out, "for i = n5 + 1, count do")
-	row("t", "i")
-	block(out, keys, "t.@1, t.@2, t.@3, t.@4, t.@5, t.@6 = stringByte(raw, p, p + 5)\nout[i] = t\np += 6\n")
+	if row == nil then
+		line(out, `local {numbered("a", 6)} = stringByte(raw, p, p + 5)`)
+		line(out, `out[i] = {literalRow(keys, function(f)
+			return `a{f}`
+		end)}`)
+		line(out, "p += 6")
+	else
+		row("t", "i")
+		block(out, keys, "t.@1, t.@2, t.@3, t.@4, t.@5, t.@6 = stringByte(raw, p, p + 5)\nout[i] = t\np += 6\n")
+	end
 	leave(out, "end")
 end
 
@@ -432,9 +466,13 @@ end
 	writeUnderrun(out, n)
 	line(out, "local out = tableCreate(count)")
 	enter(out, "for i = 1, count do")
-	line(out, "local row = tableClone(template)")
-	readRow(out, keys, "row", "o")
-	line(out, "out[i] = row")
+	if n <= MAX_SHAPE then
+		line(out, `out[i] = {literalRow(keys, readAt("o"))}`)
+	else
+		line(out, "local row = tableClone(template)")
+		readRow(out, keys, "row", "o")
+		line(out, "out[i] = row")
+	end
 	line(out, `o += {n}`)
 	leave(out, "end")
 	line(out, "return out, o")
@@ -445,9 +483,7 @@ end
 		block(out, keys, ARRAY_COUNT)
 		writeUnderrun(out, n)
 		block(out, keys, "if count == 0 then\n\treturn {}, o\nend\nlocal out = tableCreate(count)\n")
-		writeStrByteRows(out, keys, function(into: string)
-			line(out, `local {into} = tableClone(template)`)
-		end)
+		writeStrByteRows(out, keys)
 		line(out, "return out, o + count * 6")
 		leave(out, "end")
 		line(out, "")

@@ -258,6 +258,22 @@ do
 	assert(register(path, luau.load(source)(), Celer) == 308, "300 structs and 8 wide ones")
 end
 
+-- 5b. New rows of a u8 array are table literals up to the 32 fields Luau has a table
+-- shape for, and clones past it.
+do
+	for count, literal in { [1] = true, [6] = true, [32] = true, [33] = false } :: { [number]: boolean } do
+		local fields = {}
+		for f = 1, count do
+			table.insert(fields, `w{f} = u8`)
+		end
+		local path = declarations(`Celer:register("Row", \{ \{ {table.concat(fields, ", ")} } })`)
+		local source = Gen.generate(Gen.collect(path, current))
+		local isLiteral = string.find(source, "out[i] = { w1 = ", 1, true) ~= nil
+		assert(isLiteral == literal, `{count} fields: literal rows {isLiteral}`)
+		assert(register(path, luau.load(source)(), Celer) == 1, "the rows match the runtime codec")
+	end
+end
+
 -- 6. Minified by the rules Celer is built with, the generated module and Celer still
 -- agree, whichever of the two is.
 do
