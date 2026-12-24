@@ -61,13 +61,14 @@ const luneColumns = ['Test', 'Mode', 'Median', 'P10–P90', 'Encode', 'Decode', 
 
 /* -------------------------------------------------------- other libraries */
 
-/** fire, flush, decode, total, total P99, FPS, bytes, zstd bytes. The script below reads the same order. */
-type Figures = [number, number, number, number, number, number, number, number];
+/** fire, flush, decode, total (median), total (mean), total P99, FPS, bytes, zstd bytes. The script below reads the same order. */
+type Figures = [number, number, number, number, number, number, number, number, number];
 const figures = (r: RivalRow): Figures => [
 	r.fire_ms,
 	r.flush_ms,
 	r.decode_ms,
 	r.total_ms,
+	r.total_mean,
 	r.total_p99,
 	r.fps,
 	r.bytes_per_msg,
@@ -75,6 +76,9 @@ const figures = (r: RivalRow): Figures => [
 ];
 const TOTAL = 3;
 const TOP = 8;
+const CELER_IDS = new Set(['Celer', 'CelerGenerated']);
+const isCelerFamily = (id: string) => CELER_IDS.has(id);
+const isVariant = (id: string) => id === 'CelerGenerated';
 
 const libraries = data.rivals.libraries.filter((l) => l.id !== 'Roblox');
 const nameOf = new Map(libraries.map((l) => [l.id, l.displayName]));
@@ -103,11 +107,14 @@ const panels = !showRivals
 			if (!own || !rivalFigures.interpreted?.[test]?.Celer) {
 				throw new Error(`rivals needs a Celer row for ${test} in both modes`);
 			}
+			if (!cells.CelerGenerated || !rivalFigures.interpreted?.[test]?.CelerGenerated) {
+				throw new Error(`rivals needs a CelerGenerated row for ${test} in both modes`);
+			}
 			const ranked = libraries.filter((l) => cells[l.id]).sort((a, b) => total(a.id) - total(b.id));
 			const missing = libraries.filter((l) => !cells[l.id]);
-			const rival = ranked.find((l) => l.id !== 'Celer');
+			const rival = ranked.find((l) => !isCelerFamily(l.id));
 			if (!rival) throw new Error(`rivals has nothing to compare Celer with on ${test}`);
-			const shown = new Set([...ranked.slice(0, TOP).map((l) => l.id), 'Celer', rival.id]);
+			const shown = new Set([...ranked.slice(0, TOP).map((l) => l.id), 'Celer', 'CelerGenerated', rival.id]);
 			const scale = Math.max(...[...shown].map(total));
 			const ratio = total(rival.id) / own[TOTAL];
 			const factor = Math.max(ratio, 1 / ratio).toFixed(2);
@@ -124,10 +131,11 @@ const rivalDetail = (test: string, f: Figures): Detail => ({
 		['Fire', `${ms(f[0])} ms`],
 		['Flush', `${ms(f[1])} ms`],
 		['Decode', `${ms(f[2])} ms`],
-		['Total', `${ms(f[3])} ms`],
-		['P99', `${ms(f[4])} ms`],
-		['Bytes/msg', whole(f[6])],
-		['zstd', whole(f[7])],
+		['Median', `${ms(f[3])} ms`],
+		['Mean', `${ms(f[4])} ms`],
+		['P99', `${ms(f[5])} ms`],
+		['Bytes/msg', whole(f[7])],
+		['zstd', whole(f[8])],
 		['Against Celer', '1.00×'],
 	],
 });
@@ -138,6 +146,7 @@ const payload = {
 	tests,
 	lune: Object.fromEntries(coreRows.map((r) => [`${r.mode}/${r.test}`, luneDetail(r)])),
 	libraries: showRivals ? libraries.map((l) => [l.id, l.displayName]) : [],
+	serializedCount: data.rivals.serializedCount,
 	rivals: rivalFigures,
 };
 const json = JSON.stringify(payload).replace(/</g, '\\u003c');
@@ -318,8 +327,9 @@ const json = JSON.stringify(payload).replace(/</g, '\\u003c');
 						<span class="cx-control-label">Measure</span>
 						<select class="cx-select" data-control="metric" autocomplete="off">
 							<option value="total" selected>
-								Total ms/frame
+								Total ms/frame (median)
 							</option>
+							<option value="mean">Mean ms/frame</option>
 							<option value="phases">Phase breakdown (Fire / Flush / Decode)</option>
 							<option value="p99">Total P99 ms</option>
 							<option value="bytes">Bytes/msg</option>
@@ -333,7 +343,7 @@ const json = JSON.stringify(payload).replace(/</g, '\\u003c');
 								Best other library
 							</option>
 							{libraries
-								.filter((l) => l.id !== 'Celer')
+								.filter((l) => !isCelerFamily(l.id))
 								.map((l) => (
 									<option value={l.id}>{l.displayName}</option>
 								))}
@@ -369,15 +379,19 @@ const json = JSON.stringify(payload).replace(/</g, '\\u003c');
 				<div class="cx-body">
 					<div class="caption">
 						<p class="cx-title" data-heading>
-							Total milliseconds per frame, @native
+							Total milliseconds per frame (median), @native
 						</p>
 						<p class="cx-note" data-explain>
-							{`Lower is better. Each workload has its own scale. Showing the best ${TOP} of ${libraries.length}; choose one workload to see them all.`}
+							{`Lower is better. Each workload has its own scale. Showing the best ${TOP} of ${data.rivals.serializedCount}; choose one workload to see them all.`}
 						</p>
 						<div class="cx-legend" data-legend="plain">
 							<span>
 								<i class="cx-c1" />
 								Celer
+							</span>
+							<span>
+								<i class="cx-c1-variant" />
+								Celer (generated)
 							</span>
 							<span>
 								<i class="cx-compare" />
@@ -424,6 +438,7 @@ const json = JSON.stringify(payload).replace(/</g, '\\u003c');
 												class="cx-row"
 												data-lib={l.id}
 												data-celer={l.id === 'Celer' ? '' : undefined}
+												data-celer-variant={isVariant(l.id) ? '' : undefined}
 												data-compare={l.id === p.rival.id ? '' : undefined}
 												hidden={!p.shown.has(l.id)}
 												tabindex={i === 0 ? 0 : -1}
@@ -487,7 +502,7 @@ const json = JSON.stringify(payload).replace(/</g, '\\u003c');
 						aria-label="Results for every library"
 					>
 						<table data-sortable data-rival-table>
-							<caption>Total milliseconds per frame, @native</caption>
+							<caption>Total milliseconds per frame (median), @native</caption>
 							<thead>
 								<tr>
 									{['Library', ...tests].map((label) => (
@@ -499,7 +514,10 @@ const json = JSON.stringify(payload).replace(/</g, '\\u003c');
 							</thead>
 							<tbody>
 								{libraries.map((l) => (
-									<tr data-celer={l.id === 'Celer' ? '' : undefined}>
+									<tr
+										data-celer={l.id === 'Celer' ? '' : undefined}
+										data-celer-variant={isVariant(l.id) ? '' : undefined}
+									>
 										<th scope="row">{l.displayName}</th>
 										{panels.map((p) => {
 											const value = p.cells[l.id]?.[TOTAL];
@@ -517,9 +535,12 @@ const json = JSON.stringify(payload).replace(/</g, '\\u003c');
 					<p class="cx-note after">
 						Celer {data.rivals.version}, recorded on {data.rivals.date} with luneblox {data.rivals.luneblox}.
 						Medians across {data.rivals.rounds} rounds of {data.rivals.frames} frames, 250 messages a
-						frame. {data.rivals.totalLibs} libraries were run and {data.rivals.serializedCount} are
-						compared. Plain Roblox remotes are left out: outside the engine, <code>FireServer</code>
-						does not serialize its arguments, so its time cannot be compared.
+						frame. The median leaves out most garbage collection pauses; the mean includes them.
+						{data.rivals.totalLibs} libraries were run and {data.rivals.serializedCount} are
+						compared. Celer (generated) is Celer with opt-in generated struct codecs
+						(<code>Celer.Config.CompiledCodecs</code>), not a separate library. Plain Roblox remotes are
+						left out: outside the engine, <code>FireServer</code> does not serialize its arguments, so
+						its time cannot be compared.
 					</p>
 				</div>
 				<p class="sr-only" role="status" data-status />
@@ -698,7 +719,7 @@ const json = JSON.stringify(payload).replace(/</g, '\\u003c');
 		gap: 0.5rem;
 	}
 
-	.panels .cx-row:is([data-celer], [data-compare]) :is(.cx-name, .cx-value) {
+	.panels .cx-row:is([data-celer], [data-celer-variant], [data-compare]) :is(.cx-name, .cx-value) {
 		color: var(--celer-ink);
 		font-weight: 600;
 	}
@@ -726,6 +747,27 @@ const json = JSON.stringify(payload).replace(/</g, '\\u003c');
 
 	.panels [data-celer] .cx-fill.only {
 		background-color: var(--celer-cobalt);
+	}
+
+	.cx-c1-variant,
+	.panels [data-celer-variant] .cx-fill.only {
+		background-color: var(--celer-cobalt-wash);
+		background-image: repeating-linear-gradient(
+			-45deg,
+			transparent 0 3px,
+			var(--celer-cobalt) 3px 4.5px
+		);
+		box-shadow: inset 0 0 0 1px var(--celer-cobalt);
+	}
+
+	.table :global(tr[data-celer-variant] > *) {
+		background: var(--celer-recessed);
+		font-weight: 500;
+		color: var(--celer-ink);
+	}
+
+	[data-rivals] .cx-readout dl {
+		grid-template-columns: repeat(5, minmax(0, 1fr));
 	}
 
 	p.missing {
@@ -807,7 +849,7 @@ const json = JSON.stringify(payload).replace(/</g, '\\u003c');
 		}
 
 		.sticky dl {
-			grid-template-columns: repeat(4, minmax(0, 1fr));
+			grid-template-columns: repeat(3, minmax(0, 1fr));
 			gap: 0.25rem 0.5rem;
 			font-size: var(--sl-text-xs);
 		}
@@ -815,8 +857,8 @@ const json = JSON.stringify(payload).replace(/</g, '\\u003c');
 </style>
 
 <script>
-	/** fire, flush, decode, total, total P99, FPS, bytes, zstd bytes. */
-	type Figures = [number, number, number, number, number, number, number, number];
+	/** fire, flush, decode, total (median), total (mean), total P99, FPS, bytes, zstd bytes. */
+	type Figures = [number, number, number, number, number, number, number, number, number];
 
 	interface Detail {
 		title: string;
@@ -828,6 +870,7 @@ const json = JSON.stringify(payload).replace(/</g, '\\u003c');
 		tests: string[];
 		lune: Record<string, Detail>;
 		libraries: [id: string, name: string][];
+		serializedCount: number;
 		rivals: Record<string, Record<string, Record<string, Figures>>>;
 	}
 
@@ -838,15 +881,19 @@ const json = JSON.stringify(payload).replace(/</g, '\\u003c');
 		better: string;
 	}
 
-	const TOTAL: Metric = { index: 3, title: 'Total milliseconds per frame', unit: ' ms', better: 'faster' };
+	const TOTAL: Metric = { index: 3, title: 'Total milliseconds per frame (median)', unit: ' ms', better: 'faster' };
 	const METRICS: Record<string, Metric> = {
 		total: TOTAL,
+		mean: { ...TOTAL, index: 4, title: 'Mean milliseconds per frame' },
 		phases: { ...TOTAL, title: 'Fire, flush and decode milliseconds per frame' },
-		p99: { ...TOTAL, index: 4, title: 'Total milliseconds per frame, 99th percentile' },
-		bytes: { index: 6, title: 'Bytes per message', unit: ' bytes', better: 'smaller' },
-		zstd: { index: 7, title: 'Bytes per message after zstd', unit: ' bytes', better: 'smaller' },
+		p99: { ...TOTAL, index: 5, title: 'Total milliseconds per frame, 99th percentile' },
+		bytes: { index: 7, title: 'Bytes per message', unit: ' bytes', better: 'smaller' },
+		zstd: { index: 8, title: 'Bytes per message after zstd', unit: ' bytes', better: 'smaller' },
 	};
 	const TOP = 8;
+	const CELER_IDS = new Set(['Celer', 'CelerGenerated']);
+	const isCelerFamily = (id: string) => CELER_IDS.has(id);
+	const isVariant = (id: string) => id === 'CelerGenerated';
 
 	const whole = (n: number) => Math.round(n).toLocaleString('en-US');
 	const ms = (n: number) => (n < 0.1 ? n.toFixed(3) : n.toFixed(2));
@@ -957,7 +1004,7 @@ const json = JSON.stringify(payload).replace(/</g, '\\u003c');
 			};
 			const ranked = ids.filter((id) => cells.has(id)).sort((a, b) => value(a) - value(b));
 			const missing = ids.filter((id) => !cells.has(id));
-			const best = ranked.find((id) => id !== 'Celer');
+			const best = ranked.find((id) => !isCelerFamily(id));
 			const rival = state.compare === 'best' ? best : ranked.find((id) => id === state.compare);
 			return { cells, value, ranked, missing, rival };
 		}
@@ -968,7 +1015,9 @@ const json = JSON.stringify(payload).replace(/</g, '\\u003c');
 			if (panel.hidden) return;
 			const { cells, value, ranked, missing, rival } = ranking(test);
 			const shown = new Set(
-				state.workload === 'all' ? [...ranked.slice(0, TOP), 'Celer', ...(rival ? [rival] : [])] : ranked
+				state.workload === 'all'
+					? [...ranked.slice(0, TOP), 'Celer', 'CelerGenerated', ...(rival ? [rival] : [])]
+					: ranked
 			);
 			const phases = state.metric === 'phases';
 			const widths = (id: string): number[] => {
@@ -1044,7 +1093,7 @@ const json = JSON.stringify(payload).replace(/</g, '\\u003c');
 			const all = state.workload === 'all';
 			const columns = all
 				? payload.tests
-				: ['Fire', 'Flush', 'Decode', 'Total', 'P99', 'FPS', 'Bytes/msg', 'zstd bytes'];
+				: ['Fire', 'Flush', 'Decode', 'Median', 'Mean', 'P99', 'FPS', 'Bytes/msg', 'zstd bytes'];
 			setText(
 				table.caption,
 				all ? `${metric().title}, ${modeName()}` : `${state.workload}, ${modeName()}, times in milliseconds`
@@ -1073,6 +1122,7 @@ const json = JSON.stringify(payload).replace(/</g, '\\u003c');
 					name.textContent = nameOf(id);
 					line.append(name);
 					line.toggleAttribute('data-celer', id === 'Celer');
+					line.toggleAttribute('data-celer-variant', isVariant(id));
 					columns.forEach((column, i) => {
 						const cell = line.insertCell();
 						const f = (one ?? tests.get(column))?.cells.get(id);
@@ -1082,7 +1132,7 @@ const json = JSON.stringify(payload).replace(/</g, '\\u003c');
 							return;
 						}
 						cell.dataset.v = String(n);
-						cell.textContent = all ? format(n) : i < 5 ? ms(n) : whole(n);
+						cell.textContent = all ? format(n) : i < 6 ? ms(n) : whole(n);
 					});
 					return line;
 				})
@@ -1100,9 +1150,9 @@ const json = JSON.stringify(payload).replace(/</g, '\\u003c');
 			const f = cells.get(state.lib);
 			if (!f) return;
 			showDetail(root, nameOf(state.lib), `${state.test}, ${modeName()}`, [
-				...f.slice(0, 5).map((n) => `${ms(n)} ms`),
-				whole(f[6]),
+				...f.slice(0, 6).map((n) => `${ms(n)} ms`),
 				whole(f[7]),
+				whole(f[8]),
 				`${(value(state.lib) / value('Celer')).toFixed(2)}×`,
 			]);
 		}
@@ -1127,7 +1177,7 @@ const json = JSON.stringify(payload).replace(/</g, '\\u003c');
 			setText(
 				root.querySelector('[data-explain]'),
 				state.workload === 'all'
-					? `Lower is better.${ratios} Each workload has its own scale. Showing the best ${TOP} of ${ids.length}; choose one workload to see them all.`
+					? `Lower is better.${ratios} Each workload has its own scale. Showing the best ${TOP} of ${payload.serializedCount}; choose one workload to see them all.`
 					: `Lower is better.${ratios} Showing every library that supports this workload.`
 			);
 			setText(root.querySelector('[data-status]'), `${title}. ${summary.join('. ')}.`);

@@ -367,8 +367,20 @@ Set-Location ..\celer-bench\headless
 powershell -NoProfile -ExecutionPolicy Bypass -File ..\..\celer\benchmarks\pinned.ps1 luneblox run compare.luau --libs all --mode all --rounds 3 --warmup 10 --frames 40 --fires 250 --jobs 1 --out ..\..\celer\benchmarks\results\rivals.csv --md results.md
 ```
 
+The runs include `CelerGenerated`: the same `src/` with struct codecs from
+`tools/gen_codecs.luau`, beside the libraries that also generate code. It is not
+counted as a library. After a change to the generator, write its codecs again (the
+Studio place holds a copy, so rebuild that too):
+
+```powershell
+lune run tools/gen_codecs.luau --declarations ../celer-bench/courier/bench/schemas/Bench.celer.luau --out ../celer-bench/courier/bench/Libraries/CelerGeneratedCodecs.luau
+```
+
 Methodological details matching Roblox behavior:
 
+- **Medians and means:** `total_ms` and its phases are medians over a worker's
+  frames, which leave out most garbage collection pauses. `total_mean` includes
+  them. Quote both when two libraries are close or allocate differently.
 - **Process isolation & heap pacing:** Every `(library, mode, test)` worker runs
   in a fresh `luneblox` process, allocates a 64 MB baseline heap before loading,
   and calls `luau.collect()` before measuring.

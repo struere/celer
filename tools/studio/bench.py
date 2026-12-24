@@ -7,6 +7,8 @@
 The place's own scripts are backed up inside it, the current src/ is swapped in
 as Celer, extra source trees can run beside it (--also Name=srcdir, each keeping
 its remotes to itself), and everything is restored afterwards. Nothing is saved.
+"CelerGenerated" is the current src/ with generated struct codecs; the place's
+CelerGeneratedCodecs module holds them, so rebuild the place after regenerating.
 Every run and the median are printed; raw console logs go to --out.
 """
 
@@ -38,7 +40,9 @@ BLINKBLOX_OTHERS = [
     "Roblox",
 ]
 EXTRA_OTHERS = ["BitNet", "Lync", "PakNet", "Squash", "VoidSentryUltimate"]
-ALL_OTHERS = CORE_OTHERS + BLINKBLOX_OTHERS + EXTRA_OTHERS
+# Celer with generated struct codecs: a second copy of src/, not another library.
+GENERATED = "CelerGenerated"
+ALL_OTHERS = [GENERATED] + CORE_OTHERS + BLINKBLOX_OTHERS + EXTRA_OTHERS
 PRESETS = {
     "all": ALL_OTHERS,
     "core": CORE_OTHERS,
@@ -52,7 +56,12 @@ if storage:FindFirstChild("CelerBenchBackup") then
 end
 local backup = Instance.new("Folder")
 backup.Name = "CelerBenchBackup"
-bench.Vendor.celer:Clone().Parent = backup
+for _, name in {{ "celer", "celergenerated" }} do
+	local module = bench.Vendor:FindFirstChild(name)
+	if module then
+		module:Clone().Parent = backup
+	end
+end
 bench.Libraries:Clone().Parent = backup
 bench.Config:Clone().Parent = backup
 backup.Parent = storage
@@ -69,11 +78,13 @@ for _, name in {{ "Libraries", "Config" }} do
 	backup[name].Parent = bench
 end
 for _, module in bench.Vendor:GetChildren() do
-	if module.Name == "celer" or module:GetAttribute("CelerBenchCopy") then
+	if backup:FindFirstChild(module.Name) or module:GetAttribute("CelerBenchCopy") then
 		module:Destroy()
 	end
 end
-backup.celer.Parent = bench.Vendor
+for _, module in backup:GetChildren() do
+	module.Parent = bench.Vendor
+end
 backup:Destroy()
 return "restored" """
 
@@ -300,6 +311,14 @@ def main() -> None:
     try:
         studio.luau(f"{BENCH}.Vendor.celer:Destroy() return 'ok'")
         studio.push_tree(f"{BENCH}.Vendor", "celer", ROOT / "src")
+        if GENERATED in run_libs:
+            studio.luau(
+                f"""local module = {BENCH}.Vendor:FindFirstChild("celergenerated")
+assert(module, "Bench place is missing Vendor.celergenerated; rebuild bench-courier.rbxl")
+module:Destroy()
+return "ok" """
+            )
+            studio.push_tree(f"{BENCH}.Vendor", "celergenerated", ROOT / "src")
         probe = read_probe(studio)
         (out / "probe.json").write_text(json.dumps(probe, indent=2) + "\n", encoding="utf-8")
         v3 = probe["timings"]["vec3Encode"]

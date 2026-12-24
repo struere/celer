@@ -12,7 +12,7 @@ releasing.
 |---|---|
 |0|Done.|
 |1|Tooling done (fresh-process median + P10-P90, affinity-pinned on Windows).|
-|2|Done in `v0.2.1` and extended in `v0.2.2`–`v0.3.1`. In 3-round pinned `luneblox` across all 19 libraries (`benchmarks/results/rivals.csv`, `v0.3.1`), Celer leads serialized libraries in native `Dict`, `Numbers`, and `Vectors`, and interpreted `Booleans`, `Dict`, and `Strings` (see `docs/DESIGN.md`).|
+|2|Done in `v0.2.1` and extended in `v0.2.2`–`v0.3.1`. In 3-round pinned `luneblox` across all 19 libraries (`benchmarks/results/rivals.csv`, `v0.3.2`), Celer leads serialized libraries in native `Dict`, `Numbers`, and `Vectors`, and interpreted `Booleans`, `Dict`, and `Strings`, and with generated codecs in `Entities` in both modes (see `docs/DESIGN.md`).|
 |3|Done.|
 |4|Done (`v0.1.0` through `v0.3.1` shipped).|
 |5|Item 1 is on the hub's `celer-network` branch and passes its Lune smoke test; it needs a Studio run before merging. Items 2 and 3 wait for the maintainer.|

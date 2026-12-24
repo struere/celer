@@ -175,22 +175,25 @@ Headless comparison of Celer against 18 networking libraries (`Courier`, `QuickN
 plus raw `Roblox` excluded from CPU ranks because headless `FireServer` skips engine
 serialization), `250` payloads/frame on `luneblox 0.10.13` (i7-12700F P-cores,
 median ms/frame across 3 rounds, lower is better, `0%` loss, `Same` verified,
-`v0.3.1`, 17 December 2026):
+`v0.3.2`, 24 December 2026):
 
 | Test | Celer (interp / `@native`) | #1 Serialized (interp) | #1 Serialized (`@native`) | Celer B/msg (zstd) |
 |---|---|---|---|---:|
-| Booleans | **5.17 ms** / 2.22 ms | **Celer** (5.17) | QuickNet² (2.11) | 127 (127) |
-| Entities | 7.83 ms / 5.35 ms | Courier (5.75) | Courier (1.89) | 602 (602) |
-| Strings | **11.39 ms** / 11.85 ms | **Celer** (11.39) | QuickNet² (10.04) | 3298 (2112) |
-| Numbers | 2.55 ms / **1.55 ms** | QuickNet² (2.49) | **Celer** (1.55) | 1002 (1002) |
-| Dict | **10.08 ms** / **7.10 ms** | **Celer** (10.08) | **Celer** (7.10) | 2005 (1435) |
-| Vectors | 2.45 ms / **0.35 ms** | QuickNet² (2.41) | **Celer** (0.35) | 1202 (1067) |
+| Booleans | **5.15 ms** / 2.12 ms | **Celer** (5.15) | QuickNet² (2.05) | 127 (127) |
+| Entities | 8.03 ms / 5.21 ms | Courier (5.19) | Courier (2.14) | 602 (602) |
+| Entities, [generated codecs](#large-struct-arrays) | **4.58 ms** / **1.75 ms** | **Celer** (4.58) | **Celer** (1.75) | 602 (602) |
+| Strings | **12.06 ms** / 11.19 ms | **Celer** (12.06) | QuickNet² (11.13) | 3298 (2112) |
+| Numbers | 2.55 ms / **1.55 ms** | QuickNet² (2.42) | **Celer** (1.55) | 1002 (1002) |
+| Dict | **10.17 ms** / **7.22 ms** | **Celer** (10.17) | **Celer** (7.22) | 2005 (1435) |
+| Vectors | 2.37 ms / **0.35 ms** | QuickNet² (2.30) | **Celer** (0.35) | 1202 (1067) |
 
 Celer ranks among 17 serialized libraries on Dict and Strings (`ByteNet` skips
-both) and among 18 on the other workloads. `@native` Strings is `#4/17`
-(`11.85 ms`, behind QuickNet², NetRayCompile and Courier): its decode and load-probe
-timing is bimodal between processes, and a 7-round pinned diagnostic put Celer at
-`10.98 ms` against QuickNet² `10.60 ms`.
+both) and among 18 on the other workloads. The generated row is Celer with
+`Celer.Config.CompiledCodecs` set, as Courier and others also generate code; the
+default is `#4` on Entities. Identical code differs by about 4% between rows here, so
+`@native` Booleans and Strings are ties. Medians leave out most garbage collection
+pauses: by mean, generated Entities is `6.10` / `3.42 ms` against Courier's `6.71` /
+`3.58`, where the `@native` lead is within what other runs found to be level.
 
 All 19 libraries are also wired into `bench-courier.rbxl` in the benchmark suite
 for Studio runs via `python tools/studio/bench.py --libs all`. Complete per-library

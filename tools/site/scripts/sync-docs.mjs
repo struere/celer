@@ -479,7 +479,11 @@ const RECEIVE_MODES = [
 	{ test: 'Entities (columns)', schema: 'Data.columns(Entity)', summary: 'One array per field, which is a different wire format.' },
 ];
 
-const DISPLAY_NAMES = { QuickNetSquaredNew: 'QuickNet²' };
+const DISPLAY_NAMES = {
+	QuickNetSquaredNew: 'QuickNet²',
+	CelerGenerated: 'Celer (generated)',
+};
+const CELER_VARIANTS = new Set(['CelerGenerated']);
 const displayName = (id) => DISPLAY_NAMES[id] ?? id;
 
 function readVersion() {
@@ -530,14 +534,20 @@ function readRivalsMeta() {
 function buildRivals() {
 	const meta = readRivalsMeta();
 	const rows = parseCsv(readText('benchmarks/results/rivals.csv'), 'rivals.csv');
-	const numeric = ['rounds', 'frames', 'fire_ms', 'fire_p99', 'flush_ms', 'flush_p99', 'decode_ms', 'decode_p99', 'total_ms', 'total_p99', 'fps', 'bytes_per_msg', 'zstd_bytes_per_msg'];
+	assert('total_mean' in rows[0], 'rivals.csv is missing the total_mean column');
+	const numeric = ['rounds', 'frames', 'fire_ms', 'fire_p99', 'flush_ms', 'flush_p99', 'decode_ms', 'decode_p99', 'total_ms', 'total_p99', 'fps', 'bytes_per_msg', 'zstd_bytes_per_msg', 'total_mean'];
 	const out = rows.map((r, n) => {
 		assert(['interpreted', 'native'].includes(r.mode), `rivals.csv row ${n + 2}: unknown mode "${r.mode}"`);
 		assert(WORKLOADS.some((w) => w.name === r.test), `rivals.csv row ${n + 2}: unknown test "${r.test}"`);
 		const row = { lib: r.lib, displayName: displayName(r.lib), mode: r.mode, test: r.test, status: r.status };
 		for (const key of numeric) {
 			// A skipped row has empty cells; they read as 0 and `status` says why.
-			row[key] = r[key] === '' && r.status !== 'ok' ? 0 : num(r[key], `rivals.csv row ${n + 2} ${key}`);
+			if (r[key] === '' && r.status !== 'ok') {
+				row[key] = 0;
+			} else {
+				assert(r[key] !== '', `rivals.csv row ${n + 2} ${key} is empty`);
+				row[key] = num(r[key], `rivals.csv row ${n + 2} ${key}`);
+			}
 		}
 		row.same = r.same;
 		row.error = r.error;
@@ -560,27 +570,33 @@ function buildRivals() {
 
 	const ids = [];
 	for (const r of out) if (!ids.includes(r.lib)) ids.push(r.lib);
-	assert(ids.includes('Celer') && ids.includes('Roblox'), 'rivals.csv needs Celer and Roblox rows');
+	assert(
+		ids.includes('Celer') && ids.includes('CelerGenerated') && ids.includes('Roblox'),
+		'rivals.csv needs Celer, CelerGenerated and Roblox rows'
+	);
 	for (const id of ids) {
 		for (const mode of ['interpreted', 'native']) {
 			const have = out.filter((r) => r.lib === id && r.mode === mode).map((r) => r.test);
 			assert(have.length === WORKLOADS.length && WORKLOADS.every((w) => have.includes(w.name)), `rivals.csv: ${id} (${mode}) does not have exactly the six workloads`);
 		}
 	}
-	for (const w of WORKLOADS) {
-		for (const mode of ['interpreted', 'native']) {
-			assert(ok.some((r) => r.lib === 'Celer' && r.mode === mode && r.test === w.name), `rivals.csv: Celer ${mode} ${w.name} is not ok`);
+	for (const id of ['Celer', 'CelerGenerated']) {
+		for (const w of WORKLOADS) {
+			for (const mode of ['interpreted', 'native']) {
+				assert(ok.some((r) => r.lib === id && r.mode === mode && r.test === w.name), `rivals.csv: ${id} ${mode} ${w.name} is not ok`);
+			}
 		}
 	}
 
+	const distinctLibs = ids.filter((id) => !CELER_VARIANTS.has(id));
 	return {
 		version: meta.version,
 		date: meta.date,
 		luneblox: meta.luneblox,
 		rounds: [...rounds][0],
 		frames: [...frames][0],
-		totalLibs: ids.length,
-		serializedCount: ids.filter((id) => id !== 'Roblox').length,
+		totalLibs: distinctLibs.length,
+		serializedCount: distinctLibs.filter((id) => id !== 'Roblox').length,
 		libraries: ids.map((id) => ({ id, displayName: displayName(id) })),
 		rows: out,
 	};

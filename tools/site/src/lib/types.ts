@@ -39,6 +39,7 @@ export interface RivalRow {
 	fps: number;
 	bytes_per_msg: number;
 	zstd_bytes_per_msg: number;
+	total_mean: number;
 	same: string;
 	error: string;
 }

@@ -12,6 +12,10 @@ No change to `src/`, the wire format or schema hashes. Run `tools/gen_codecs.lua
 
 - **Field names such as `"@Q1"` (`tools/lib/gen_codecs.luau`):** a struct of six `NumberU8` fields with a field named `@Q` and a digit from 1 to 6 made `tools/gen_codecs.luau` write a module that did not compile.
 
+### Documentation
+
+- **The 19-library LuneBlox comparison is re-recorded for 0.3.2 (24 December 2026):** `benchmarks/results/rivals.csv` gains a `CelerGenerated` entry (Celer with `Config.CompiledCodecs`, shown apart from the 19 libraries) and a `total_mean` column, since medians leave out most garbage collection pauses. The benchmarks page shows both. With generated codecs Celer has the lowest Entities median and mean in both modes; without them it is `#4` by median.
+
 ## 0.3.2 - 2026-12-17
 
 No wire format or schema hash changes; servers and clients can upgrade independently.
