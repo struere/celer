@@ -145,5 +145,5 @@ win recorded in `docs/DESIGN.md`.
    Ask before pushing.
 2. Then the converter's `QuickNetTransport`, which needs a design discussion
    with the maintainer first.
-3. Publishing (Wally, GitHub org) waits for the maintainer: the GitLab
-   repository uses SHA-256 object IDs, which GitHub does not accept.
+3. Publishing to Wally waits for the maintainer (the repository is now
+   published on GitHub at `struere/celer` with SHA-256 object IDs).

@@ -348,7 +348,7 @@ function rewriteLinksInLine(line, ctx) {
 
 /**
  * The transformation applied to everything that is emitted: links to site
- * routes or to GitLab, `lua` fences become `luau`, headings move by `shift`.
+ * routes or to GitHub, `lua` fences become `luau`, headings move by `shift`.
  */
 function transform(markdown, ctx) {
 	const lines = markdown.split('\n');
