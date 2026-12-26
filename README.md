@@ -136,18 +136,18 @@ Check these when you switch:
 
 Courier's throughput benchmark in one pinned Studio Play Solo session
 (26 December 2026, Celer `0.3.3`). Median FPS over 10 runs of four rounds
-at 250 messages per frame. Higher is better. Most rows reached about 60 FPS in this session. Those ties do not measure spare throughput.
+at 250 messages per frame. Higher is better. Studio’s frame rate cap was set to 240 FPS.
 
 |Test|Courier|QuickNet|QuickNet² 0.6.2|Celer 0.3.3|
 |---|---|---|---|---|
-|Booleans|60|60|60|60|
-|Dict|60|60|60|60|
-|Entities|60|60|60|60|
-|Numbers|60|60|60|60|
-|Strings|43|43|51.5|53|
-|Vectors|60|60|60|60|
+|Booleans|196|160|190.5|192|
+|Dict|67|70|74.5|80|
+|Entities|133|109|120|125|
+|Numbers|149|156|170|172|
+|Strings|45|46|53|56|
+|Vectors|192|190.5|190|184|
 
-At 4× load (1,000 messages per frame), Celer recorded `Numbers` at **60** FPS (`60.0` mean), `Vectors` at **60** FPS (`60.0` mean), `Booleans` at **60** FPS (`60.0` mean).
+At 4× load (1,000 messages per frame), Celer recorded `Numbers` at **72** FPS (`73.1` mean), `Vectors` at **140** FPS (`139.6` mean), `Booleans` at **79** FPS (`77.3` mean).
 All 360 results had zero loss and correct payloads. See the
 [full Studio results](docs/DESIGN.md#studio-results) for means and ranges.
 

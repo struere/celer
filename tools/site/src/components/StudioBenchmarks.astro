@@ -140,7 +140,7 @@ const stressScale = Math.ceil(stressPeak / 20) * 20;
 				<div class="cx-body">
 					<p class="cx-title">Four times the load, Celer {studio.celerVersion}</p>
 					<p class="cx-note">
-						{fires} messages a frame, with several medians at the session ceiling. Higher is better. Bars
+						{fires} messages a frame, with Studio capped at 240 FPS. Higher is better. Bars
 						are the median of {studio.runs} runs; a line spans the lowest to the highest run.
 					</p>
 					<div class="groups stress" style={`--cx-ticks:${TICKS}`}>

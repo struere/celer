@@ -292,29 +292,29 @@ Courier's generated literal keys (see below; `Data.view`, `Data.columns` and
 A 10-run Studio session (4 rounds each, 250 messages a frame, Studio 0.751
 Play Solo pinned to `0x5555`) with Celer `2281ab7` and three other libraries.
 Each cell gives median FPS followed by mean FPS. The two loads produced
-360 results with no lost messages or wrong data. Most medians clustered at
-60 FPS, including at 4× load. This ceiling limits comparisons with older
-sessions that ran at higher frame rates.
+360 results with no lost messages or wrong data. Studio’s Maximum Frame Rate was set to
+240 FPS for both loads. The previous 60 FPS cap limited most core tests.
 
 |Test|Courier|QuickNet|QuickNet² 0.6.2|Celer 0.3.3|
 |---|---|---|---|---|
-|Booleans|60 (60.0)|60 (60.0)|60 (60.0)|60 (60.0)|
-|Dict|60 (59.6)|60 (60.0)|60 (60.0)|60 (60.0)|
-|Entities|60 (60.0)|60 (60.0)|60 (60.0)|60 (60.0)|
-|Numbers|60 (60.0)|60 (60.0)|60 (60.0)|60 (60.0)|
-|Strings|43 (41.9)|43 (43.0)|51.5 (50.5)|53 (53.1)|
-|Vectors|60 (60.0)|60 (60.0)|60 (60.0)|60 (60.0)|
+|Booleans|196 (194.2)|160 (159.5)|190.5 (189.5)|192 (192.8)|
+|Dict|67 (66.7)|70 (70.6)|74.5 (74.4)|80 (79.3)|
+|Entities|133 (133.3)|109 (109.4)|120 (119.4)|125 (125.0)|
+|Numbers|149 (148.4)|156 (154.9)|170 (169.0)|172 (171.4)|
+|Strings|45 (44.4)|46 (45.3)|53 (53.3)|56 (55.3)|
+|Vectors|192 (190.2)|190.5 (190.6)|190 (190.5)|184 (183.4)|
 
-Every Celer run: Booleans 60, 60, 60, 60, 60, 60, 60, 60, 60, 60; Dict 60, 60, 60, 60, 60, 60, 60, 60, 60, 60; Entities 60, 60, 60, 60, 60, 60, 60, 60, 60, 60; Numbers 60, 60, 60, 60, 60, 60, 60, 60, 60, 60; Strings 56, 54, 53, 53, 52, 52, 52, 53, 54, 52; Vectors 60, 60, 60, 60, 60, 60, 60, 60, 60, 60. Every QuickNet² run: Booleans 60, 60, 60, 60, 60, 60, 60, 60, 60, 60; Dict 60, 60, 60, 60, 60, 60, 60, 60, 60, 60; Entities 60, 60, 60, 60, 60, 60, 60, 60, 60, 60; Numbers 60, 60, 60, 60, 60, 60, 60, 60, 60, 60; Strings 52, 53, 52, 48, 46, 48, 51, 52, 52, 51; Vectors 60, 60, 60, 60, 60, 60, 60, 60, 60, 60.
+Every Celer run: Booleans 192, 185, 184, 197, 192, 192, 193, 189, 204, 200; Dict 76, 75, 75, 80, 80, 80, 79, 80, 84, 84; Entities 120, 118, 120, 128, 128, 124, 124, 126, 132, 130; Numbers 169, 160, 168, 168, 173, 172, 172, 176, 176, 180; Strings 52, 51, 51, 55, 56, 56, 57, 59, 59, 57; Vectors 184, 180, 177, 180, 184, 176, 185, 184, 192, 192. Every QuickNet² run: Booleans 196, 185, 188, 193, 192, 189, 192, 196, 184, 180; Dict 70, 72, 71, 76, 76, 72, 74, 75, 79, 79; Entities 114, 112, 116, 120, 120, 120, 118, 122, 128, 124; Numbers 156, 165, 168, 172, 164, 172, 172, 168, 176, 177; Strings 50, 48, 51, 55, 56, 51, 49, 56, 58, 59; Vectors 180, 180, 184, 196, 188, 188, 192, 193, 204, 200.
 
 At 4× load (`FiresPerFrame = 1000`, `4` rounds, 10 runs), ranges show the
-lowest and highest FPS across runs.
+lowest and highest FPS across runs. After a Windows Update restart, the final
+three stress runs used the same place, source, affinity and FPS cap.
 
 |Test|Courier|QuickNet|QuickNet²|Celer 0.3.3|
 |---|---|---|---|---|
-|Numbers|51.5 (50.9) `[48..52]`|52 (52.0) `[50..55]`|60 (59.9) `[59..60]`|60 (60.0) `[60..60]`|
-|Vectors|60 (60.0) `[60..60]`|60 (60.0) `[60..60]`|60 (60.0) `[60..60]`|60 (60.0) `[60..60]`|
-|Booleans|60 (59.8) `[58..60]`|50.5 (50.7) `[50..52]`|60 (60.0) `[60..60]`|60 (60.0) `[60..60]`|
+|Numbers|50 (50.7) `[48..54]`|53.5 (54.2) `[52..58]`|71 (71.5) `[65..79]`|72 (73.1) `[66..80]`|
+|Vectors|98 (97.7) `[92..104]`|92.5 (92.1) `[79..102]`|133 (132.6) `[124..138]`|140 (139.6) `[134..144]`|
+|Booleans|68 (68.4) `[65..74]`|52 (52.4) `[51..55]`|69 (69.7) `[67..76]`|79 (77.3) `[63..87]`|
 
 ### Earlier session: 17 December 2026 (v0.3.1)
 
