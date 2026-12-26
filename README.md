@@ -134,38 +134,22 @@ Check these when you switch:
 
 ## Performance
 
-Courier's throughput bench in Roblox Studio, FPS, median of 10 runs in one
-session (17 December 2026, Celer `0.3.1`), higher is better. Studio caps at 240
-and the bench counts in steps of 4.
+Courier's throughput benchmark in one pinned Studio Play Solo session
+(26 December 2026, Celer `0.3.3`). Median FPS over 10 runs of four rounds
+at 250 messages per frame. Higher is better. Most rows reached about 60 FPS in this session. Those ties do not measure spare throughput.
 
-|Test|Courier|QuickNet|QuickNet² 0.6.2|Celer|
+|Test|Courier|QuickNet|QuickNet² 0.6.2|Celer 0.3.3|
 |---|---|---|---|---|
-|Booleans|220|210|216|226|
-|Dict|96|99|104|113|
-|Entities|176|142|160.5|165|
-|Numbers|202.5|194.5|208.5|220|
-|Strings|56|62|72|76|
-|Vectors|224|218|222|218|
+|Booleans|60|60|60|60|
+|Dict|60|60|60|60|
+|Entities|60|60|60|60|
+|Numbers|60|60|60|60|
+|Strings|43|43|51.5|53|
+|Vectors|60|60|60|60|
 
-Celer wins Dict (+10.6 mean over QuickNet², 95% CI `[+8.2, +13.0]`), Strings
-(+4.8, `[+2.0, +7.6]`) and Numbers (+7.7, `[+3.0, +12.1]`) over both QuickNet²
-and Courier, and beats QuickNet² on Entities (+5.2, `[+3.4, +7.1]`). Booleans
-and Vectors are ties near the 240 cap (Booleans `+7.5 [-0.5, +15.4]`, Vectors
-`-5.3 [-12.8, +2.7]` against QuickNet²), with 0 vs 1,024 bytes per message
-client allocation on Numbers. Courier leads Entities by 9.8 (`[8.1, 11.5]`)
-because its generated code writes literal field names into bytecode; with
-[generated codecs](#large-struct-arrays) of its own, Celer leads it by 3.7
-(`[+1.1, +6.2]`, a separate 10-run session on 23 December 2026). Under 4×
-load (1,000 messages a frame, 10 Studio runs), Celer leads `Numbers` at **107**
-FPS (`103.5` mean) vs QuickNet² `93.5` and Courier `64`, and `Booleans` at **100**
-FPS (`99.3` mean) vs QuickNet² `87` and Courier `83`, while `Vectors` at `169`
-FPS (`168.5` mean) trails QuickNet² `188.5` and leads Courier `135`. In 0.3.2
-the Vector3 codecs call Studio 0.751's buffer vector builtins as fastcalls: in a
-separate 10-run 4× `Vectors` session Celer 0.3.2 ran at **149** FPS against
-QuickNet² `138` and 0.3.1's `129` (see the
-[changelog](CHANGELOG.md#032---2026-12-17)). Every run and the measurements behind
-this are in
-[docs/DESIGN.md](docs/DESIGN.md#studio-results).
+At 4× load (1,000 messages per frame), Celer recorded `Numbers` at **60** FPS (`60.0` mean), `Vectors` at **60** FPS (`60.0` mean), `Booleans` at **60** FPS (`60.0` mean).
+All 360 results had zero loss and correct payloads. See the
+[full Studio results](docs/DESIGN.md#studio-results) for means and ranges.
 
 ## Multi-library benchmark (LuneBlox)
 
@@ -271,7 +255,7 @@ npm run dev     # local dev preview
 
 The pages and chart datasets come from this README, `docs/`,
 `examples/player-state/`, `CHANGELOG.md`, and
-`benchmarks/results/{baseline,rivals,studio-core,studio-4x,studio-vectors-4x}.csv`.
+`benchmarks/results/{baseline,rivals,studio-core,studio-4x}.csv`.
 
 ## License
 

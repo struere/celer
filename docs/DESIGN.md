@@ -287,7 +287,36 @@ the cap. Entities beats QuickNet² by +6.5 and trails Courier by 5.5 because of
 Courier's generated literal keys (see below; `Data.view`, `Data.columns` and
 `Data.refilled` go past that floor).
 
-### 17 December 2026 session (v0.3.1)
+### 26 December 2026 session (v0.3.3)
+
+A 10-run Studio session (4 rounds each, 250 messages a frame, Studio 0.751
+Play Solo pinned to `0x5555`) with Celer `2281ab7` and three other libraries.
+Each cell gives median FPS followed by mean FPS. The two loads produced
+360 results with no lost messages or wrong data. Most medians clustered at
+60 FPS, including at 4× load. This ceiling limits comparisons with older
+sessions that ran at higher frame rates.
+
+|Test|Courier|QuickNet|QuickNet² 0.6.2|Celer 0.3.3|
+|---|---|---|---|---|
+|Booleans|60 (60.0)|60 (60.0)|60 (60.0)|60 (60.0)|
+|Dict|60 (59.6)|60 (60.0)|60 (60.0)|60 (60.0)|
+|Entities|60 (60.0)|60 (60.0)|60 (60.0)|60 (60.0)|
+|Numbers|60 (60.0)|60 (60.0)|60 (60.0)|60 (60.0)|
+|Strings|43 (41.9)|43 (43.0)|51.5 (50.5)|53 (53.1)|
+|Vectors|60 (60.0)|60 (60.0)|60 (60.0)|60 (60.0)|
+
+Every Celer run: Booleans 60, 60, 60, 60, 60, 60, 60, 60, 60, 60; Dict 60, 60, 60, 60, 60, 60, 60, 60, 60, 60; Entities 60, 60, 60, 60, 60, 60, 60, 60, 60, 60; Numbers 60, 60, 60, 60, 60, 60, 60, 60, 60, 60; Strings 56, 54, 53, 53, 52, 52, 52, 53, 54, 52; Vectors 60, 60, 60, 60, 60, 60, 60, 60, 60, 60. Every QuickNet² run: Booleans 60, 60, 60, 60, 60, 60, 60, 60, 60, 60; Dict 60, 60, 60, 60, 60, 60, 60, 60, 60, 60; Entities 60, 60, 60, 60, 60, 60, 60, 60, 60, 60; Numbers 60, 60, 60, 60, 60, 60, 60, 60, 60, 60; Strings 52, 53, 52, 48, 46, 48, 51, 52, 52, 51; Vectors 60, 60, 60, 60, 60, 60, 60, 60, 60, 60.
+
+At 4× load (`FiresPerFrame = 1000`, `4` rounds, 10 runs), ranges show the
+lowest and highest FPS across runs.
+
+|Test|Courier|QuickNet|QuickNet²|Celer 0.3.3|
+|---|---|---|---|---|
+|Numbers|51.5 (50.9) `[48..52]`|52 (52.0) `[50..55]`|60 (59.9) `[59..60]`|60 (60.0) `[60..60]`|
+|Vectors|60 (60.0) `[60..60]`|60 (60.0) `[60..60]`|60 (60.0) `[60..60]`|60 (60.0) `[60..60]`|
+|Booleans|60 (59.8) `[58..60]`|50.5 (50.7) `[50..52]`|60 (60.0) `[60..60]`|60 (60.0) `[60..60]`|
+
+### Earlier session: 17 December 2026 (v0.3.1)
 
 A fresh 10-run Studio session (4 rounds each, 250 messages a frame, 0.0% loss and no wrong-data rows, unpinned Studio Play Solo) with Celer `0.3.1` (`b862f6d`) beside Courier, QuickNet and QuickNet² 0.6.2. Median (mean), higher is better:
 

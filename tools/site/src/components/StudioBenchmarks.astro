@@ -7,7 +7,9 @@ interface Props {
 
 const { data } = Astro.props;
 const { studio } = data;
-const CAP = 240;
+const CAP = Math.ceil(Math.max(...studio.workloads.flatMap((w) =>
+	w.entries.flatMap((e) => [e.medianFps, ...e.runs])
+)) / 10) * 10;
 const TICKS = 4;
 const results = `${data.repoUrl}/blob/main/docs/DESIGN.md#studio-results`;
 
@@ -55,7 +57,7 @@ const stressScale = Math.ceil(stressPeak / 20) * 20;
 		<div class="cx-body">
 			<p class="cx-title">Frames per second in Roblox Studio, Celer {studio.celerVersion}</p>
 			<p class="cx-note">
-				Higher is better; 240 FPS cap, the right edge of each chart. {studio.firesPerFrame} messages a frame.
+				Higher is better. The chart extends to {CAP} FPS. {studio.firesPerFrame} messages a frame.
 				{hasRuns && 'Where every run was published, a line spans the lowest to the highest.'}
 			</p>
 			<div class="cx-legend">
@@ -138,7 +140,7 @@ const stressScale = Math.ceil(stressPeak / 20) * 20;
 				<div class="cx-body">
 					<p class="cx-title">Four times the load, Celer {studio.celerVersion}</p>
 					<p class="cx-note">
-						{fires} messages a frame, which keeps every library below the cap. Higher is better. Bars
+						{fires} messages a frame, with several medians at the session ceiling. Higher is better. Bars
 						are the median of {studio.runs} runs; a line spans the lowest to the highest run.
 					</p>
 					<div class="groups stress" style={`--cx-ticks:${TICKS}`}>
