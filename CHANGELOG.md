@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Updated Nuntiare to 55ba60c. Revalidate a replacement generated codec entry and reuse tagged struct factories across validation samples. Wire formats are unchanged.
+- Refreshed the isolated and 19-library headless measurements on 26 December. Studio results retain their original dates.
+
 ## 0.3.3 - 2026-12-24
 
 No wire format or schema hash changes; servers and clients can upgrade independently. The runtime is 0.3.2's (only `Celer.VERSION` differs in `src/`), so the Lune baseline is not re-recorded. To get the faster decoders, run `tools/gen_codecs.luau` again; modules it wrote before still work.

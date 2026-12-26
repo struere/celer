@@ -175,25 +175,21 @@ Headless comparison of Celer against 18 networking libraries (`Courier`, `QuickN
 plus raw `Roblox` excluded from CPU ranks because headless `FireServer` skips engine
 serialization), `250` payloads/frame on `luneblox 0.10.13` (i7-12700F P-cores,
 median ms/frame across 3 rounds, lower is better, `0%` loss, `Same` verified,
-`v0.3.2`, 24 December 2026):
+`v0.3.3`, 26 December 2026):
 
 | Test | Celer (interp / `@native`) | #1 Serialized (interp) | #1 Serialized (`@native`) | Celer B/msg (zstd) |
 |---|---|---|---|---:|
-| Booleans | **5.15 ms** / 2.12 ms | **Celer** (5.15) | QuickNet² (2.05) | 127 (127) |
-| Entities | 8.03 ms / 5.21 ms | Courier (5.19) | Courier (2.14) | 602 (602) |
-| Entities, [generated codecs](#large-struct-arrays) | **4.58 ms** / **1.75 ms** | **Celer** (4.58) | **Celer** (1.75) | 602 (602) |
-| Strings | **12.06 ms** / 11.19 ms | **Celer** (12.06) | QuickNet² (11.13) | 3298 (2112) |
-| Numbers | 2.55 ms / **1.55 ms** | QuickNet² (2.42) | **Celer** (1.55) | 1002 (1002) |
-| Dict | **10.17 ms** / **7.22 ms** | **Celer** (10.17) | **Celer** (7.22) | 2005 (1435) |
-| Vectors | 2.37 ms / **0.35 ms** | QuickNet² (2.30) | **Celer** (0.35) | 1202 (1067) |
+| Booleans | **5.12 ms** / 2.12 ms | **Celer** (5.12) | QuickNet² (2.02) | 127 (127) |
+| Entities | 7.95 ms / 5.48 ms | Courier (5.34) | Courier (1.81) | 602 (602) |
+| Entities, [generated codecs](#large-struct-arrays) | **4.80 ms** / **1.79 ms** | **Celer** (4.80) | **Celer** (1.79) | 602 (602) |
+| Strings | **11.45 ms** / 11.33 ms | **Celer** (11.45) | QuickNet² (10.90) | 3298 (2112) |
+| Numbers | 2.53 ms / **1.48 ms** | QuickNet² (2.42) | **Celer** (1.48) | 1002 (1002) |
+| Dict | **10.07 ms** / **7.45 ms** | **Celer** (10.07) | **Celer** (7.45) | 2005 (1435) |
+| Vectors | **2.35 ms** / **0.34 ms** | **Celer** (2.35) | **Celer** (0.34) | 1202 (1067) |
 
-Celer ranks among 17 serialized libraries on Dict and Strings (`ByteNet` skips
-both) and among 18 on the other workloads. The generated row is Celer with
-`Celer.Config.CompiledCodecs` set (0.3.3's generator), as Courier and others also generate code; the
-default is `#4` on Entities. Identical code differs by about 4% between rows here, so
-`@native` Booleans and Strings are ties. Medians leave out most garbage collection
-pauses: by mean, generated Entities is `6.10` / `3.42 ms` against Courier's `6.71` /
-`3.58`, where the `@native` lead is within what other runs found to be level.
+The generated Entities row substitutes Celer with compiled codecs for the
+default entry. ByteNet skips Dict and Strings. Close medians can change order
+between processes. See the mean and P99 columns for the cost of GC pauses.
 
 All 19 libraries are also wired into `bench-courier.rbxl` in the benchmark suite
 for Studio runs via `python tools/studio/bench.py --libs all`. Complete per-library
@@ -210,14 +206,14 @@ full-Celer measurements):
 
 | Schema | ms/frame | What the listener gets |
 | --- | ---: | --- |
-| `{ Entity }` | 3.8 | a new array of new tables |
-| `Data.refilled({ Entity })` | 2.1 | the same tables, refilled: copy what you keep |
+| `{ Entity }` | 3.75 | a new array of new tables |
+| `Data.refilled({ Entity })` | 2.05 | the same tables, refilled: copy what you keep |
 | `Data.refilled({ Entity })` + `CompiledCodecs` | 1.0 | the same pooled tables with literal-key generated codecs (64 MB Lune) |
-| `Data.columns(Entity)` | 1.7 | one array per field (a different wire format) |
-| `Data.view(Entity)` | 1.0 | a read-only view of the buffer, decoded on `get` or `each` |
+| `Data.columns(Entity)` | 1.59 | one array per field (a different wire format) |
+| `Data.view(Entity)` | 0.96 | a read-only view of the buffer, decoded on `get` or `each` |
 
-Reading one field (`x`) through `view:get(i, "x")` costs `1.6 ms` total native
-(`5.7 ms` interpreted), while iterating all six fields with
+Reading one field (`x`) through `view:get(i, "x")` costs `1.59 ms` total native
+(`5.62 ms` interpreted), while iterating all six fields with
 `for i, id, x, y, z, vx, vy in view:each("id", "x", "y", "z", "vx", "vy") do`
 avoids per-row tables and cuts decode time by `3.0x–3.6x` compared with
 `view:get`. For hot struct schemas that must return plain tables, generate an

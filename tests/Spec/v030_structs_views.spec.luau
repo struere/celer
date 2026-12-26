@@ -277,6 +277,17 @@ do
 	local rowKey, threeKey = Schema.canonicalize(schemas.One[1]), Schema.canonicalize(schemas.One[3])
 	local itemKey = Schema.canonicalize(schemas.Refilled[4])
 	local tenKey = Schema.canonicalize(schemas.Ten[1])
+	-- A checked module can replace an entry under the same schema key.
+	do
+		local module = generated()
+		local config = with(module)
+		Compiler.compileType(schemas.One[1], config)
+		local original = module.structs[rowKey]
+		module.structs[rowKey] = {}
+		fails("does not match the runtime codec", Compiler.compileType, schemas.One[1], config)
+		module.structs[rowKey] = original
+		Compiler.compileType(schemas.One[1], config)
+	end
 	local function tampered(schema: any, change: (structs: any) -> ())
 		local module = generated()
 		change(module.structs)

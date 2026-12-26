@@ -11,8 +11,9 @@ local Compiled = {}
 local FORMAT = 1
 local GENERATOR = "tools/gen_codecs.luau"
 
--- Per CompiledCodecs table, the canonical schemas that passed the comparison.
-local checked: { [any]: { [string]: boolean } } = setmetatable({}, { __mode = "k" }) :: any
+-- Per CompiledCodecs table, remember the exact entry that passed for each schema.
+-- Weak values let replaced factories and their captures go immediately.
+local checked: { [any]: { [string]: any } } = setmetatable({}, { __mode = "k" }) :: any
 
 local function same(a: any, b: any): boolean
 	if type(a) ~= "table" or type(b) ~= "table" then
@@ -127,15 +128,10 @@ local function checkU8(entry: any, keys: { string }, fields: { any })
 	-- Nine rows use both the unrolled loops, of four and of five, and their rest.
 	local clean, odd, few = rows(9, false), rows(9, true), rows(2, false)
 	local size = 8 + 9 * n
+	local runtimeTagged = Structs.compile(keys, fields, tag, "variant")
+	local madeTagged = Structs.compile(keys, fields, tag, "variant", entry)
 	for _, row in odd do
-		compare(
-			"the struct",
-			size,
-			Structs.compile(keys, fields, tag, "variant"),
-			Structs.compile(keys, fields, tag, "variant", entry),
-			row,
-			instances
-		)
+		compare("the struct", size, runtimeTagged, madeTagged, row, instances)
 	end
 	for _, fast in { true, false } do
 		local hints = { useLutForU8StructEncode = fast, useStrByteForU8StructDecode = fast }
@@ -167,10 +163,10 @@ function Compiled.find(module: any, canonical: string, keys: { string }, fieldCo
 	end
 	local done = checked[module]
 	if done == nil then
-		done = {}
+		done = setmetatable({}, { __mode = "v" }) :: any
 		checked[module] = done
 	end
-	if done[canonical] then
+	if rawequal(done[canonical], entry) then
 		return entry
 	end
 
@@ -188,7 +184,7 @@ function Compiled.find(module: any, canonical: string, keys: { string }, fieldCo
 	if not ok then
 		error(`Celer: Config.CompiledCodecs does not match the runtime codec of {canonical}: {problem}; generate it again with {GENERATOR}`)
 	end
-	done[canonical] = true
+	done[canonical] = entry
 	return entry
 end
 
