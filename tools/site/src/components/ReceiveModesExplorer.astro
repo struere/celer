@@ -1,4 +1,5 @@
 ---
+import { withBase } from '../lib/site.mjs';
 import type { BaselineRow, BenchMode, BenchmarksData } from '../lib/types';
 
 interface Props {
@@ -149,8 +150,8 @@ const json = JSON.stringify(payload).replace(/</g, '\\u003c');
 				</p>
 			</div>
 			<p class="links">
-				Read how to <a href="/api/#receive-modes">choose a receive mode</a> or the
-				<a href="/design/">design notes</a>.
+				Read how to <a href={withBase("/api/#receive-modes")}>choose a receive mode</a> or the
+				<a href={withBase("/design/")}>design notes</a>.
 			</p>
 		</div>
 	</div>

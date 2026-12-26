@@ -303,7 +303,7 @@ end
 
 -- 7. The hashes are Celer's own: those fixed by hand in the wire fixtures.
 do
-	local fixture = fs.readFile("tests/Spec/wire_compatibility.spec.luau")
+	local fixture = string.gsub(fs.readFile("tests/Spec/wire_compatibility.spec.luau"), "\r\n", "\n")
 	local body = string.match(fixture, "local function register%(celer%)(.-)\nend\n")
 	assert(body, "the wire fixture's declarations")
 	local path = `{DIR}/wire.luau`

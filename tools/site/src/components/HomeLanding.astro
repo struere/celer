@@ -1,5 +1,6 @@
 ---
 import { Code, TabItem, Tabs } from '@astrojs/starlight/components';
+import { withBase } from '../lib/site.mjs';
 import type { BaselineRow, BenchMode, BenchmarksData, QuickStartData } from '../lib/types';
 
 interface Props {
@@ -8,7 +9,7 @@ interface Props {
 }
 
 const { data, quickstart } = Astro.props;
-const releases = `${data.repoUrl}/-/releases`;
+const releases = `${data.repoUrl}/releases`;
 
 function row(suite: BaselineRow['suite'], mode: BenchMode, test: string): BaselineRow {
 	const found = data.baseline.find((r) => r.suite === suite && r.mode === mode && r.test === test);
@@ -83,21 +84,21 @@ const share = (ms: number) => `--w:${((ms / scale) * 100).toFixed(2)}%`;
 const readsFields = (test: string) => test.includes('+get');
 
 const guides = [
-	{ href: '/getting-started/', title: 'Getting started', text: 'Install the model, declare events and send the first call.' },
-	{ href: '/example/', title: 'Player-state example', text: 'A small game with checked input, a public snapshot and a request that can fail.' },
-	{ href: '/api/', title: 'API reference', text: 'Every method, schema, receive mode, setting and limit.' },
-	{ href: '/schema-check/', title: 'Schema check', text: 'Find events a client and a server declare differently, before you run the game.' },
-	{ href: '/upgrading/', title: 'Upgrading', text: 'What to change when you move from an earlier version.' },
-	{ href: '/benchmarks/', title: 'Benchmarks', text: `Timings in Roblox Studio and Lune, beside ${data.rivals.serializedCount - 1} other libraries.` },
-	{ href: '/design/', title: 'Design', text: 'How packets, queues and codecs work, and what was measured on the way.' },
-	{ href: '/changelog/', title: 'Changelog', text: 'What changed in each release.' },
+	{ href: withBase('/getting-started/'), title: 'Getting started', text: 'Install the model, declare events and send the first call.' },
+	{ href: withBase('/example/'), title: 'Player-state example', text: 'A small game with checked input, a public snapshot and a request that can fail.' },
+	{ href: withBase('/api/'), title: 'API reference', text: 'Every method, schema, receive mode, setting and limit.' },
+	{ href: withBase('/schema-check/'), title: 'Schema check', text: 'Find events a client and a server declare differently, before you run the game.' },
+	{ href: withBase('/upgrading/'), title: 'Upgrading', text: 'What to change when you move from an earlier version.' },
+	{ href: withBase('/benchmarks/'), title: 'Benchmarks', text: `Timings in Roblox Studio and Lune, beside ${data.rivals.serializedCount - 1} other libraries.` },
+	{ href: withBase('/design/'), title: 'Design', text: 'How packets, queues and codecs work, and what was measured on the way.' },
+	{ href: withBase('/changelog/'), title: 'Changelog', text: 'What changed in each release.' },
 ];
 ---
 
 <div class="home" data-home-landing>
 	<section class="hero-grid not-content" aria-label="Introduction">
 		<div class="intro">
-			<a class="release" href={`${releases}/v${data.version}`}>Release v{data.version}</a>
+			<a class="release" href={`${releases}/tag/v${data.version}`}>Release v{data.version}</a>
 			{/* The page's h1 is Starlight's own title, kept for assistive technology. */}
 			<p class="name" aria-hidden="true">Celer</p>
 			<p class="summary">
@@ -105,8 +106,8 @@ const guides = [
 				schemas, and it sends each frame's calls together in one compact buffer.
 			</p>
 			<div class="actions">
-				<a class="action primary" href="/getting-started/">Get started</a>
-				<a class="action" href="/benchmarks/">Explore benchmarks</a>
+				<a class="action primary" href={withBase("/getting-started/")}>Get started</a>
+				<a class="action" href={withBase("/benchmarks/")}>Explore benchmarks</a>
 				<a class="action plain" href={releases}>Releases</a>
 			</div>
 			<dl class="readings">
@@ -186,7 +187,7 @@ const guides = [
 			<div>
 				<h3>Receives large arrays cheaply</h3>
 				<p>
-					<a href="/api/#receive-modes">Receive modes</a> reuse tables, read the buffer directly or
+					<a href={withBase("/api/#receive-modes")}>Receive modes</a> reuse tables, read the buffer directly or
 					split fields into columns. For struct-heavy events, generate codecs ahead of time and
 					assign <code>Config.CompiledCodecs</code>; the wire format stays the same.
 				</p>
@@ -202,7 +203,7 @@ const guides = [
 			<div>
 				<h3>Shows what each call costs</h3>
 				<p>
-					<a href="/api/#measuring-payloads"><code>Celer:measure</code></a> reports a call's bytes and
+					<a href={withBase("/api/#measuring-payloads")}><code>Celer:measure</code></a> reports a call's bytes and
 					which fields take them. Types such as <code>ServerEvent</code> and
 					<code>ClientEvent</code> keep each side to the methods it can use.
 				</p>
@@ -228,7 +229,7 @@ const guides = [
 				<span><i class="cx-c1"></i>Encode</span>
 				<span><i class="cx-c2"></i>Decode</span>
 			</div>
-			<p><a href="/benchmarks/">See all benchmarks</a></p>
+			<p><a href={withBase("/benchmarks/")}>See all benchmarks</a></p>
 			<p class="sr-only" role="status" data-home-status></p>
 		</div>
 		<div class="snapshot cx">
@@ -301,7 +302,7 @@ const guides = [
 				<div class="rail-head not-content">
 					<h2 id="home-new">What's new in v{data.version}</h2>
 					<p>
-						<a href="/changelog/">Read the full changelog</a>
+						<a href={withBase("/changelog/")}>Read the full changelog</a>
 					</p>
 				</div>
 				<div class="whats-new">

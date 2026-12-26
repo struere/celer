@@ -20,12 +20,12 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { REPO_URL, withBase } from '../src/lib/site.mjs';
 
 const SITE_DIR = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
 const ROOT = path.resolve(SITE_DIR, '../..');
-const REPO_URL = 'https://gitlab.com/adiont/iterum/celer';
-const BLOB_URL = `${REPO_URL}/-/blob/main/`;
-const TREE_URL = `${REPO_URL}/-/tree/main/`;
+const BLOB_URL = `${REPO_URL}/blob/main/`;
+const TREE_URL = `${REPO_URL}/tree/main/`;
 const VERBOSE = process.argv.includes('--verbose');
 
 // Nothing about a release is written down here. The Studio session's date and
@@ -248,7 +248,7 @@ function rewriteTarget(raw, ctx) {
 		if (anchor) {
 			assert(slugsOfFile(ctx.srcFile).has(anchor), `${ctx.srcFile}: link "${raw}" points at a heading that does not exist`);
 		}
-		return ctx.anchorBase ? `${ctx.anchorBase}${raw}` : raw;
+		return ctx.anchorBase ? `${withBase(ctx.anchorBase)}${raw}` : raw;
 	}
 
 	const hash = raw.indexOf('#');
@@ -265,7 +265,7 @@ function rewriteTarget(raw, ctx) {
 	const route = SITE_ROUTES[resolved];
 	if (route) {
 		if (anchor) assert(slugsOfFile(resolved).has(anchor), `${ctx.srcFile}: link "${raw}" points at "#${anchor}", which is not a heading of ${resolved}`);
-		return anchor ? `${route}#${anchor}` : route;
+		return anchor ? `${withBase(route)}#${anchor}` : withBase(route);
 	}
 
 	const isDir = statSync(abs).isDirectory();
@@ -857,8 +857,8 @@ function buildStudioMain({ design, readme, changelog, release }) {
 		runs: runIds.length,
 		entries,
 		gains,
-		designAnchor: `/design/#${slugify(found.title)}`,
-		changelogAnchor: `/changelog/#${slugify(heads[0].text)}`,
+		designAnchor: withBase(`/design/#${slugify(found.title)}`),
+		changelogAnchor: withBase(`/changelog/#${slugify(heads[0].text)}`),
 	};
 }
 
@@ -970,7 +970,7 @@ function buildDownloads(version, baseline, studio, rivals, studioMain) {
 		assert(rows === expectRows, `${rel} has ${rows} data rows, expected ${expectRows}`);
 		const bytes = Buffer.byteLength(readFileSync(path.join(ROOT, rel)));
 		copyFileSync(path.join(ROOT, rel), path.join(dir, d.filename));
-		return { ...d, href: `/data/${d.filename}`, rows, bytes };
+		return { ...d, href: withBase(`/data/${d.filename}`), rows, bytes };
 	});
 }
 
@@ -1287,7 +1287,7 @@ import ReceiveModesExplorer from '../../components/ReceiveModesExplorer.astro';
 import CsvDownloads from '../../components/CsvDownloads.astro';
 import benchmarks from '../../data/benchmarks.json';
 
-How fast Celer ${version} is, measured in Roblox Studio and under Lune. The numbers come from \`benchmarks/results/\`. Earlier sessions, per-release studies and rejected experiments are in [Benchmark history](/benchmark-history/); the methods are in the [design notes](/design/#studio-results).
+How fast Celer ${version} is, measured in Roblox Studio and under Lune. The numbers come from \`benchmarks/results/\`. Earlier sessions, per-release studies and rejected experiments are in [Benchmark history](${withBase('/benchmark-history/')}); the methods are in the [design notes](${withBase('/design/#studio-results')}).
 
 ## Six workloads
 
@@ -1319,7 +1319,7 @@ Median milliseconds a frame under Lune, v0.2.0 against v${version}. Lower is bet
 |---|---|---:|---:|---:|
 ${improvementRows}
 
-In the v${benchmarks.studio.celerVersion} Studio session at four times the load, Celer ran Booleans at ${heavyBooleansCeler.medianFps} FPS against ${heavyBooleansQn2.medianFps} for QuickNet², and Numbers at ${heavyNumbersCeler.medianFps} against ${heavyNumbersQn2.medianFps}. v0.3.1 also hardened \`Data.Any\`: the heap a nested-list decode of 8,384 bytes allocates fell from 3,962.2 KB to 0.0 KB, and native delivery of paired \`Data.Any\` workloads takes 5.2% to 36.8% less time. [Benchmark history](/benchmark-history/) has each release's full study.
+In the v${benchmarks.studio.celerVersion} Studio session at four times the load, Celer ran Booleans at ${heavyBooleansCeler.medianFps} FPS against ${heavyBooleansQn2.medianFps} for QuickNet², and Numbers at ${heavyNumbersCeler.medianFps} against ${heavyNumbersQn2.medianFps}. v0.3.1 also hardened \`Data.Any\`: the heap a nested-list decode of 8,384 bytes allocates fell from 3,962.2 KB to 0.0 KB, and native delivery of paired \`Data.Any\` workloads takes 5.2% to 36.8% less time. [Benchmark history](${withBase('/benchmark-history/')}) has each release's full study.
 
 ## Download raw CSVs
 
@@ -1344,7 +1344,7 @@ python tools/studio/bench.py --libs all --runs 3 --rounds 4 --csv build/studio.c
 	})}
 import MdFragment from '../../components/MdFragment.astro';
 
-What was measured earlier, what each release changed, and what was tried and dropped. The current numbers are on [Benchmarks](/benchmarks/); the long form of every study is in the [design notes](/design/).
+What was measured earlier, what each release changed, and what was tried and dropped. The current numbers are on [Benchmarks](${withBase('/benchmarks/')}); the long form of every study is in the [design notes](${withBase('/design/')}).
 
 ${history}
 `;

@@ -4,11 +4,11 @@ Celer is a runtime-schema networking library for Roblox: events and functions
 declared with Luau schemas, batched into one buffer per frame, with codecs
 built once per event when it is registered.
 
-Release: [v0.3.3](https://gitlab.com/adiont/iterum/celer/-/releases/v0.3.3) · [Docs & benchmarks](https://celer-03641a.gitlab.io/)
+Release: [v0.3.3](https://github.com/struere/celer/releases/tag/v0.3.3) · [Docs & benchmarks](https://struere.github.io/celer/)
 
 ## Install
 
-Download `Celer.rbxm` (minified, with `--!native` hints and Luau types preserved) or `Celer-source.rbxm` (readable source) from [GitLab Releases](https://gitlab.com/adiont/iterum/celer/-/releases) and put it in `ReplicatedStorage` under the name `Celer`.
+Download `Celer.rbxm` (minified, with `--!native` hints and Luau types preserved) or `Celer-source.rbxm` (readable source) from [GitHub Releases](https://github.com/struere/celer/releases) and put it in `ReplicatedStorage` under the name `Celer`.
 
 Coming from `v0.1.2`? [Upgrading from 0.1.2](docs/UPGRADING.md) covers the move.
 
@@ -263,7 +263,7 @@ fixtures, use `lune run tools/typecheck.luau`.
 ## Documentation site
 
 CI builds and publishes the Astro Starlight documentation site and interactive
-benchmark explorers to GitLab Pages from `main`. To build or preview it locally
+benchmark explorers to GitHub Pages from `main`. To build or preview it locally
 (Node 22+), then open `public/index.html` (or use the dev server):
 
 ```sh

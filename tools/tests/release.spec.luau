@@ -69,17 +69,17 @@ assert(string.match(Toolchain.pinned("luau-lsp"), "^%d+%.%d+%.%d+$"), "luau-lsp 
 assert(not pcall(Toolchain.pinned, "absent-tool"), "an unpinned tool is refused")
 
 -- CI installs the same versions.
-local ci = fs.readFile(".gitlab-ci.yml")
+local ci = fs.readFile(".github/workflows/ci.yml")
 for variable, tool in { LUNE = "lune", DARKLUA = "darklua", ARGON = "argon", LUAU_LSP = "luau-lsp" } do
 	local version = string.match(ci, `\n%s*{variable}_VERSION: "([^"]+)"`)
-	assert(version == Toolchain.pinned(tool), `.gitlab-ci.yml {variable}_VERSION must match rokit.toml`)
+	assert(version == Toolchain.pinned(tool), `.github/workflows/ci.yml {variable}_VERSION must match rokit.toml`)
 end
 
 -- Release version strings stay aligned across source, README, SCHEMA_CHECK, and CHANGELOG.
 local initSrc = fs.readFile("src/init.luau")
 local version = assert(string.match(initSrc, 'VERSION%s*=%s*"([^"]+)"'), "src/init.luau must define VERSION")
 local readme = fs.readFile("README.md")
-assert(string.find(readme, `releases/v{version}`, 1, true), `README.md release link must reference v{version}`)
+assert(string.find(readme, `releases/tag/v{version}`, 1, true), `README.md release link must reference v{version}`)
 local schemaCheckDoc = fs.readFile("docs/SCHEMA_CHECK.md")
 assert(string.find(schemaCheckDoc, `Celer {version}`, 1, true), `docs/SCHEMA_CHECK.md sample output must show Celer {version}`)
 local changelog = (string.gsub(fs.readFile("CHANGELOG.md"), "\r\n", "\n"))

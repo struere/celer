@@ -1,38 +1,32 @@
 #!/usr/bin/env node
-// Checks the built site (the Astro outDir, `public/` in the repository root):
-// every expected page exists, and every internal link of every page points at a
-// file that exists and, when it has a #fragment, at an id that exists on it.
-//
-//   node scripts/check-links.mjs [directory]
-//
-// Prints `(source -> href -> reason)` for each broken link and exits 1; on
-// success prints the counts and exits 0.
+// Checks the built site (Astro outDir, `public/` in the repository root):
+// every expected page exists, and every internal link uses BASE_PATH and
+// resolves to an existing file and #fragment id.
 
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { BASE_PATH } from '../src/lib/site.mjs';
 
 const SITE_DIR = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
-// astro.config.mjs: outDir '../../public', relative to tools/site.
 const PUBLIC_DIR = path.resolve(process.argv[2] ?? path.join(SITE_DIR, '../../public'));
+const BASE_PREFIX = BASE_PATH === '/' ? '' : BASE_PATH.replace(/\/+$/, '');
 
 const EXPECTED_ROUTES = [
 	'index.html',
 	'getting-started/index.html',
 	'example/index.html',
+	'api/index.html',
 	'schema-check/index.html',
 	'upgrading/index.html',
-	'api/index.html',
 	'benchmarks/index.html',
 	'benchmark-history/index.html',
 	'design/index.html',
 	'changelog/index.html',
 ];
 
-// Links that leave the site (or are not links to a page) are not checked.
 const EXTERNAL = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
-
-const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0' };
 
 function unescapeHtml(text) {
 	return text.replace(/&(?:#(\d+)|#x([0-9a-f]+)|([a-z]+));/gi, (whole, dec, hex, name) => {
@@ -59,7 +53,6 @@ function safeDecode(text) {
 	}
 }
 
-/** Every id (and legacy <a name>) a browser can scroll to on this page. */
 function collectIds(html) {
 	const ids = new Set();
 	const body = html.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, '').replace(/<!--[\s\S]*?-->/g, '');
@@ -81,11 +74,10 @@ function collectHrefs(body) {
 	return hrefs;
 }
 
-/** The URL path a file is served at: `api/index.html` -> `/api/`. */
 function routeOf(rel) {
-	if (rel === 'index.html') return '/';
-	if (rel.endsWith('/index.html')) return `/${rel.slice(0, -'index.html'.length)}`;
-	return `/${rel}`;
+	if (rel === 'index.html') return `${BASE_PREFIX}/`;
+	if (rel.endsWith('/index.html')) return `${BASE_PREFIX}/${rel.slice(0, -'index.html'.length)}`;
+	return `${BASE_PREFIX}/${rel}`;
 }
 
 function main() {
@@ -130,11 +122,15 @@ function main() {
 			}
 			internalLinks++;
 
-			// The file the path names: the file itself, or the directory's index.html.
 			const pathname = safeDecode(url.pathname);
-			const clean = pathname.replace(/^\/+/, '');
+			if (BASE_PREFIX && pathname !== BASE_PREFIX && !pathname.startsWith(`${BASE_PREFIX}/`)) {
+				report(rel, href, `missing base prefix "${BASE_PREFIX}" (resolved to ${pathname})`);
+				continue;
+			}
+			const underBase = BASE_PREFIX ? pathname.slice(BASE_PREFIX.length) : pathname;
+			const clean = underBase.replace(/^\/+/, '');
 			let target = null;
-			if (pathname.endsWith('/')) {
+			if (underBase === '' || underBase.endsWith('/')) {
 				if (fileSet.has(`${clean}index.html`)) target = `${clean}index.html`;
 			} else if (fileSet.has(clean)) {
 				target = clean;
@@ -151,8 +147,8 @@ function main() {
 			const fragment = url.hash.replace(/^#/, '');
 			if (fragment === '') continue;
 			anchors++;
-			if (fragment.startsWith(':~:')) continue; // text fragment, not an id
-			if (fragment === 'top') continue; // the HTML spec scrolls to the top for #top
+			if (fragment.startsWith(':~:')) continue;
+			if (fragment === 'top') continue;
 			const targetPage = pages.get(target);
 			if (!targetPage) {
 				report(rel, href, `${target} is not an HTML page, so it has no #${fragment}`);
@@ -164,7 +160,7 @@ function main() {
 		}
 	}
 
-	const summary = `check-links: ${pages.size} pages, ${internalLinks} internal links, ${anchors} anchors: ${broken.length} broken`;
+	const summary = `check-links: ${pages.size} pages, ${internalLinks} internal links, ${anchors} anchors (base ${BASE_PATH}): ${broken.length} broken`;
 	if (broken.length) {
 		for (const b of broken) console.error(`  ${b.source} -> ${b.href} -> ${b.reason}`);
 		console.error(summary);

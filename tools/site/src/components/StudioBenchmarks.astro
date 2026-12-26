@@ -9,7 +9,7 @@ const { data } = Astro.props;
 const { studio } = data;
 const CAP = 240;
 const TICKS = 4;
-const results = `${data.repoUrl}/-/blob/main/docs/DESIGN.md#studio-results`;
+const results = `${data.repoUrl}/blob/main/docs/DESIGN.md#studio-results`;
 
 const fps = (n: number) => String(Number(n.toFixed(1)));
 const share = (value: number, scale: number) => `--w:${((value / scale) * 100).toFixed(2)}%`;

@@ -1411,7 +1411,7 @@ CFrames, `Color3.new(0.1, …)`, `Region3int16`, `Faces` and `Axes`.
 
 ## Signal published as Nuntiare (10 December 2026)
 
-`src/Signal.luau` is [Nuntiare](https://gitlab.com/adiont/iterum/nuntiare)'s
+`src/Signal.luau` is [Nuntiare](https://github.com/struere/nuntiare)'s
 `src/init.luau`, vendored unmodified and pinned in `docs/nuntiare-upstream.json`
 (`tools/tests/nuntiare_vendor.spec.luau`). The signal moved out so other
 libraries (a Mouse replacement first) can share its behaviour. Nuntiare makes
