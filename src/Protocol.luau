@@ -2386,7 +2386,7 @@ function Protocol.register(runtime: any, name: string, ...: any)
 		end
 		runtime._nextEventId = id + 1
 		ev._id = id
-		ev.OnServerEvent = Signal.new()
+		ev.OnServerEvent = Signal.new("Roblox")
 		makeEventDispatch(runtime, ev)
 		runtime._eventsByName[name] = ev
 		runtime._eventsById[id] = ev
@@ -2397,7 +2397,7 @@ function Protocol.register(runtime: any, name: string, ...: any)
 		return ev
 	end
 
-	ev.OnClientEvent = Signal.new()
+	ev.OnClientEvent = Signal.new("Roblox")
 	makeEventDispatch(runtime, ev)
 	runtime._eventsByName[name] = ev
 

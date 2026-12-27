@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Updated Nuntiare to 55ba60c. Revalidate a replacement generated codec entry and reuse tagged struct factories across validation samples. Wire formats are unchanged.
+- Updated Nuntiare to 5935add and explicitly selected `"Roblox"` dispatch mode for `OnServerEvent` and `OnClientEvent`. Revalidate a replacement generated codec entry and reuse tagged struct factories across validation samples. Wire formats are unchanged.
 - Refreshed the isolated and 19-library headless measurements on 26 December. Refreshed Studio core and 4× results in 20 pinned Play Solo runs with a 240 FPS cap, no loss or payload mismatches.
 
 ## 0.3.3 - 2026-12-24
