@@ -3,7 +3,7 @@
 For games that move from Celer `0.1.2` to `0.2.0` or newer (`0.2.x` / `0.3.x`). Nothing here applies between
 two copies of the same version.
 
-**Which one do I have?** Check `Celer.VERSION`: `"0.3.x"` (such as `"0.3.3"`) or `"0.2.x"` is the new one and
+**Which one do I have?** Check `Celer.VERSION`: `"0.3.x"` (such as `"0.3.4"`) or `"0.2.x"` is the new one and
 `"0.1.2"` the old one.
 
 ```lua
@@ -143,6 +143,7 @@ are opt-in:
 - **`Data.Any` upfront container-node checks (0.3.1):** nested container lengths are charged against `MaxAnyNodes` before `table.create` preallocation, preventing nested-list heap amplification with no wire-format or schema-hash change.
 - **Vector3 fastcalls (0.3.2):** the Vector3 codecs call `buffer.writevectorf32x3` and `buffer.readvectorf32x3` as builtin fastcalls where the runtime has them (Studio 0.751), writing the same bytes as before, so 0.3.2 talks to every `0.2.x` and `0.3.x` peer.
 - **Faster generated codecs (0.3.3):** if you set `Celer.Config.CompiledCodecs`, run `tools/gen_codecs.luau` again so arrays of all-`NumberU8` structs decode with table literals. Modules generated before 0.3.3 keep working.
+- **Nuntiare v0.3.0 & codec validation (0.3.4):** updates the vendored signal to Nuntiare v0.3.0 (explicit `"Roblox"` dispatch mode), revalidates replacement generated codec entries, and reuses tagged struct factories across validation samples. Wire formats and schema hashes are unchanged.
 
 ### From 0.2.0 / 0.2.1 to 0.2.2
 

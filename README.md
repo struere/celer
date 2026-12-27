@@ -4,7 +4,7 @@ Celer is a runtime-schema networking library for Roblox: events and functions
 declared with Luau schemas, batched into one buffer per frame, with codecs
 built once per event when it is registered.
 
-Release: [v0.3.3](https://github.com/struere/celer/releases/tag/v0.3.3) · [Docs & benchmarks](https://struere.github.io/celer/)
+Release: [v0.3.4](https://github.com/struere/celer/releases/tag/v0.3.4) · [Docs & benchmarks](https://struere.github.io/celer/)
 
 ## Install
 
