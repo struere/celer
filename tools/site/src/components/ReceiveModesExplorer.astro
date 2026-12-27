@@ -224,10 +224,9 @@ const json = JSON.stringify(payload).replace(/</g, '\\u003c');
 		display: grid;
 		grid-template-columns: repeat(2, minmax(0, 1fr));
 		gap: 1rem 2rem;
-		border-top: 1px solid var(--celer-border);
-		background: var(--celer-recessed);
-		border-radius: 0 0 calc(var(--celer-radius-frame) - 1px) calc(var(--celer-radius-frame) - 1px);
-		padding: 1rem;
+		border-top: 1px solid var(--st-border);
+		background: var(--st-recessed);
+		padding: 1.25rem;
 	}
 
 	.opt-in .cx-title {
@@ -244,7 +243,7 @@ const json = JSON.stringify(payload).replace(/</g, '\\u003c');
 	}
 
 	:global(:root[data-theme='light']) .links a {
-		color: var(--celer-cobalt-hover);
+		color: var(--st-accent-hover);
 	}
 
 	@container (max-width: 34rem) {
@@ -265,7 +264,7 @@ const json = JSON.stringify(payload).replace(/</g, '\\u003c');
 		}
 
 		.receive-explorer tbody tr {
-			border-bottom: 1px solid var(--celer-border);
+			border-bottom: 1px solid var(--st-border);
 			padding-block: 0.75rem;
 		}
 
@@ -279,7 +278,7 @@ const json = JSON.stringify(payload).replace(/</g, '\\u003c');
 
 		.measure-name {
 			display: block;
-			color: var(--celer-muted);
+			color: var(--st-muted);
 			font-size: var(--sl-text-xs);
 		}
 

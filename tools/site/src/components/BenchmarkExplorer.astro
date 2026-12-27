@@ -568,7 +568,7 @@ const json = JSON.stringify(payload).replace(/</g, '\\u003c');
 	}
 
 	.table {
-		border-top: 1px solid var(--celer-border);
+		border-top: 1px solid var(--st-border);
 	}
 
 	p.after {
@@ -602,7 +602,7 @@ const json = JSON.stringify(payload).replace(/</g, '\\u003c');
 	}
 
 	.mode {
-		color: var(--celer-muted);
+		color: var(--st-muted);
 		font-size: var(--sl-text-xs);
 	}
 
@@ -614,23 +614,24 @@ const json = JSON.stringify(payload).replace(/</g, '\\u003c');
 		display: grid;
 		grid-template-columns: minmax(0, 2fr) repeat(2, minmax(0, 1fr));
 		gap: 1rem 1.5rem;
-		border-top: 1px solid var(--celer-border);
-		padding: 1rem;
+		border-top: 1px solid var(--st-border);
+		padding: 1.25rem;
 	}
 
 	.five dl {
-		border-inline-start: 1px solid var(--celer-border);
+		border-inline-start: 1px solid var(--st-border);
 		padding-inline-start: 1rem;
 	}
 
 	.five :is(dt, dd) {
-		color: var(--celer-muted);
+		color: var(--st-muted);
 		font-size: var(--sl-text-xs);
 	}
 
 	.five strong {
-		color: var(--celer-ink);
-		font-size: 1.125rem;
+		color: var(--st-ink);
+		font-family: var(--sl-font-mono);
+		font-size: 1.0625rem;
 		font-weight: 600;
 	}
 
@@ -639,14 +640,14 @@ const json = JSON.stringify(payload).replace(/</g, '\\u003c');
 	.versus {
 		display: grid;
 		grid-template-columns: repeat(3, minmax(0, 1fr));
-		border-bottom: 1px solid var(--celer-border);
+		border-bottom: 1px solid var(--st-border);
 		gap: 1px;
-		background: var(--celer-border);
+		background: var(--st-border);
 	}
 
 	.versus > div {
-		background: var(--celer-surface);
-		padding: 0.625rem 1rem;
+		background: var(--st-surface);
+		padding: 0.75rem 1.125rem;
 	}
 
 	.versus > div[hidden] {
@@ -658,19 +659,19 @@ const json = JSON.stringify(payload).replace(/</g, '\\u003c');
 	}
 
 	.verdict {
-		color: var(--celer-ink);
-		font-weight: 600;
+		color: var(--st-ink);
+		font-weight: 500;
 	}
 
-	/* A cobalt square marks the workloads where Celer is ahead. */
 	.versus > div[data-ahead] .verdict::before {
 		content: '';
 		display: inline-block;
-		width: 0.5rem;
-		height: 0.5rem;
+		width: 0.4375rem;
+		height: 0.4375rem;
 		margin-inline-end: 0.4375rem;
-		background: var(--celer-cobalt);
-		border-radius: 1px;
+		background: var(--st-accent);
+		border-radius: 999px;
+		vertical-align: 0.0625rem;
 	}
 
 	[data-metric='phases'] [data-legend='plain'],
@@ -683,7 +684,7 @@ const json = JSON.stringify(payload).replace(/</g, '\\u003c');
 		grid-template-columns: repeat(2, minmax(0, 1fr));
 		gap: 1.5rem 2rem;
 		--cx-label: 9.75rem;
-		--cx-value: 3.25rem;
+		--cx-value: 3.5rem;
 	}
 
 	.panels figure[hidden],
@@ -693,19 +694,19 @@ const json = JSON.stringify(payload).replace(/</g, '\\u003c');
 
 	.panels figcaption {
 		display: grid;
-		margin-bottom: 0.375rem;
+		margin-bottom: 0.5rem;
 	}
 
 	[data-rivals]:not([data-workload='all']) .panels {
 		grid-template-columns: minmax(0, 1fr);
 		--cx-label: 11rem;
-		--cx-value: 4rem;
+		--cx-value: 4.25rem;
 	}
 
 	.panels .cx-row {
-		min-height: 1.5rem;
+		min-height: 1.625rem;
 		gap: 0 0.5rem;
-		padding-inline: 0.25rem;
+		padding-inline: 0.375rem;
 		font-size: var(--sl-text-xs);
 	}
 
@@ -720,50 +721,50 @@ const json = JSON.stringify(payload).replace(/</g, '\\u003c');
 	}
 
 	.panels .cx-row:is([data-celer], [data-celer-variant], [data-compare]) :is(.cx-name, .cx-value) {
-		color: var(--celer-ink);
+		color: var(--st-ink);
 		font-weight: 600;
 	}
 
 	.panels .cx-row .rank {
-		color: var(--celer-muted);
+		color: var(--st-muted);
+		font-family: var(--sl-font-mono);
 		font-weight: 400;
 		text-align: end;
 	}
 
-	/* One measure: a single bar, coloured by library. Phases: three parts, coloured by phase. */
 	.panels .cx-fill:first-child {
-		background-color: var(--celer-cobalt);
+		background-color: var(--st-accent);
 	}
 
 	.panels .cx-fill.only {
-		background-color: var(--celer-bar-rest);
+		background-color: var(--st-bar-rest);
 		mask: none;
-		border-radius: 0 2px 2px 0;
+		border-radius: 0 3px 3px 0;
 	}
 
 	.panels [data-compare] .cx-fill.only {
-		background-color: var(--celer-bar-compare);
+		background-color: var(--st-bar-compare);
 	}
 
 	.panels [data-celer] .cx-fill.only {
-		background-color: var(--celer-cobalt);
+		background-color: var(--st-accent);
 	}
 
 	.cx-c1-variant,
 	.panels [data-celer-variant] .cx-fill.only {
-		background-color: var(--celer-cobalt-wash);
+		background-color: var(--st-accent-wash);
 		background-image: repeating-linear-gradient(
 			-45deg,
 			transparent 0 3px,
-			var(--celer-cobalt) 3px 4.5px
+			var(--st-accent) 3px 4.5px
 		);
-		box-shadow: inset 0 0 0 1px var(--celer-cobalt);
+		box-shadow: inset 0 0 0 1px var(--st-accent);
 	}
 
 	.table :global(tr[data-celer-variant] > *) {
-		background: var(--celer-recessed);
+		background: var(--st-recessed);
 		font-weight: 500;
-		color: var(--celer-ink);
+		color: var(--st-ink);
 	}
 
 	[data-rivals] .cx-readout dl {
