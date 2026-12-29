@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.5 - 2026-12-29
 
 No wire format or schema hash changes.
 
@@ -11,7 +11,7 @@ No wire format or schema hash changes.
 
 ### Changed
 
-- Updated vendored Nuntiare to `21f1e40`. A deferred fire that fails to enqueue no longer keeps its arguments alive, and signal errors name the calling line.
+- Updated vendored Nuntiare to v0.3.1 (`fc1dabd`). A deferred fire that fails to enqueue no longer keeps its arguments alive, and signal errors name the calling line.
 
 ### Testing
 

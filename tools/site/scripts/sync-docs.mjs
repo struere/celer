@@ -30,7 +30,8 @@ const VERBOSE = process.argv.includes('--verbose');
 
 // Nothing about a release is written down here. The Studio session's date and
 // version come from the "### <date> session (v<version>)" heading in
-// docs/DESIGN.md, and the multi-library run's from benchmarks/results/rivals.meta.json.
+// docs/DESIGN.md, and those of the Lune runs from benchmarks/results/*.meta.json. A run
+// can be older than the release.
 const SESSION_HEADING = /^(\d{1,2} \w+ \d{4}) session \(v(\d+\.\d+\.\d+)\)$/;
 
 // ---------------------------------------------------------------------------
@@ -918,7 +919,7 @@ function buildExampleFiles(exampleReadme) {
 // ---------------------------------------------------------------------------
 
 /** Copies each CSV into public/data/ (cleaned first) and describes it for the page. */
-function buildDownloads(version, baseline, studio, rivals, studioMain) {
+function buildDownloads(baselineVersion, baseline, studio, rivals, studioMain) {
 	const dir = path.join(SITE_DIR, 'public/data');
 	rmSync(dir, { recursive: true, force: true });
 	ensureDir(dir);
@@ -945,7 +946,7 @@ function buildDownloads(version, baseline, studio, rivals, studioMain) {
 		{
 			filename: 'baseline.csv',
 			label: 'Lune throughput',
-			description: `${baseline.length} rows (${uniqueBaselineTests} isolated workloads across interpreted and @native) (v${version})`,
+			description: `${baseline.length} rows (${uniqueBaselineTests} isolated workloads across interpreted and @native) (v${baselineVersion})`,
 			expectRows: baseline.length,
 		},
 		{
@@ -1094,6 +1095,8 @@ function main() {
 
 	// ---- data -----------------------------------------------------------
 	const baseline = buildBaseline();
+	const { version: baselineVersion } = JSON.parse(readText('benchmarks/results/baseline.meta.json'));
+	assert(/^\d+\.\d+\.\d+$/.test(baselineVersion), `baseline.meta.json: version "${baselineVersion}" is not x.y.z`);
 	const rivals = buildRivals();
 	const studio = buildStudio(readme, design);
 	const studioMain = buildStudioMain({ design, readme, changelog, release: studio.celerVersion });
@@ -1103,9 +1106,10 @@ function main() {
 		workloads: WORKLOADS,
 		receiveModes: RECEIVE_MODES,
 		baseline,
+		baselineVersion,
 		rivals,
 		studio,
-		downloads: buildDownloads(version, baseline, studio, rivals, studioMain),
+		downloads: buildDownloads(baselineVersion, baseline, studio, rivals, studioMain),
 	};
 	const quickstart = buildQuickStart(readme);
 	const exampleFiles = buildExampleFiles(exampleReadme);
@@ -1287,7 +1291,7 @@ import ReceiveModesExplorer from '../../components/ReceiveModesExplorer.astro';
 import CsvDownloads from '../../components/CsvDownloads.astro';
 import benchmarks from '../../data/benchmarks.json';
 
-How fast Celer ${version} is, measured in Roblox Studio and under Lune. The numbers come from \`benchmarks/results/\`. Earlier sessions, per-release studies and rejected experiments are in [Benchmark history](${withBase('/benchmark-history/')}); the methods are in the [design notes](${withBase('/design/#studio-results')}).
+How fast Celer is, measured in Roblox Studio and under Lune. The numbers come from \`benchmarks/results/\`. Earlier sessions, per-release studies and rejected experiments are in [Benchmark history](${withBase('/benchmark-history/')}); the methods are in the [design notes](${withBase('/design/#studio-results')}).
 
 ## Six workloads
 
@@ -1299,7 +1303,7 @@ ${workloadList}
 
 <StudioBenchmarks data={benchmarks} />${studioMainBlock}
 
-## v${version}, under Lune
+## v${baselineVersion}, under Lune
 
 <BenchmarkExplorer data={benchmarks} section="lune" />
 
@@ -1313,9 +1317,9 @@ ${workloadList}
 
 ## How Celer improved
 
-Median milliseconds a frame under Lune, v0.2.0 against v${version}. Lower is better. ${improvementSummary}
+Median milliseconds a frame under Lune, v0.2.0 against v${baselineVersion}. Lower is better. ${improvementSummary}
 
-|Workload|Mode|v0.2.0 ms|v${version} ms|Change|
+|Workload|Mode|v0.2.0 ms|v${baselineVersion} ms|Change|
 |---|---|---:|---:|---:|
 ${improvementRows}
 

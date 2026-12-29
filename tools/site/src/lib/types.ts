@@ -98,6 +98,8 @@ export interface CsvDownload {
 
 export interface BenchmarksData {
 	version: string;
+	/** The version the Lune baseline was measured on. */
+	baselineVersion: string;
 	repoUrl: string;
 	workloads: WorkloadMeta[];
 	receiveModes: ReceiveModeMeta[];
