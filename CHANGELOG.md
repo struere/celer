@@ -16,7 +16,7 @@ No wire format or schema hash changes.
 ### Testing
 
 - Every library spec also runs as native code (`--native`), against source and minified modules. Lune leaves a chunk with its own environment interpreted, so no spec had run natively before.
-- The gate runs specs 6 at a time, tooling and library specs in one pool, and the spec watchdog no longer holds each process open for its whole deadline.
+- The gate runs specs 6 at a time, tooling and library specs in one pool, except the three with time limits, which run alone, and the spec watchdog no longer holds each process open for its whole deadline.
 
 ## 0.3.4 - 2026-12-26
 

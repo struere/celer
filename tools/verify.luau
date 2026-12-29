@@ -30,18 +30,25 @@ local SPEC_PRIORITY = {
 	["tools/tests/schema_check.spec.luau"] = 2,
 }
 
+-- These have time limits, so they run one at a time once the pool is empty.
+local TIMED_SPECS = {
+	["tests/Spec/v022_hardening.spec.luau"] = true,
+	["tools/tests/native_codecs.spec.luau"] = true,
+	["tools/tests/native_loader.spec.luau"] = true,
+}
+
 local function step(title: string)
 	print(`\n== {title}`)
 end
 
--- Runs each command in its own process from `cwd`, a few at a time, then reports
+-- Runs each command in its own process from `cwd`, `parallel` at a time, then reports
 -- them in order with every failure.
-local function runAll(jobs: { { string } }, cwd: string?)
+local function runAll(jobs: { { string } }, cwd: string?, parallel: number)
 	assert(#jobs > 0, "no specs found")
 	local results: { [number]: Toolchain.Result } = {}
 	local started, running, finished = 0, 0, 0
 	while finished < #jobs do
-		while running < PARALLEL and started < #jobs do
+		while running < parallel and started < #jobs do
 			started += 1
 			running += 1
 			local index = started
@@ -77,14 +84,16 @@ local function runSpecs(specs: { string }, cwd: string?)
 		local first, second = SPEC_PRIORITY[a] or math.huge, SPEC_PRIORITY[b] or math.huge
 		return if first == second then a < b else first < second
 	end)
-	local jobs = {}
+	local pooled, timed = {}, {}
 	for _, spec in specs do
+		local jobs = if TIMED_SPECS[spec] then timed else pooled
 		table.insert(jobs, { "run", spec })
 		if string.sub(spec, 1, 6) == "tests/" then
 			table.insert(jobs, { "run", spec, "--native" })
 		end
 	end
-	runAll(jobs, cwd)
+	runAll(pooled, cwd, PARALLEL)
+	runAll(timed, cwd, 1)
 end
 
 local function buildModel(project: string, source: string, output: string)
