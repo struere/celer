@@ -1,5 +1,5 @@
 --!strict
--- Helpers for specs whose listeners yield.
+-- Helpers for specs whose tasks yield or check garbage collection.
 
 local process = require("@lune/process")
 local task = require("@lune/task")
@@ -9,21 +9,32 @@ local Gate = {}
 -- Lune exits successfully when a spec's main chunk yields and nothing will
 -- resume it, so a call that blocks when it must not would pass unnoticed. Call
 -- this at the top of a spec and the returned function at its end: the waiting
--- thread keeps the process alive and fails it. It polls because Lune keeps the
--- process alive until a cancelled timer expires, so one long `task.delay` would
--- cost every spec its whole length.
-function Gate.watchdog(): () -> ()
-	local timer = task.spawn(function()
-		local deadline = os.clock() + 15
-		while os.clock() < deadline do
+-- thread keeps the process alive and fails it after `seconds`, 15 by default.
+-- It polls because a cancelled timer still holds Lune open to its deadline.
+function Gate.watchdog(seconds: number?): () -> ()
+	local cancelled = false
+	task.spawn(function()
+		local deadline = os.clock() + (seconds or 15)
+		while not cancelled do
+			if os.clock() >= deadline then
+				print("FAILED: the spec never finished; a call that must not yield did")
+				process.exit(1)
+			end
 			task.wait(0.05)
 		end
-		print("FAILED: the spec never finished; a call that must not yield did")
-		process.exit(1)
 	end)
 	return function()
-		task.cancel(timer)
+		cancelled = true
 	end
+end
+
+-- Waits for deferred work: one resumption point, then up to a second more. Under load
+-- Lune can resume a `task.wait()` before a thread deferred earlier.
+function Gate.waitUntil(condition: () -> boolean)
+	local deadline = os.clock() + 1
+	repeat
+		task.wait()
+	until condition() or os.clock() >= deadline
 end
 
 -- A place for listeners to suspend. `hold` records the running thread and

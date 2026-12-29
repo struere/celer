@@ -28,17 +28,23 @@ local function refuses(codec: any, value: any, fragment: string)
 	assert(not ok and string.find(tostring(err), fragment, 1, true), `expected "{fragment}", got {err}`)
 end
 
+-- Reading a weak entry leaves it in a register of the reader, where a collection finds it.
+-- The unused `...` keeps this from being inlined, so that is never the loop's own frame.
+local function cleared(weak: { any }, ...: any): boolean
+	return weak[1] == nil
+end
+
 -- Returns once a full collection has cleared an otherwise unused weak entry.
 local function collect()
 	for _ = 1, 3 do
 		local weak = setmetatable({ {} }, { __mode = "v" }) :: any
 		for _ = 1, 4000000 do
 			local _ = table.create(64, false)
-			if weak[1] == nil then
+			if cleared(weak) then
 				break
 			end
 		end
-		assert(weak[1] == nil, "nothing was collected")
+		assert(cleared(weak), "nothing was collected")
 	end
 end
 

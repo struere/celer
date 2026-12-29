@@ -1,5 +1,5 @@
 --!strict
--- Loads Celer's ModuleScripts under Lune. Each module gets a fake `script`
+-- Loads a library's ModuleScripts under Lune. Each module gets a fake `script`
 -- whose children are the files beside it, so `require(script.Parent.X)` and
 -- `require(script.X)` work as in Roblox, plus any extra globals a spec passes
 -- (a fake `game`, `task`, `warn`...). Modules are cached per loader, like
@@ -8,19 +8,21 @@
 -- Example:
 --	local Loader = require("../Harness/Loader")
 --	local loader = Loader.new({ game = fakeGame })
---	local Celer = loader:require("src/init.luau")
+--	local Library = loader:require("src/init.luau")
 
 local fs = require("@lune/fs")
 local luau = require("@lune/luau")
 local process = require("@lune/process")
 local roblox = require("@lune/roblox")
 
--- `lune run <spec> --native` loads every module as native code, as Roblox does.
+-- `lune run <spec> --native` loads every module as native code, as Roblox does. Before
+-- timing with it, check that `_VERSION` names a recent Luau: Lune 0.10.4 embeds 0.694.
 local NATIVE = table.find(process.args, "--native") ~= nil
 
 export type Loader = {
 	native: boolean,
 	globals: { [string]: any },
+	hosts: { [string]: any },
 	cache: { [string]: any },
 	nodes: { [string]: any },
 	require: (self: Loader, path: string) -> any,
@@ -101,13 +103,13 @@ end
 -- built eagerly: Lune's fs calls yield, which a metamethod cannot.
 local function nodeFor(loader: Loader, dir: string, name: string, parent: any): any
 	local path = if dir == "" then name else `{dir}/{name}`
-	local nodes = (loader :: any).nodes
+	local nodes = loader.nodes
 	if nodes[path] then
 		return nodes[path]
 	end
 	-- A spec may supply the node for a path: an instance-like table that stands
 	-- for that module on both sides, with attributes and room for children.
-	local node = (loader :: any).hosts[path]
+	local node = loader.hosts[path]
 	if node == nil then
 		node = setmetatable({ Name = name, Parent = parent, __path = path }, {
 			__tostring = function()
