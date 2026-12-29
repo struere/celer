@@ -9,6 +9,10 @@ No wire format or schema hash changes.
 - **Errors name the calling line.** Invalid `Config` values, `register`, `Response`, the other event methods, fires, invokes, views, `Data.*` constructors and `measure`/`measureSchema` raise at the caller, interpreted and native. Under `-O2` inlining, many lost the caller's file and line. Message text is unchanged. Errors found while encoding a value, and packets over the size limit, still name a line inside Celer.
 - **A failed Boolean array kept a user value alive.** When an array of 264 or more flags ran out of buffer space before a copied value was validated, the encoder's scratch table kept it referenced.
 
+### Changed
+
+- Updated vendored Nuntiare to `21f1e40`. A deferred fire that fails to enqueue no longer keeps its arguments alive, and signal errors name the calling line.
+
 ### Testing
 
 - Every library spec also runs as native code (`--native`), against source and minified modules. Lune leaves a chunk with its own environment interpreted, so no spec had run natively before.
