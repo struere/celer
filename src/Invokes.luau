@@ -176,15 +176,22 @@ function Invokes.handleFailureSentinel(runtime: any, player: any, buf: buffer, o
 	return nextOff
 end
 
-local function checkPlayer(player: any, method: string)
+local function invokePlayerProblem(runtime: any, player: any, method: string): string?
+	if player == nil then
+		return `Celer: {method} expected a Player, got nil`
+	end
+	if runtime._removedPlayers[player] then
+		return nil
+	end
 	local t = typeof(player)
 	if t == "Instance" then
 		if not player:IsA("Player") then
-			error(`Celer: {method} expected a Player, got {player.ClassName}`)
+			return `Celer: {method} expected a Player, got {player.ClassName}`
 		end
 	elseif t ~= "table" or typeof(game) == "Instance" then
-		error(`Celer: {method} expected a Player, got {t}`)
+		return `Celer: {method} expected a Player, got {t}`
 	end
+	return nil
 end
 
 local function finishReply(
@@ -362,17 +369,10 @@ end
 
 -- Sends the request and registers the pending entry; the caller then yields.
 -- Returns nil when the target player has already left (nothing is sent).
-local function beginInvoke(runtime: any, ev: any, player: any, method: string, ...: any): any
+local function beginInvoke(runtime: any, ev: any, player: any, ...: any): any
 	local isServer = runtime.isServer
 	if isServer then
-		if player == nil then
-			error(`Celer: {method} expected a Player, got nil`)
-		end
-		if runtime._removedPlayers[player] then
-			return nil
-		end
-		checkPlayer(player, method)
-		if typeof(player) == "Instance" and player.Parent == nil then
+		if isPlayerRemoved(runtime, player) then
 			return nil
 		end
 	end
@@ -433,7 +433,7 @@ local function beginInvoke(runtime: any, ev: any, player: any, method: string, .
 end
 
 local function performInvoke(runtime: any, ev: any, player: any, ...: any)
-	if beginInvoke(runtime, ev, player, "InvokeClient", ...) == nil then
+	if beginInvoke(runtime, ev, player, ...) == nil then
 		return
 	end
 	return coroutine.yield()
@@ -448,7 +448,7 @@ local function finishTry(entry: any, ...: any): any
 end
 
 local function performTryInvoke(runtime: any, ev: any, player: any, ...: any): any
-	local entry = beginInvoke(runtime, ev, player, "TryInvokeClient", ...)
+	local entry = beginInvoke(runtime, ev, player, ...)
 	if entry == nil then
 		return FAILURES[STATUS_PLAYER_LEFT]
 	end
@@ -465,26 +465,50 @@ function Invokes.attachMethods(runtime: any, ev: any)
 		ev.FireAllExcept = nil
 		if argCount == 0 then
 			ev.InvokeClient = function(self: any, player: any)
+				local problem = invokePlayerProblem(runtime, player, "InvokeClient")
+				if problem ~= nil then
+					error(problem, 2)
+				end
 				return performInvoke(runtime, self, player)
 			end
 		elseif argCount == 1 then
 			ev.InvokeClient = function(self: any, player: any, a1: any)
+				local problem = invokePlayerProblem(runtime, player, "InvokeClient")
+				if problem ~= nil then
+					error(problem, 2)
+				end
 				return performInvoke(runtime, self, player, a1)
 			end
 		elseif argCount == 2 then
 			ev.InvokeClient = function(self: any, player: any, a1: any, a2: any)
+				local problem = invokePlayerProblem(runtime, player, "InvokeClient")
+				if problem ~= nil then
+					error(problem, 2)
+				end
 				return performInvoke(runtime, self, player, a1, a2)
 			end
 		elseif argCount == 3 then
 			ev.InvokeClient = function(self: any, player: any, a1: any, a2: any, a3: any)
+				local problem = invokePlayerProblem(runtime, player, "InvokeClient")
+				if problem ~= nil then
+					error(problem, 2)
+				end
 				return performInvoke(runtime, self, player, a1, a2, a3)
 			end
 		else
 			ev.InvokeClient = function(self: any, player: any, ...: any)
+				local problem = invokePlayerProblem(runtime, player, "InvokeClient")
+				if problem ~= nil then
+					error(problem, 2)
+				end
 				return performInvoke(runtime, self, player, ...)
 			end
 		end
 		ev.TryInvokeClient = function(self: any, player: any, ...: any)
+			local problem = invokePlayerProblem(runtime, player, "TryInvokeClient")
+			if problem ~= nil then
+				error(problem, 2)
+			end
 			return performTryInvoke(runtime, self, player, ...)
 		end
 		return

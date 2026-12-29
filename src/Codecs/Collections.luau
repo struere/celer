@@ -647,7 +647,17 @@ local function compileBoolArray(maxArrayLen: number, useRows: boolean, useTree: 
 			if n0 == nil then
 				n0, n1, n2, n3, scratch = getBoolNibs()
 			end
-			writeBoolBytesByTree(buf, o, val, fullBytes, n0, n1, n2, n3, scratch)
+			if fullBytes > 32 and o + fullBytes > buffer.len(buf) then
+				-- A write can run out of room before it validates the rest of the
+				-- copied chunk. Drop those references before the queue retries.
+				local ok, problem = pcall(writeBoolBytesByTree, buf, o, val, fullBytes, n0, n1, n2, n3, scratch)
+				if not ok then
+					tableClear(scratch)
+					error(problem, 0)
+				end
+			else
+				writeBoolBytesByTree(buf, o, val, fullBytes, n0, n1, n2, n3, scratch)
+			end
 			o += fullBytes
 		end
 		local idx = fullBytes * 8 + 1

@@ -155,7 +155,7 @@ end
 -- `canonical` is its Schema.canonicalize text; a module that cannot be used raises.
 function Compiled.find(module: any, canonical: string, keys: { string }, fieldCodecs: { any }): any
 	if module._format ~= FORMAT or type(module.structs) ~= "table" then
-		error(`Celer: Config.CompiledCodecs is not a format {FORMAT} module from {GENERATOR} (its _format is {tostring(module._format)}); generate it again`)
+		error(`Celer: Config.CompiledCodecs is not a format {FORMAT} module from {GENERATOR} (its _format is {tostring(module._format)}); generate it again`, 0)
 	end
 	local entry = module.structs[canonical]
 	if entry == nil then
@@ -182,7 +182,7 @@ function Compiled.find(module: any, canonical: string, keys: { string }, fieldCo
 		end
 	end)
 	if not ok then
-		error(`Celer: Config.CompiledCodecs does not match the runtime codec of {canonical}: {problem}; generate it again with {GENERATOR}`)
+		error(`Celer: Config.CompiledCodecs does not match the runtime codec of {canonical}: {problem}; generate it again with {GENERATOR}`, 0)
 	end
 	done[canonical] = entry
 	return entry

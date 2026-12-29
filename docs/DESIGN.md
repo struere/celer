@@ -2256,3 +2256,11 @@ Runtime codecs cannot follow: field names they learn at `register` are never lit
 The full comparison of 24 December (LuneBlox section above) has Celer with these codecs as
 an entry of its own.
 Scripts and raw frames are in `build/rival-study-1223/`.
+
+## Error locations, native specs and the gate (29 December 2026)
+
+- **Raise in the public function.** `-O2` inlines local functions, so `error(message, 3)` in a helper points at the wrong frame. Helpers return the message and each public function raises at level 2. Schema and codec compilation raise at level 0 and are re-raised at the caller (`register`, `Response`, `Data.*`, `measureSchema`). Errors from encoding a value, or from a packet over the size limit, are unchanged.
+- **Cost.** Paired against the previous source under Lune (3 pinned processes per mode), fires, invokes, Boolean encoding and view reads stayed within about 3% interpreted and native.
+- **Native specs.** The test Loader passes the globals a module mentions as parameters instead of an `environment`, and reuses the compiled factory, with fresh module state for each runtime. `tools/tests/native_loader.spec.luau` checks by time that the code is native; `tools/tests/native_codecs.spec.luau` requires native Boolean bit packing to be at least 1.25x faster. Most other paths are dominated by calls and allocation, too little to check reliably.
+- **Gate.** `tools/verify.luau` took 504 s with native specs added; it now takes 96-115 s on a 20-thread PC. Lune 0.10.4 keeps a process alive until a cancelled `task.delay` expires, so `Gate.watchdog` polls.
+- **Rejected:** loop-based Boolean writers (one or four words a step), 27-37% slower interpreted at chunk boundaries and large sizes; one shared writer for the 32-byte chunks and the tail, up to 7% slower interpreted; moving the load probe's timing helper into its own module, no change in import time.

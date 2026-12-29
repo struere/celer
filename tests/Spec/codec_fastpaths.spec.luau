@@ -277,4 +277,17 @@ do
 	assert(#seen == 1 and #seen[1] == 600 and seen[1][550] == 65, "end-to-end queue u8 growth + text")
 end
 
+-- A failed string array leaves nothing of the caller's in the packing scratch.
+do
+	local c = loadWith("char", "string")
+	local codec = c._Compiler.compileType({ c.Data.String }, c.Config)
+	local invalid = {}
+	local words = table.create(100, "a")
+	words[80] = invalid :: any
+	assert(not pcall(codec.encode, buffer.create(4096), 0, words, {}))
+	local weak = setmetatable({ invalid }, { __mode = "v" })
+	invalid, words = nil :: any, nil :: any
+	assert(require("../Harness/Gate").collected(weak), "string scratch retained a user value")
+end
+
 print("codec_fastpaths.spec: passed")

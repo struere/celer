@@ -679,7 +679,7 @@ function Codecs.compile(schema: any, config: any, hints: any): any
 		if qCodec ~= nil then
 			return qCodec
 		end
-		error(`Celer: unknown schema primitive '{tostring(a)}'`)
+		error(`Celer: unknown schema primitive '{tostring(a)}'`, 0)
 	elseif kind == "array" then
 		local elemCodec = Codecs.compile(a, config, hints)
 		return Collections.compileArray(elemCodec, config, hints, Structs)
@@ -695,7 +695,7 @@ function Codecs.compile(schema: any, config: any, hints: any): any
 		end
 		return compileStruct(schema, keys, fieldCodecs, hints)
 	end
-	error(`Celer: unhandled schema kind '{kind}'`)
+	error(`Celer: unhandled schema kind '{kind}'`, 0)
 end
 
 return Codecs

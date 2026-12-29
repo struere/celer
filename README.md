@@ -237,8 +237,9 @@ lune run tools/verify.luau
 ```
 
 This checks the public types, runs the specs against source and minified
-modules, and verifies both built models. To run just the public API type
-fixtures, use `lune run tools/typecheck.luau`.
+modules, interpreted and as native code, and verifies both built models. One
+spec runs as native code with `lune run tests/Spec/<name>.spec.luau --native`.
+To run just the public API type fixtures, use `lune run tools/typecheck.luau`.
 
 ## Documentation site
 

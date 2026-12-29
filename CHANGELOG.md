@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+No wire format or schema hash changes.
+
+### Fixed
+
+- **Errors name the calling line.** Invalid `Config` values, `register`, `Response`, the other event methods, fires, invokes, views, `Data.*` constructors and `measure`/`measureSchema` raise at the caller, interpreted and native. Under `-O2` inlining, many lost the caller's file and line. Message text is unchanged. Errors found while encoding a value, and packets over the size limit, still name a line inside Celer.
+- **A failed Boolean array kept a user value alive.** When an array of 264 or more flags ran out of buffer space before a copied value was validated, the encoder's scratch table kept it referenced.
+
+### Testing
+
+- Every library spec also runs as native code (`--native`), against source and minified modules. Lune leaves a chunk with its own environment interpreted, so no spec had run natively before.
+- The gate runs specs 6 at a time, tooling and library specs in one pool, and the spec watchdog no longer holds each process open for its whole deadline.
+
 ## 0.3.4 - 2026-12-26
 
 - Updated vendored Nuntiare to v0.3.0 (`cba6fc2`) and explicitly selected `"Roblox"` dispatch mode for `OnServerEvent` and `OnClientEvent`. Revalidate a replacement generated codec entry and reuse tagged struct factories across validation samples. Wire formats are unchanged.

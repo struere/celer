@@ -267,14 +267,18 @@ end
 
 function Celer:register(name: string, ...: Schema): any
 	if runtime == nil then
-		error("Celer: Roblox DataModel (game) is required to register events")
+		error("Celer: Roblox DataModel (game) is required to register events", 2)
 	end
-	return Protocol.register(runtime, name, ...)
+	local ev, problem = Protocol.tryRegister(runtime, name, ...)
+	if problem ~= nil then
+		error(problem, 2)
+	end
+	return ev
 end
 
 function Celer:flush()
 	if runtime == nil then
-		error("Celer: Roblox DataModel (game) is required to flush queues")
+		error("Celer: Roblox DataModel (game) is required to flush queues", 2)
 	end
 	Protocol.flush(runtime)
 end
@@ -283,18 +287,27 @@ end
 -- the first time one of these is used.
 function Celer:measure(event: any, ...: any): Measurement
 	if runtime == nil then
-		error("Celer: Roblox DataModel (game) is required to measure events")
+		error("Celer: Roblox DataModel (game) is required to measure events", 2)
 	end
-	return (require(script.Measure) :: any).event(runtime, event, ...)
+	local measurement, problem = (require(script.Measure) :: any).event(runtime, event, ...)
+	if problem ~= nil then
+		error(problem, 2)
+	end
+	return measurement
 end
 
 function Celer:measureSchema(schema: Schema, value: any): Measurement
-	return (require(script.Measure) :: any).schema(schema, value)
+	local measure = require(script.Measure) :: any
+	local ok, measurement = pcall(measure.schema, schema, value)
+	if not ok then
+		error(measurement, 2)
+	end
+	return measurement
 end
 
 function Celer:stats(): Stats
 	if runtime == nil then
-		error("Celer: Roblox DataModel (game) is required to read stats")
+		error("Celer: Roblox DataModel (game) is required to read stats", 2)
 	end
 	return Protocol.stats(runtime)
 end

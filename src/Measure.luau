@@ -652,15 +652,15 @@ function Measure.schema(schema: any, value: any): any
 	return out
 end
 
-function Measure.event(runtime: any, target: any, ...: any): any
+function Measure.event(runtime: any, target: any, ...: any): (any, string?)
 	local ev = target
 	if type(target) == "string" then
 		ev = runtime._eventsByName[target]
 		if ev == nil then
-			error(`Celer: no event '{target}' is registered`)
+			return nil, `Celer: no event '{target}' is registered`
 		end
 	elseif type(target) ~= "table" or type(target._name) ~= "string" or runtime._eventsByName[target._name] ~= target then
-		error("Celer: measure takes an event from Celer:register, or its name")
+		return nil, "Celer: measure takes an event from Celer:register, or its name"
 	end
 	local tuple = ev._argsCodec
 	local names = table.create(tuple.argCount)
@@ -682,7 +682,7 @@ function Measure.event(runtime: any, target: any, ...: any): any
 		local call = if ev._isFunction then 3 else 2
 		out.Framing = { Packet = 2, Call = call, Limit = limit, Fits = 2 + call + out.Bytes <= limit }
 	end
-	return out
+	return out, nil
 end
 
 return Measure

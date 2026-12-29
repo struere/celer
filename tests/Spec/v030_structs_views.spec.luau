@@ -4,6 +4,7 @@
 
 local fs = require("@lune/fs")
 local luau = require("@lune/luau")
+local process = require("@lune/process")
 local roblox = require("@lune/roblox")
 
 local FakeNetwork = require("../Harness/FakeNetwork")
@@ -13,10 +14,11 @@ local declare = require("../Fixtures/Codecs/declarations")
 local Vector3 = roblox.Vector3
 local FIXTURE = "tests/Fixtures/Codecs/generated.luau"
 local fixtureSource = fs.readFile(FIXTURE)
+local NATIVE = table.find(process.args, "--native") ~= nil
 
 -- A new copy each time: the comparison with the runtime codec is made once per copy.
 local function generated(): any
-	return luau.load(fixtureSource, { debugName = FIXTURE })()
+	return luau.load(fixtureSource, { debugName = FIXTURE, codegenEnabled = NATIVE })()
 end
 
 local loader = Loader.new()

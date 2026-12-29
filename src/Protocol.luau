@@ -48,82 +48,87 @@ local VALID_BOOL_DEC_MODES = { auto = true, rows = true, btest = true }
 local VALID_BOOL_ENC_MODES = { auto = true, tree = true, branch = true }
 local VALID_U8_ENC_MODES = { auto = true, char = true, lut = true, loop = true }
 
-local function checkFinite(val: any, name: string, minVal: number, strictGreater: boolean?, allowInf: boolean?)
+local function numberProblem(val: any, name: string, minVal: number, strictGreater: boolean?, allowInf: boolean?): string?
 	if type(val) ~= "number" or val ~= val or (not allowInf and val == math.huge) then
-		error(
-			if allowInf
-				then `Celer: Config.{name} must be a number`
-				else `Celer: Config.{name} must be a finite number`,
-			3
-		)
+		return if allowInf
+			then `Celer: Config.{name} must be a number`
+			else `Celer: Config.{name} must be a finite number`
 	end
 	if if strictGreater then val <= minVal else val < minVal then
 		local req = if strictGreater then `> {minVal}` else `>= {minVal}`
-		error(`Celer: Config.{name} must be {req}, got {val}`, 3)
+		return `Celer: Config.{name} must be {req}, got {val}`
 	end
+	return nil
 end
 
-local function validateConfig(cfg: any)
-	checkFinite(cfg.MaxStringLength, "MaxStringLength", 0, false, true)
-	checkFinite(cfg.MaxBufferLength, "MaxBufferLength", 0, false, true)
-	checkFinite(cfg.MaxArrayLength, "MaxArrayLength", 0, false, true)
-	checkFinite(cfg.MaxMapLength, "MaxMapLength", 0, false, true)
-	checkFinite(cfg.MaxInstancesPerPacket, "MaxInstancesPerPacket", 0, false, true)
-	checkFinite(cfg.MaxPacketSize, "MaxPacketSize", 0, true)
-	checkFinite(cfg.MaxUnreliablePacketSize, "MaxUnreliablePacketSize", 0, true)
-	checkFinite(cfg.MaxCallsPerFrame, "MaxCallsPerFrame", 0, true, true)
-	if cfg.MaxBytesPerFrame ~= nil then
-		checkFinite(cfg.MaxBytesPerFrame, "MaxBytesPerFrame", 0, true, true)
+local function configProblem(cfg: any): string?
+	local problem = numberProblem(cfg.MaxStringLength, "MaxStringLength", 0, false, true)
+		or numberProblem(cfg.MaxBufferLength, "MaxBufferLength", 0, false, true)
+		or numberProblem(cfg.MaxArrayLength, "MaxArrayLength", 0, false, true)
+		or numberProblem(cfg.MaxMapLength, "MaxMapLength", 0, false, true)
+		or numberProblem(cfg.MaxInstancesPerPacket, "MaxInstancesPerPacket", 0, false, true)
+		or numberProblem(cfg.MaxPacketSize, "MaxPacketSize", 0, true)
+		or numberProblem(cfg.MaxUnreliablePacketSize, "MaxUnreliablePacketSize", 0, true)
+		or numberProblem(cfg.MaxCallsPerFrame, "MaxCallsPerFrame", 0, true, true)
+		or (if cfg.MaxBytesPerFrame ~= nil then numberProblem(cfg.MaxBytesPerFrame, "MaxBytesPerFrame", 0, true, true) else nil)
+		or numberProblem(cfg.MaxEarlyQueueSeconds, "MaxEarlyQueueSeconds", 0, false, true)
+		or numberProblem(cfg.DefaultResponseTimeout, "DefaultResponseTimeout", 0, true)
+		or numberProblem(cfg.InitialQueueCapacity, "InitialQueueCapacity", 0)
+		or numberProblem(cfg.LargeBufferThreshold, "LargeBufferThreshold", 0)
+		or numberProblem(cfg.IdleReleaseFrames, "IdleReleaseFrames", 0, false, true)
+		or numberProblem(cfg.MaxSchemaDepth, "MaxSchemaDepth", 1)
+		or numberProblem(cfg.MaxAnyNodes, "MaxAnyNodes", 1, false, true)
+	if problem ~= nil then
+		return problem
 	end
-	checkFinite(cfg.MaxEarlyQueueSeconds, "MaxEarlyQueueSeconds", 0, false, true)
-	checkFinite(cfg.DefaultResponseTimeout, "DefaultResponseTimeout", 0, true)
-	checkFinite(cfg.InitialQueueCapacity, "InitialQueueCapacity", 0)
-	checkFinite(cfg.LargeBufferThreshold, "LargeBufferThreshold", 0)
-	checkFinite(cfg.IdleReleaseFrames, "IdleReleaseFrames", 0, false, true)
-	checkFinite(cfg.MaxSchemaDepth, "MaxSchemaDepth", 1)
-	checkFinite(cfg.MaxAnyNodes, "MaxAnyNodes", 1, false, true)
 	if not VALID_FAST_PATH_MODES[cfg.FastPathMode] then
-		error(`Celer: Config.FastPathMode must be "auto", "string", or "loop", got {tostring(cfg.FastPathMode)}`, 2)
+		return `Celer: Config.FastPathMode must be "auto", "string", or "loop", got {tostring(cfg.FastPathMode)}`
 	end
 	if not VALID_BOOL_DEC_MODES[cfg.BoolDecodeMode] then
-		error(`Celer: Config.BoolDecodeMode must be "auto", "rows", or "btest", got {tostring(cfg.BoolDecodeMode)}`, 2)
+		return `Celer: Config.BoolDecodeMode must be "auto", "rows", or "btest", got {tostring(cfg.BoolDecodeMode)}`
 	end
 	if not VALID_BOOL_ENC_MODES[cfg.BoolEncodeMode] then
-		error(`Celer: Config.BoolEncodeMode must be "auto", "tree", or "branch", got {tostring(cfg.BoolEncodeMode)}`, 2)
+		return `Celer: Config.BoolEncodeMode must be "auto", "tree", or "branch", got {tostring(cfg.BoolEncodeMode)}`
 	end
 	if not VALID_U8_ENC_MODES[cfg.U8EncodeMode] then
-		error(`Celer: Config.U8EncodeMode must be "auto", "char", "lut", or "loop", got {tostring(cfg.U8EncodeMode)}`, 2)
+		return `Celer: Config.U8EncodeMode must be "auto", "char", "lut", or "loop", got {tostring(cfg.U8EncodeMode)}`
 	end
 	if type(cfg.KeepSchemas) ~= "boolean" then
-		error(`Celer: Config.KeepSchemas must be a boolean, got {typeof(cfg.KeepSchemas)}`, 2)
+		return `Celer: Config.KeepSchemas must be a boolean, got {typeof(cfg.KeepSchemas)}`
 	end
 	if cfg.CompiledCodecs ~= nil and type(cfg.CompiledCodecs) ~= "table" then
-		error(`Celer: Config.CompiledCodecs must be a table or nil, got {typeof(cfg.CompiledCodecs)}`, 2)
+		return `Celer: Config.CompiledCodecs must be a table or nil, got {typeof(cfg.CompiledCodecs)}`
 	end
+	return nil
 end
 
-local function checkPlayer(player: any, method: string)
+local function playerProblem(player: any, method: string): string?
 	local t = typeof(player)
 	if t == "Instance" then
 		if not player:IsA("Player") then
-			error(`Celer: {method} expected a Player, got {player.ClassName}`)
+			return `Celer: {method} expected a Player, got {player.ClassName}`
 		end
 	elseif t ~= "table" or typeof(game) == "Instance" then
-		error(`Celer: {method} expected a Player, got {t}`)
+		return `Celer: {method} expected a Player, got {t}`
 	end
+	return nil
 end
 
-local function validateClientList(runtime: any, targets: any)
+local function clientListProblem(runtime: any, targets: any): string?
 	if type(targets) ~= "table" then
-		error(`Celer: FireClients expected a table of Players, got {typeof(targets)}`)
+		return `Celer: FireClients expected a table of Players, got {typeof(targets)}`
 	end
 	local queues = runtime._playerQueues
 	for i = 1, #targets do
 		local p = targets[i]
 		if p ~= nil and queues[p] == nil then
-			checkPlayer(p, "FireClients")
+			local problem = playerProblem(p, "FireClients")
+			if problem ~= nil then
+				return problem
+			end
 		end
 	end
+	return nil
 end
 
 local function isPlayerRemoved(runtime: any, player: any): boolean
@@ -173,20 +178,23 @@ local function getPlayerQueues(runtime: any, player: any): { reliable: any, unre
 	return entry
 end
 
-local function serverQueueForWrite(runtime: any, player: any, isUnreliable: boolean, method: string): any?
+local function serverQueueForWrite(runtime: any, player: any, isUnreliable: boolean, method: string): (any, string?)
 	local pq = runtime._playerQueues[player]
 	if pq == nil then
 		if runtime._removedPlayers[player] then
-			return nil
+			return nil, nil
 		end
-		checkPlayer(player, method)
+		local problem = playerProblem(player, method)
+		if problem ~= nil then
+			return nil, problem
+		end
 		if typeof(player) == "Instance" and player.Parent == nil then
-			return nil
+			return nil, nil
 		end
 		pq = makePlayerQueues(runtime)
 		runtime._playerQueues[player] = pq
 	elseif isPlayerRemoved(runtime, player) then
-		return nil
+		return nil, nil
 	end
 	if isUnreliable then
 		local q = pq.unreliable
@@ -283,13 +291,13 @@ local function makeServerFires(runtime: any, ev: any)
 	-- parameters, so its fires never pack them into a vararg.
 	local directFixed = fixedSize ~= nil and argCount <= 5
 
-	local function writeOne(player: any, ...: any)
+	local function writeOne(player: any, ...: any): ...string?
 		if player == nil then
-			error("Celer: FireClient expected a Player, got nil")
+			return "Celer: FireClient expected a Player, got nil"
 		end
-		local q = serverQueueForWrite(runtime, player, isUnreliable, "FireClient")
+		local q, problem = serverQueueForWrite(runtime, player, isUnreliable, "FireClient")
 		if q == nil then
-			return
+			return problem
 		end
 		if fixedSize ~= nil then
 			qWriteFixed(q, eventId, nil, fixedSize, hasInstance, encode, ...)
@@ -301,13 +309,13 @@ local function makeServerFires(runtime: any, ev: any)
 		end
 	end
 
-	local function writeOneFixed(player: any, a1: any, a2: any, a3: any, a4: any, a5: any)
+	local function writeOneFixed(player: any, a1: any, a2: any, a3: any, a4: any, a5: any): ...string?
 		if player == nil then
-			error("Celer: FireClient expected a Player, got nil")
+			return "Celer: FireClient expected a Player, got nil"
 		end
-		local q = serverQueueForWrite(runtime, player, isUnreliable, "FireClient")
+		local q, problem = serverQueueForWrite(runtime, player, isUnreliable, "FireClient")
 		if q == nil then
-			return
+			return problem
 		end
 		qWriteFixed(q, eventId, nil, fixedSize, hasInstance, encode, a1, a2, a3, a4, a5)
 		if runtime._hbConn == nil then
@@ -315,13 +323,13 @@ local function makeServerFires(runtime: any, ev: any)
 		end
 	end
 
-	local function writeOne1(player: any, a1: any)
+	local function writeOne1(player: any, a1: any): ...string?
 		if player == nil then
-			error("Celer: FireClient expected a Player, got nil")
+			return "Celer: FireClient expected a Player, got nil"
 		end
-		local q = serverQueueForWrite(runtime, player, isUnreliable, "FireClient")
+		local q, problem = serverQueueForWrite(runtime, player, isUnreliable, "FireClient")
 		if q == nil then
-			return
+			return problem
 		end
 		if sizeFn1 ~= nil and not hasInstance then
 			qWriteSized1(q, eventId, sizeFn1, enc1, a1)
@@ -337,9 +345,9 @@ local function makeServerFires(runtime: any, ev: any)
 	-- argument bytes, so a broadcast encodes once. A call holding Instances is
 	-- encoded again for a recipient whose side list would number them
 	-- differently. Nothing is kept between calls.
-	local function fireTargets(targets: { any }, skipPlayer: any, ...: any)
+	local function fireTargets(targets: { any }, skipPlayer: any, ...: any): ...string?
 		if type(targets) ~= "table" then
-			error(`Celer: FireClients expected a table of Players, got {typeof(targets)}`)
+			return `Celer: FireClients expected a table of Players, got {typeof(targets)}`
 		end
 		local srcBuf: buffer? = nil
 		local srcOff, srcLen = 0, 0
@@ -350,8 +358,11 @@ local function makeServerFires(runtime: any, ev: any)
 		for i = 1, count do
 			local p = targets[i]
 			if p ~= skipPlayer and p ~= nil then
-				local q = serverQueueForWrite(runtime, p, isUnreliable, "FireClients")
+				local q, problem = serverQueueForWrite(runtime, p, isUnreliable, "FireClients")
 				if q == nil then
+					if problem ~= nil then
+						return problem
+					end
 					continue
 				end
 				if srcBuf == nil or not qAppendCopy(q, eventId, srcBuf, srcOff, srcLen, srcInsts, srcBase, instCount) then
@@ -387,9 +398,9 @@ local function makeServerFires(runtime: any, ev: any)
 
 	-- fireTargets for a fixed-size event of up to five arguments, which a
 	-- writer takes as parameters. The rest of the loop is the same.
-	local function fireTargetsFixed(targets: { any }, skipPlayer: any, a1: any, a2: any, a3: any, a4: any, a5: any)
+	local function fireTargetsFixed(targets: { any }, skipPlayer: any, a1: any, a2: any, a3: any, a4: any, a5: any): ...string?
 		if type(targets) ~= "table" then
-			error(`Celer: FireClients expected a table of Players, got {typeof(targets)}`)
+			return `Celer: FireClients expected a table of Players, got {typeof(targets)}`
 		end
 		local srcBuf: buffer? = nil
 		local srcOff, srcLen = 0, 0
@@ -400,8 +411,11 @@ local function makeServerFires(runtime: any, ev: any)
 		for i = 1, count do
 			local p = targets[i]
 			if p ~= skipPlayer and p ~= nil then
-				local q = serverQueueForWrite(runtime, p, isUnreliable, "FireClients")
+				local q, problem = serverQueueForWrite(runtime, p, isUnreliable, "FireClients")
 				if q == nil then
+					if problem ~= nil then
+						return problem
+					end
 					continue
 				end
 				if srcBuf == nil or not qAppendCopy(q, eventId, srcBuf, srcOff, srcLen, srcInsts, srcBase, instCount) then
@@ -434,107 +448,187 @@ local function makeServerFires(runtime: any, ev: any)
 
 	if argCount == 0 then
 		ev.FireClient = function(_self: any, player: any)
-			write(player)
+			local problem = write(player)
+			if problem ~= nil then
+				error(problem, 2)
+			end
 		end
 		ev.FireClients = function(_self: any, players: { any })
-			validateClientList(runtime, players)
-			fire(players, nil)
+			local problem = clientListProblem(runtime, players) or fire(players, nil)
+			if problem ~= nil then
+				error(problem, 2)
+			end
 		end
 		ev.FireAllClients = function(_self: any)
-			fire(Players:GetPlayers(), nil)
+			local problem = fire(Players:GetPlayers(), nil)
+			if problem ~= nil then
+				error(problem, 2)
+			end
 		end
 		ev.FireAllExcept = function(_self: any, exceptPlayer: any)
-			fire(Players:GetPlayers(), exceptPlayer)
+			local problem = fire(Players:GetPlayers(), exceptPlayer)
+			if problem ~= nil then
+				error(problem, 2)
+			end
 		end
 	elseif argCount == 1 then
 		if fixedSize == nil then
 			ev.FireClient = function(_self: any, player: any, a1: any)
-				writeOne1(player, a1)
+				local problem = writeOne1(player, a1)
+				if problem ~= nil then
+					error(problem, 2)
+				end
 			end
 		else
 			ev.FireClient = function(_self: any, player: any, a1: any)
-				write(player, a1)
+				local problem = write(player, a1)
+				if problem ~= nil then
+					error(problem, 2)
+				end
 			end
 		end
 		ev.FireClients = function(_self: any, players: { any }, a1: any)
-			validateClientList(runtime, players)
-			fire(players, nil, a1)
+			local problem = clientListProblem(runtime, players) or fire(players, nil, a1)
+			if problem ~= nil then
+				error(problem, 2)
+			end
 		end
 		ev.FireAllClients = function(_self: any, a1: any)
-			fire(Players:GetPlayers(), nil, a1)
+			local problem = fire(Players:GetPlayers(), nil, a1)
+			if problem ~= nil then
+				error(problem, 2)
+			end
 		end
 		ev.FireAllExcept = function(_self: any, exceptPlayer: any, a1: any)
-			fire(Players:GetPlayers(), exceptPlayer, a1)
+			local problem = fire(Players:GetPlayers(), exceptPlayer, a1)
+			if problem ~= nil then
+				error(problem, 2)
+			end
 		end
 	elseif argCount == 2 then
 		ev.FireClient = function(_self: any, player: any, a1: any, a2: any)
-			write(player, a1, a2)
+			local problem = write(player, a1, a2)
+			if problem ~= nil then
+				error(problem, 2)
+			end
 		end
 		ev.FireClients = function(_self: any, players: { any }, a1: any, a2: any)
-			validateClientList(runtime, players)
-			fire(players, nil, a1, a2)
+			local problem = clientListProblem(runtime, players) or fire(players, nil, a1, a2)
+			if problem ~= nil then
+				error(problem, 2)
+			end
 		end
 		ev.FireAllClients = function(_self: any, a1: any, a2: any)
-			fire(Players:GetPlayers(), nil, a1, a2)
+			local problem = fire(Players:GetPlayers(), nil, a1, a2)
+			if problem ~= nil then
+				error(problem, 2)
+			end
 		end
 		ev.FireAllExcept = function(_self: any, exceptPlayer: any, a1: any, a2: any)
-			fire(Players:GetPlayers(), exceptPlayer, a1, a2)
+			local problem = fire(Players:GetPlayers(), exceptPlayer, a1, a2)
+			if problem ~= nil then
+				error(problem, 2)
+			end
 		end
 	elseif argCount == 3 then
 		ev.FireClient = function(_self: any, player: any, a1: any, a2: any, a3: any)
-			write(player, a1, a2, a3)
+			local problem = write(player, a1, a2, a3)
+			if problem ~= nil then
+				error(problem, 2)
+			end
 		end
 		ev.FireClients = function(_self: any, players: { any }, a1: any, a2: any, a3: any)
-			validateClientList(runtime, players)
-			fire(players, nil, a1, a2, a3)
+			local problem = clientListProblem(runtime, players) or fire(players, nil, a1, a2, a3)
+			if problem ~= nil then
+				error(problem, 2)
+			end
 		end
 		ev.FireAllClients = function(_self: any, a1: any, a2: any, a3: any)
-			fire(Players:GetPlayers(), nil, a1, a2, a3)
+			local problem = fire(Players:GetPlayers(), nil, a1, a2, a3)
+			if problem ~= nil then
+				error(problem, 2)
+			end
 		end
 		ev.FireAllExcept = function(_self: any, exceptPlayer: any, a1: any, a2: any, a3: any)
-			fire(Players:GetPlayers(), exceptPlayer, a1, a2, a3)
+			local problem = fire(Players:GetPlayers(), exceptPlayer, a1, a2, a3)
+			if problem ~= nil then
+				error(problem, 2)
+			end
 		end
 	elseif directFixed and argCount == 4 then
 		ev.FireClient = function(_self: any, player: any, a1: any, a2: any, a3: any, a4: any)
-			writeOneFixed(player, a1, a2, a3, a4)
+			local problem = writeOneFixed(player, a1, a2, a3, a4)
+			if problem ~= nil then
+				error(problem, 2)
+			end
 		end
 		ev.FireClients = function(_self: any, players: { any }, a1: any, a2: any, a3: any, a4: any)
-			validateClientList(runtime, players)
-			fireTargetsFixed(players, nil, a1, a2, a3, a4)
+			local problem = clientListProblem(runtime, players) or fireTargetsFixed(players, nil, a1, a2, a3, a4)
+			if problem ~= nil then
+				error(problem, 2)
+			end
 		end
 		ev.FireAllClients = function(_self: any, a1: any, a2: any, a3: any, a4: any)
-			fireTargetsFixed(Players:GetPlayers(), nil, a1, a2, a3, a4)
+			local problem = fireTargetsFixed(Players:GetPlayers(), nil, a1, a2, a3, a4)
+			if problem ~= nil then
+				error(problem, 2)
+			end
 		end
 		ev.FireAllExcept = function(_self: any, exceptPlayer: any, a1: any, a2: any, a3: any, a4: any)
-			fireTargetsFixed(Players:GetPlayers(), exceptPlayer, a1, a2, a3, a4)
+			local problem = fireTargetsFixed(Players:GetPlayers(), exceptPlayer, a1, a2, a3, a4)
+			if problem ~= nil then
+				error(problem, 2)
+			end
 		end
 	elseif directFixed and argCount == 5 then
 		ev.FireClient = function(_self: any, player: any, a1: any, a2: any, a3: any, a4: any, a5: any)
-			writeOneFixed(player, a1, a2, a3, a4, a5)
+			local problem = writeOneFixed(player, a1, a2, a3, a4, a5)
+			if problem ~= nil then
+				error(problem, 2)
+			end
 		end
 		ev.FireClients = function(_self: any, players: { any }, a1: any, a2: any, a3: any, a4: any, a5: any)
-			validateClientList(runtime, players)
-			fireTargetsFixed(players, nil, a1, a2, a3, a4, a5)
+			local problem = clientListProblem(runtime, players) or fireTargetsFixed(players, nil, a1, a2, a3, a4, a5)
+			if problem ~= nil then
+				error(problem, 2)
+			end
 		end
 		ev.FireAllClients = function(_self: any, a1: any, a2: any, a3: any, a4: any, a5: any)
-			fireTargetsFixed(Players:GetPlayers(), nil, a1, a2, a3, a4, a5)
+			local problem = fireTargetsFixed(Players:GetPlayers(), nil, a1, a2, a3, a4, a5)
+			if problem ~= nil then
+				error(problem, 2)
+			end
 		end
 		ev.FireAllExcept = function(_self: any, exceptPlayer: any, a1: any, a2: any, a3: any, a4: any, a5: any)
-			fireTargetsFixed(Players:GetPlayers(), exceptPlayer, a1, a2, a3, a4, a5)
+			local problem = fireTargetsFixed(Players:GetPlayers(), exceptPlayer, a1, a2, a3, a4, a5)
+			if problem ~= nil then
+				error(problem, 2)
+			end
 		end
 	else
 		ev.FireClient = function(_self: any, player: any, ...: any)
-			writeOne(player, ...)
+			local problem = writeOne(player, ...)
+			if problem ~= nil then
+				error(problem, 2)
+			end
 		end
 		ev.FireClients = function(_self: any, players: { any }, ...: any)
-			validateClientList(runtime, players)
-			fireTargets(players, nil, ...)
+			local problem = clientListProblem(runtime, players) or fireTargets(players, nil, ...)
+			if problem ~= nil then
+				error(problem, 2)
+			end
 		end
 		ev.FireAllClients = function(_self: any, ...: any)
-			fireTargets(Players:GetPlayers(), nil, ...)
+			local problem = fireTargets(Players:GetPlayers(), nil, ...)
+			if problem ~= nil then
+				error(problem, 2)
+			end
 		end
 		ev.FireAllExcept = function(_self: any, exceptPlayer: any, ...: any)
-			fireTargets(Players:GetPlayers(), exceptPlayer, ...)
+			local problem = fireTargets(Players:GetPlayers(), exceptPlayer, ...)
+			if problem ~= nil then
+				error(problem, 2)
+			end
 		end
 	end
 end
@@ -2249,16 +2343,24 @@ local function waitForEventId(runtime: any, rel: any, idAttr: string, name: stri
 	error(`Celer: timed out after {timeout} seconds waiting for the server to register '{name}'`, 0)
 end
 
-function Protocol.register(runtime: any, name: string, ...: any)
-	validateConfig(Config)
+local function compileSchemas(schemas: { any }): (any, string)
+	local codec = Compiler.compileTuple(schemas, Config)
+	return codec, Schema.hashSchemas(schemas, Config.MaxSchemaDepth)
+end
+
+function Protocol.tryRegister(runtime: any, name: string, ...: any): (any, string?)
+	local problem = configProblem(Config)
+	if problem ~= nil then
+		return nil, problem
+	end
 	if type(name) ~= "string" or #name == 0 then
-		error("Celer: event name must be a non-empty string")
+		return nil, "Celer: event name must be a non-empty string"
 	end
 	local held = runtime._eventsByName[name]
 	-- A register cancelled while it waited for the server leaves its name free.
 	if held ~= nil then
 		if held._waiter == nil or coroutine.status(held._waiter) ~= "dead" then
-			error(`Celer: event '{name}' is already registered`)
+			return nil, `Celer: event '{name}' is already registered`
 		end
 		if held._cancelWait ~= nil then
 			held._cancelWait()
@@ -2267,12 +2369,14 @@ function Protocol.register(runtime: any, name: string, ...: any)
 	end
 	local escaped = escapeAttrName(name)
 	if #escaped + 2 > 100 then
-		error(`Celer: escaped attribute name for '{name}' exceeds 100 characters`)
+		return nil, `Celer: escaped attribute name for '{name}' exceeds 100 characters`
 	end
 
 	local schemas = { ... }
-	local argsCodec = Compiler.compileTuple(schemas, Config)
-	local argsHash = Schema.hashSchemas(schemas, Config.MaxSchemaDepth)
+	local compiled, argsCodec, argsHash = pcall(compileSchemas, schemas)
+	if not compiled then
+		return nil, argsCodec
+	end
 	local isServer = runtime.isServer
 	if not isServer and runtime._clientReliable == nil then
 		runtime._clientReliable = makeReliableQueue(runtime)
@@ -2297,7 +2401,7 @@ function Protocol.register(runtime: any, name: string, ...: any)
 
 	function ev:Unreliable()
 		if self._isFunction then
-			error(`Celer: event '{self._name}' cannot be Unreliable after Response`)
+			error(`Celer: event '{self._name}' cannot be Unreliable after Response`, 2)
 		end
 		if isServer then
 			if not self._isUnreliable then
@@ -2311,7 +2415,7 @@ function Protocol.register(runtime: any, name: string, ...: any)
 			-- does for Response.
 			local pending = self._waited and not self._validatedMods
 			if not pending and runtime._reliable:GetAttribute("U_" .. self._escaped) ~= true then
-				error(`Celer: event '{self._name}' is not marked Unreliable on the server`)
+				error(`Celer: event '{self._name}' is not marked Unreliable on the server`, 2)
 			end
 			if not self._isUnreliable then
 				self._isUnreliable = true
@@ -2329,11 +2433,11 @@ function Protocol.register(runtime: any, name: string, ...: any)
 			return self
 		end
 		if type(maxCalls) ~= "number" or maxCalls ~= maxCalls or maxCalls < 0 then
-			error("Celer: SetRateLimit maxCalls must be a non-negative number")
+			error("Celer: SetRateLimit maxCalls must be a non-negative number", 2)
 		end
 		local win = if windowSeconds == nil then 1 else windowSeconds
 		if type(win) ~= "number" or win ~= win or win <= 0 or win == math.huge then
-			error("Celer: SetRateLimit windowSeconds must be positive")
+			error("Celer: SetRateLimit windowSeconds must be positive", 2)
 		end
 		self._rateMax = maxCalls
 		self._rateWindow = win
@@ -2343,14 +2447,16 @@ function Protocol.register(runtime: any, name: string, ...: any)
 
 	function ev:Response(...: any)
 		if self._isUnreliable then
-			error(`Celer: function '{self._name}' cannot be Unreliable`)
+			error(`Celer: function '{self._name}' cannot be Unreliable`, 2)
 		end
 		if self._isFunction then
-			error(`Celer: Response has already been configured on '{self._name}'`)
+			error(`Celer: Response has already been configured on '{self._name}'`, 2)
 		end
 		local respSchemas = { ... }
-		local respCodec = Compiler.compileTuple(respSchemas, Config)
-		local respHash = Schema.hashSchemas(respSchemas, Config.MaxSchemaDepth)
+		local compiled, respCodec, respHash = pcall(compileSchemas, respSchemas)
+		if not compiled then
+			error(respCodec, 2)
+		end
 		self._isFunction = true
 		self._respCodec = respCodec
 		self._respHash = respHash
@@ -2363,7 +2469,7 @@ function Protocol.register(runtime: any, name: string, ...: any)
 				local message = `Celer: response schema mismatch for '{self._name}' (server {tostring(rAttr)}, client {respHash})`
 				refuse(runtime, self, message)
 				scheduleClientDrain(runtime)
-				error(message)
+				error(message, 2)
 			end
 		end
 		Invokes.attachMethods(runtime, self)
@@ -2373,7 +2479,7 @@ function Protocol.register(runtime: any, name: string, ...: any)
 
 	function ev:SetResponseTimeout(seconds: number)
 		if type(seconds) ~= "number" or seconds ~= seconds or seconds <= 0 or seconds == math.huge then
-			error("Celer: SetResponseTimeout seconds must be a positive number")
+			error("Celer: SetResponseTimeout seconds must be a positive number", 2)
 		end
 		self._responseTimeout = seconds
 		return self
@@ -2382,7 +2488,7 @@ function Protocol.register(runtime: any, name: string, ...: any)
 	if isServer then
 		local id = runtime._nextEventId
 		if id > 255 then
-			error("Celer: maximum 255 registered events exceeded")
+			return nil, "Celer: maximum 255 registered events exceeded"
 		end
 		runtime._nextEventId = id + 1
 		ev._id = id
@@ -2394,7 +2500,7 @@ function Protocol.register(runtime: any, name: string, ...: any)
 		-- Publish hash before id so clients waking on id immediately see the hash.
 		runtime._reliable:SetAttribute("H_" .. escaped, argsHash)
 		runtime._reliable:SetAttribute("I_" .. escaped, id)
-		return ev
+		return ev, nil
 	end
 
 	ev.OnClientEvent = Signal.new("Roblox")
@@ -2415,7 +2521,7 @@ function Protocol.register(runtime: any, name: string, ...: any)
 			if runtime._eventsByName[name] == ev then
 				runtime._eventsByName[name] = nil
 			end
-			error(result, 0)
+			return nil, result
 		end
 		id = result
 	end
@@ -2423,7 +2529,7 @@ function Protocol.register(runtime: any, name: string, ...: any)
 		if runtime._eventsByName[name] == ev then
 			runtime._eventsByName[name] = nil
 		end
-		error(`Celer: invalid server event id for '{name}'`)
+		return nil, `Celer: invalid server event id for '{name}'`
 	end
 	local serverHash = rel:GetAttribute("H_" .. escaped)
 	if serverHash ~= argsHash then
@@ -2434,13 +2540,21 @@ function Protocol.register(runtime: any, name: string, ...: any)
 		refuse(runtime, ev, message)
 		runtime._eventsById[id] = ev
 		scheduleClientDrain(runtime)
-		error(message)
+		return nil, message
 	end
 
 	ev._id = id
 	runtime._eventsById[id] = ev
 	makeClientFire(runtime, ev)
 	scheduleClientDrain(runtime)
+	return ev, nil
+end
+
+function Protocol.register(runtime: any, name: string, ...: any): any
+	local ev, problem = Protocol.tryRegister(runtime, name, ...)
+	if problem ~= nil then
+		error(problem, 2)
+	end
 	return ev
 end
 

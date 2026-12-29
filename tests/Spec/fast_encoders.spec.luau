@@ -5,6 +5,7 @@
 -- bounds" through, which is how the send queue knows to grow.
 
 local Loader = require("../Harness/Loader")
+local Gate = require("../Harness/Gate")
 local Vector3 = require("@lune/roblox").Vector3
 
 local function load(mode: string, boolEncode: string, boolDecode: string?): any
@@ -38,6 +39,52 @@ local function expectError(codec: any, value: any, needle: string, label: string
 	assert(not ok, `{label}: expected an error`)
 	assert(string.find(tostring(err), needle, 1, true) ~= nil, `{label}: error '{err}' should mention '{needle}'`)
 end
+
+-- A copied chunk can hold invalid user values even if an earlier word first
+-- runs out of buffer space. The queue retries that error with a larger buffer.
+do
+	local tree = compile(sides[1], function(D) return { D.Boolean } end)
+	local branch = compile(sides[2], function(D) return { D.Boolean } end)
+	local function failAfterCopy(capacity: number, diagnosis: string): { any }
+		local invalid = {}
+		local values = table.create(520, false)
+		values[300] = invalid :: any
+		local ok, problem = pcall(tree.encode, buffer.create(capacity), 0, values, {})
+		assert(not ok and string.find(tostring(problem), diagnosis, 1, true), tostring(problem))
+		return setmetatable({ invalid }, { __mode = "v" })
+	end
+
+	assert(Gate.collected(failAfterCopy(34, "buffer access out of bounds")), "buffer failure retained a user value")
+	assert(Gate.collected(failAfterCopy(100, "expected boolean")), "type failure retained a user value")
+	-- Just past the first 32 bytes, which are read from the array itself.
+	local invalid = {}
+	local short = table.create(320, false)
+	short[316] = invalid :: any
+	assert(not pcall(tree.encode, buffer.create(34), 0, short, {}))
+	local weak = setmetatable({ invalid }, { __mode = "v" })
+	invalid, short = nil :: any, nil :: any
+	assert(Gate.collected(weak), "a 40-byte array retained a user value")
+
+	local outer = table.create(777, false)
+	for i = 1, 777, 5 do
+		outer[i] = true
+	end
+	local expected = bytes(branch, outer)
+	local inner = table.create(513, true)
+	local innerExpected = bytes(branch, inner)
+	outer[9] = nil :: any
+	local calls = 0
+	setmetatable(outer, {
+		__index = function(_, index)
+			assert(index == 9, `unexpected missing slot {index}`)
+			calls += 1
+			assert(bytes(tree, inner) == innerExpected, "nested encode used the outer values")
+			return false
+		end,
+	})
+	assert(bytes(tree, outer) == expected and calls == 1, "reentrant tree encode changed the outer bytes")
+end
+
 
 local function expectGrowSignal(codec: any, value: any, size: number, label: string)
 	local ok, err = pcall(codec.encode, buffer.create(size), 0, value, {})

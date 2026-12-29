@@ -1447,7 +1447,7 @@ function Dynamic.compileOneOf(entries: { any }, config: any): any
 		else
 			local typeName = if kind == "descriptor" then TAG_TYPES[tag] else "table"
 			if typeName == nil then
-				error(`Celer: Data.oneOf cannot use '{tostring(tag)}' as a variant`)
+				error(`Celer: Data.oneOf cannot use '{tostring(tag)}' as a variant`, 0)
 			end
 			local candidate: any = { index = index, variant = i, tag = tag, encode = codec.encode, literal = false }
 			local range = INT_RANGES[tag]
@@ -1506,9 +1506,9 @@ function Dynamic.compileOneOf(entries: { any }, config: any): any
 		if not reachable[i] then
 			local e = entries[i]
 			if e.kind ~= "descriptor" or TAG_TYPES[e.tag] == "table" then
-				error(`Celer: Data.oneOf variant {i} can never be chosen: only one table variant is allowed; use Data.union to tell tables apart`)
+				error(`Celer: Data.oneOf variant {i} can never be chosen: only one table variant is allowed; use Data.union to tell tables apart`, 0)
 			end
-			error(`Celer: Data.oneOf variant {i} can never be chosen: an earlier variant takes every value it could`)
+			error(`Celer: Data.oneOf variant {i} can never be chosen: an earlier variant takes every value it could`, 0)
 		end
 	end
 

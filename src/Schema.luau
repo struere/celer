@@ -74,16 +74,16 @@ local UNSUPPORTED_MODES = { error = true, ["nil"] = true }
 
 function Data.any(options: { enums: { any }?, unsupported: ("error" | "nil")? }): any
 	if type(options) ~= "table" then
-		error("Celer: Data.any expects an options table")
+		error("Celer: Data.any expects an options table", 2)
 	end
 	for key in options do
 		if key ~= "enums" and key ~= "unsupported" then
-			error(`Celer: unknown Data.any option '{tostring(key)}'`)
+			error(`Celer: unknown Data.any option '{tostring(key)}'`, 2)
 		end
 	end
 	local unsupported = options.unsupported
 	if unsupported ~= nil and not UNSUPPORTED_MODES[unsupported] then
-		error(`Celer: Data.any unsupported must be "error" or "nil", got {tostring(unsupported)}`)
+		error(`Celer: Data.any unsupported must be "error" or "nil", got {tostring(unsupported)}`, 2)
 	end
 	local sendNil = unsupported == "nil"
 	local enums = options.enums
@@ -97,14 +97,14 @@ function Data.any(options: { enums: { any }?, unsupported: ("error" | "nil")? })
 		})
 	end
 	if type(enums) ~= "table" or #enums == 0 or #enums > MAX_LISTED_ENUMS then
-		error(`Celer: Data.any enums must be a list of 1..{MAX_LISTED_ENUMS} Enums`)
+		error(`Celer: Data.any enums must be a list of 1..{MAX_LISTED_ENUMS} Enums`, 2)
 	end
 	local count = 0
 	for _ in enums do
 		count += 1
 	end
 	if count ~= #enums then
-		error("Celer: Data.any enums must be a list without gaps")
+		error("Celer: Data.any enums must be a list without gaps", 2)
 	end
 	local objects = table.create(count)
 	local names = table.create(count)
@@ -112,11 +112,11 @@ function Data.any(options: { enums: { any }?, unsupported: ("error" | "nil")? })
 	for i = 1, count do
 		local enumObject = enums[i]
 		if typeof(enumObject) ~= "Enum" then
-			error(`Celer: Data.any enums[{i}] must be an Enum such as Enum.KeyCode, got {typeof(enumObject)}`)
+			error(`Celer: Data.any enums[{i}] must be an Enum such as Enum.KeyCode, got {typeof(enumObject)}`, 2)
 		end
 		local name = (string.gsub(tostring(enumObject), "^Enum%.", ""))
 		if seen[name] then
-			error(`Celer: Data.any lists Enum.{name} twice`)
+			error(`Celer: Data.any lists Enum.{name} twice`, 2)
 		end
 		seen[name] = true
 		objects[i] = enumObject
@@ -136,10 +136,10 @@ end
 
 local function classifyNode(schema: any, depth: number, maxDepth: number): (string, any, any)
 	if depth > maxDepth then
-		error("Celer: schema exceeds maximum nesting depth (possible cycle)")
+		error("Celer: schema exceeds maximum nesting depth (possible cycle)", 0)
 	end
 	if type(schema) ~= "table" then
-		error(`Celer: invalid schema of type '{typeof(schema)}'`)
+		error(`Celer: invalid schema of type '{typeof(schema)}'`, 0)
 	end
 	local tag = schema[SCHEMA_KEY]
 	if tag ~= nil then
@@ -148,7 +148,7 @@ local function classifyNode(schema: any, depth: number, maxDepth: number): (stri
 
 	local firstKey, firstVal = next(schema)
 	if firstKey == nil then
-		error("Celer: empty table is not a valid schema")
+		error("Celer: empty table is not a valid schema", 0)
 	end
 
 	-- Single-entry table: check array `{ T }` or map `{ [K] = V }`.
@@ -165,7 +165,7 @@ local function classifyNode(schema: any, depth: number, maxDepth: number): (stri
 	local keys = {}
 	for k in schema do
 		if type(k) ~= "string" then
-			error(`Celer: invalid struct key of type '{typeof(k)}' (expected string)`)
+			error(`Celer: invalid struct key of type '{typeof(k)}' (expected string)`, 0)
 		end
 		keys[#keys + 1] = k
 	end
@@ -181,28 +181,28 @@ local function validateSubtree(
 	heights: { [any]: number }
 ): number
 	if depth > maxDepth then
-		error("Celer: schema exceeds maximum nesting depth (possible cycle)")
+		error("Celer: schema exceeds maximum nesting depth (possible cycle)", 0)
 	end
 	if type(schema) ~= "table" then
-		error(`Celer: invalid schema of type '{typeof(schema)}'`)
+		error(`Celer: invalid schema of type '{typeof(schema)}'`, 0)
 	end
 	if schema[SCHEMA_KEY] ~= nil then
 		return 0
 	end
 	if visiting[schema] then
-		error("Celer: schema exceeds maximum nesting depth (possible cycle)")
+		error("Celer: schema exceeds maximum nesting depth (possible cycle)", 0)
 	end
 	local cached = heights[schema]
 	if cached ~= nil then
 		if depth + cached > maxDepth then
-			error("Celer: schema exceeds maximum nesting depth (possible cycle)")
+			error("Celer: schema exceeds maximum nesting depth (possible cycle)", 0)
 		end
 		return cached
 	end
 
 	local firstKey, firstVal = next(schema)
 	if firstKey == nil then
-		error("Celer: empty table is not a valid schema")
+		error("Celer: empty table is not a valid schema", 0)
 	end
 
 	visiting[schema] = true
@@ -220,7 +220,7 @@ local function validateSubtree(
 		local maxChild = 0
 		for k, v in schema do
 			if type(k) ~= "string" then
-				error(`Celer: invalid struct key of type '{typeof(k)}' (expected string)`)
+				error(`Celer: invalid struct key of type '{typeof(k)}' (expected string)`, 0)
 			end
 			local ch = validateSubtree(v, depth + 1, maxDepth, visiting, heights)
 			if ch > maxChild then
@@ -264,7 +264,10 @@ function Schema.classify(schema: any, maxDepth: number?): (string, any, any)
 end
 
 function Data.optional(inner: any): any
-	classifyInternal(inner, 0, Config.MaxSchemaDepth)
+	local ok, problem = pcall(classifyInternal, inner, 0, Config.MaxSchemaDepth)
+	if not ok then
+		error(problem, 2)
+	end
 	return table.freeze({
 		[SCHEMA_KEY] = "optional",
 		inner = inner,
@@ -274,23 +277,23 @@ end
 function Data.literal(...: any): any
 	local count = select("#", ...)
 	if count == 0 then
-		error("Celer: Data.literal requires at least one option")
+		error("Celer: Data.literal requires at least one option", 2)
 	end
 	if count > 65536 then
-		error("Celer: Data.literal supports at most 65536 options")
+		error("Celer: Data.literal supports at most 65536 options", 2)
 	end
 	local values = table.create(count)
 	local seen = {}
 	for i = 1, count do
 		local val = select(i, ...)
 		if val == nil then
-			error("Celer: Data.literal options cannot be nil")
+			error("Celer: Data.literal options cannot be nil", 2)
 		end
 		if type(val) == "number" and val ~= val then
-			error("Celer: Data.literal options cannot be NaN")
+			error("Celer: Data.literal options cannot be NaN", 2)
 		end
 		if seen[val] then
-			error(`Celer: duplicate option '{tostring(val)}' in Data.literal`)
+			error(`Celer: duplicate option '{tostring(val)}' in Data.literal`, 2)
 		end
 		seen[val] = true
 		values[i] = val
@@ -305,17 +308,17 @@ end
 function Data.flags(...: string): any
 	local count = select("#", ...)
 	if count == 0 or count > 32 then
-		error("Celer: Data.flags requires 1..32 names")
+		error("Celer: Data.flags requires 1..32 names", 2)
 	end
 	local names = table.create(count)
 	local seen: { [string]: boolean } = {}
 	for i = 1, count do
 		local name: any = select(i, ...)
 		if type(name) ~= "string" or name == "" then
-			error("Celer: Data.flags names must be non-empty strings")
+			error("Celer: Data.flags names must be non-empty strings", 2)
 		end
 		if seen[name] then
-			error(`Celer: duplicate name '{name}' in Data.flags`)
+			error(`Celer: duplicate name '{name}' in Data.flags`, 2)
 		end
 		seen[name] = true
 		names[i] = name
@@ -332,24 +335,24 @@ end
 
 function Data.fixed(minVal: number, maxVal: number, bits: number?): any
 	if type(minVal) ~= "number" or minVal ~= minVal or math.abs(minVal) == math.huge then
-		error("Celer: Data.fixed min must be a finite number")
+		error("Celer: Data.fixed min must be a finite number", 2)
 	end
 	if type(maxVal) ~= "number" or maxVal ~= maxVal or math.abs(maxVal) == math.huge then
-		error("Celer: Data.fixed max must be a finite number")
+		error("Celer: Data.fixed max must be a finite number", 2)
 	end
 	if minVal >= maxVal then
-		error("Celer: Data.fixed requires min < max")
+		error("Celer: Data.fixed requires min < max", 2)
 	end
 	local b = if bits == nil then 16 else bits
 	if b ~= 8 and b ~= 16 and b ~= 32 then
-		error("Celer: Data.fixed bits must be 8, 16, or 32")
+		error("Celer: Data.fixed bits must be 8, 16, or 32", 2)
 	end
 	local maxInt = if b == 8 then 255 elseif b == 16 then 65535 else 4294967295
 	local span = maxVal - minVal
 	local scale = maxInt / span
 	local invScale = span / maxInt
 	if span == math.huge or scale == math.huge or invScale == 0 then
-		error("Celer: Data.fixed range cannot be represented finitely")
+		error("Celer: Data.fixed range cannot be represented finitely", 2)
 	end
 	return table.freeze({
 		[SCHEMA_KEY] = "fixed",
@@ -361,7 +364,7 @@ end
 
 function Data.string(maxLen: number): any
 	if not isNonNegInt(maxLen) then
-		error("Celer: Data.string maxLen must be a non-negative integer")
+		error("Celer: Data.string maxLen must be a non-negative integer", 2)
 	end
 	return table.freeze({
 		[SCHEMA_KEY] = "bstr",
@@ -371,7 +374,7 @@ end
 
 function Data.buffer(maxLen: number): any
 	if not isNonNegInt(maxLen) then
-		error("Celer: Data.buffer maxLen must be a non-negative integer")
+		error("Celer: Data.buffer maxLen must be a non-negative integer", 2)
 	end
 	return table.freeze({
 		[SCHEMA_KEY] = "bbuf",
@@ -380,13 +383,16 @@ function Data.buffer(maxLen: number): any
 end
 
 function Data.array(elemSchema: any, maxLen: number, minLen: number?): any
-	classifyInternal(elemSchema, 0, Config.MaxSchemaDepth)
+	local ok, problem = pcall(classifyInternal, elemSchema, 0, Config.MaxSchemaDepth)
+	if not ok then
+		error(problem, 2)
+	end
 	if not isNonNegInt(maxLen) or maxLen > 65535 then
-		error("Celer: Data.array maxLen must be an integer in 0..65535")
+		error("Celer: Data.array maxLen must be an integer in 0..65535", 2)
 	end
 	local minL = if minLen == nil then 0 else minLen
 	if not isNonNegInt(minL) or minL > maxLen then
-		error("Celer: Data.array minLen must be an integer in 0..maxLen")
+		error("Celer: Data.array minLen must be an integer in 0..maxLen", 2)
 	end
 	return table.freeze({
 		[SCHEMA_KEY] = "barr",
@@ -397,10 +403,16 @@ function Data.array(elemSchema: any, maxLen: number, minLen: number?): any
 end
 
 function Data.map(keySchema: any, valSchema: any, maxLen: number): any
-	classifyInternal(keySchema, 0, Config.MaxSchemaDepth)
-	classifyInternal(valSchema, 0, Config.MaxSchemaDepth)
+	local ok, problem = pcall(classifyInternal, keySchema, 0, Config.MaxSchemaDepth)
+	if not ok then
+		error(problem, 2)
+	end
+	local ok, problem = pcall(classifyInternal, valSchema, 0, Config.MaxSchemaDepth)
+	if not ok then
+		error(problem, 2)
+	end
 	if not isNonNegInt(maxLen) or maxLen > 65535 then
-		error("Celer: Data.map maxLen must be an integer in 0..65535")
+		error("Celer: Data.map maxLen must be an integer in 0..65535", 2)
 	end
 	return table.freeze({
 		[SCHEMA_KEY] = "bmap",
@@ -413,12 +425,15 @@ end
 function Data.tuple(...: any): any
 	local count = select("#", ...)
 	if count == 0 then
-		error("Celer: Data.tuple requires at least one schema")
+		error("Celer: Data.tuple requires at least one schema", 2)
 	end
 	local items = table.create(count)
 	for i = 1, count do
 		local item = select(i, ...)
-		classifyInternal(item, 0, Config.MaxSchemaDepth)
+		local ok, problem = pcall(classifyInternal, item, 0, Config.MaxSchemaDepth)
+		if not ok then
+			error(problem, 2)
+		end
 		items[i] = item
 	end
 	return table.freeze({
@@ -429,34 +444,37 @@ end
 
 function Data.union(tagField: string, variants: { [string]: any }): any
 	if type(tagField) ~= "string" or #tagField == 0 then
-		error("Celer: Data.union tagField must be a non-empty string")
+		error("Celer: Data.union tagField must be a non-empty string", 2)
 	end
 	if type(variants) ~= "table" then
-		error("Celer: Data.union variants must be a table")
+		error("Celer: Data.union variants must be a table", 2)
 	end
 	local names = {}
 	local cleanVariants: { [string]: any } = {}
 	for vName, vSchema in variants do
 		if type(vName) ~= "string" then
-			error(`Celer: Data.union variant key must be string, got {typeof(vName)}`)
+			error(`Celer: Data.union variant key must be string, got {typeof(vName)}`, 2)
 		end
 		if type(vSchema) ~= "table" or vSchema[SCHEMA_KEY] ~= nil then
-			error(`Celer: Data.union variant '{vName}' must be a struct table or empty table`)
+			error(`Celer: Data.union variant '{vName}' must be a struct table or empty table`, 2)
 		end
 		for fk, fv in vSchema do
 			if type(fk) ~= "string" then
-				error(`Celer: Data.union variant '{vName}' has non-string key`)
+				error(`Celer: Data.union variant '{vName}' has non-string key`, 2)
 			end
 			if fk == tagField then
-				error(`Celer: Data.union variant '{vName}' field collides with tagField '{tagField}'`)
+				error(`Celer: Data.union variant '{vName}' field collides with tagField '{tagField}'`, 2)
 			end
-			classifyInternal(fv, 1, Config.MaxSchemaDepth)
+			local ok, problem = pcall(classifyInternal, fv, 1, Config.MaxSchemaDepth)
+			if not ok then
+				error(problem, 2)
+			end
 		end
 		names[#names + 1] = vName
 		cleanVariants[vName] = vSchema
 	end
 	if #names == 0 or #names > 256 then
-		error("Celer: Data.union requires 1..256 variants")
+		error("Celer: Data.union requires 1..256 variants", 2)
 	end
 	table.sort(names)
 	return table.freeze({
@@ -481,19 +499,22 @@ local NOT_VARIANTS: { [string]: string } = {
 function Data.oneOf(...: any): any
 	local count = select("#", ...)
 	if count < 2 or count > 256 then
-		error("Celer: Data.oneOf requires 2..256 variants")
+		error("Celer: Data.oneOf requires 2..256 variants", 2)
 	end
 	local variants = table.create(count)
 	for i = 1, count do
 		local variant = select(i, ...)
-		local kind, tag = classifyInternal(variant, 1, Config.MaxSchemaDepth)
+		local ok, kind, tag = pcall(classifyInternal, variant, 1, Config.MaxSchemaDepth)
+		if not ok then
+			error(kind, 2)
+		end
 		if kind == "descriptor" then
 			local reason = NOT_VARIANTS[tag]
 			if reason ~= nil then
-				error(`Celer: Data.oneOf variant {i} cannot be '{tag}': {reason}`)
+				error(`Celer: Data.oneOf variant {i} cannot be '{tag}': {reason}`, 2)
 			end
 			if tag == "any" and i ~= count then
-				error("Celer: Data.Any must be the last Data.oneOf variant")
+				error("Celer: Data.Any must be the last Data.oneOf variant", 2)
 			end
 		end
 		variants[i] = variant
@@ -505,12 +526,15 @@ function Data.oneOf(...: any): any
 end
 
 function Data.columns(structSchema: any, maxLen: number?): any
-	local kind, keys = classifyInternal(structSchema, 0, Config.MaxSchemaDepth)
+	local ok, kind, keys = pcall(classifyInternal, structSchema, 0, Config.MaxSchemaDepth)
+	if not ok then
+		error(kind, 2)
+	end
 	if kind ~= "struct" then
-		error("Celer: Data.columns requires a string-keyed struct schema")
+		error("Celer: Data.columns requires a string-keyed struct schema", 2)
 	end
 	if maxLen ~= nil and (not isNonNegInt(maxLen) or maxLen > 65535) then
-		error("Celer: Data.columns maxLen must be an integer in 0..65535")
+		error("Celer: Data.columns maxLen must be an integer in 0..65535", 2)
 	end
 	return table.freeze({
 		[SCHEMA_KEY] = "columns",
@@ -521,7 +545,10 @@ function Data.columns(structSchema: any, maxLen: number?): any
 end
 
 function Data.refilled(innerSchema: any): any
-	local kind, a = classifyInternal(innerSchema, 0, Config.MaxSchemaDepth)
+	local ok, kind, a = pcall(classifyInternal, innerSchema, 0, Config.MaxSchemaDepth)
+	if not ok then
+		error(kind, 2)
+	end
 	if kind == "struct" then
 		return table.freeze({
 			[SCHEMA_KEY] = "refilled",
@@ -530,9 +557,12 @@ function Data.refilled(innerSchema: any): any
 			struct = innerSchema,
 		})
 	elseif kind == "array" then
-		local elemKind = classifyInternal(a, 1, Config.MaxSchemaDepth)
+		local ok, elemKind = pcall(classifyInternal, a, 1, Config.MaxSchemaDepth)
+		if not ok then
+			error(elemKind, 2)
+		end
 		if elemKind ~= "struct" then
-			error("Celer: Data.refilled array element must be a struct schema")
+			error("Celer: Data.refilled array element must be a struct schema", 2)
 		end
 		return table.freeze({
 			[SCHEMA_KEY] = "refilled",
@@ -543,9 +573,12 @@ function Data.refilled(innerSchema: any): any
 			maxLen = nil,
 		})
 	elseif kind == "descriptor" and a == "barr" then
-		local elemKind = classifyInternal(innerSchema.elem, 1, Config.MaxSchemaDepth)
+		local ok, elemKind = pcall(classifyInternal, innerSchema.elem, 1, Config.MaxSchemaDepth)
+		if not ok then
+			error(elemKind, 2)
+		end
 		if elemKind ~= "struct" then
-			error("Celer: Data.refilled array element must be a struct schema")
+			error("Celer: Data.refilled array element must be a struct schema", 2)
 		end
 		return table.freeze({
 			[SCHEMA_KEY] = "refilled",
@@ -556,16 +589,19 @@ function Data.refilled(innerSchema: any): any
 			maxLen = innerSchema.maxLen,
 		})
 	end
-	error("Celer: Data.refilled requires a struct or array-of-struct schema")
+	error("Celer: Data.refilled requires a struct or array-of-struct schema", 2)
 end
 
 function Data.view(structSchema: any, maxLen: number?): any
-	local kind, keys = classifyInternal(structSchema, 0, Config.MaxSchemaDepth)
+	local ok, kind, keys = pcall(classifyInternal, structSchema, 0, Config.MaxSchemaDepth)
+	if not ok then
+		error(kind, 2)
+	end
 	if kind ~= "struct" then
-		error("Celer: Data.view requires a fixed-size struct schema")
+		error("Celer: Data.view requires a fixed-size struct schema", 2)
 	end
 	if maxLen ~= nil and (not isNonNegInt(maxLen) or maxLen > 65535) then
-		error("Celer: Data.view maxLen must be an integer in 0..65535")
+		error("Celer: Data.view maxLen must be an integer in 0..65535", 2)
 	end
 	return table.freeze({
 		[SCHEMA_KEY] = "view",
@@ -579,13 +615,13 @@ type CanonEntry = { s: string, h: number }
 
 local function canonicalizeInto(schema: any, parts: { string }, depth: number, maxDepth: number, memo: { [any]: CanonEntry }): number
 	if depth > maxDepth then
-		error("Celer: schema exceeds maximum nesting depth (possible cycle)")
+		error("Celer: schema exceeds maximum nesting depth (possible cycle)", 0)
 	end
 	if type(schema) == "table" then
 		local cached = memo[schema]
 		if cached ~= nil then
 			if depth + cached.h > maxDepth then
-				error("Celer: schema exceeds maximum nesting depth (possible cycle)")
+				error("Celer: schema exceeds maximum nesting depth (possible cycle)", 0)
 			end
 			parts[#parts + 1] = cached.s
 			return cached.h

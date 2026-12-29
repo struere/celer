@@ -211,4 +211,19 @@ do
 	assert(Queue.new(100).capacity == 100, "default starting capacity under a smaller limit")
 end
 
+-- A call that writes to its own queue while it is being encoded is refused, and
+-- the outer call still arrives.
+do
+	local q = Queue.new(4096, 64, 4096)
+	local tuple = Compiler.compileTuple({ Data.NumberU8 }, Celer.Config)
+	local refused = 0
+	q:writeVar(1, nil, function(...)
+		local ok, problem = pcall(q.writeVar, q, 2, nil, tuple.encode, 5)
+		assert(not ok and string.find(tostring(problem), "while encoding a call", 1, true), tostring(problem))
+		refused += 1
+		return tuple.encode(...)
+	end, 7)
+	assert(refused == 1 and q.callCount == 1, "nested write reached the queue")
+end
+
 print("queue.spec: all queue tests passed")

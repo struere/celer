@@ -1140,7 +1140,7 @@ function ReceiveModes.compileView(
 )
 	local stride = baseStructCodec.fixedSize
 	if stride == nil then
-		error("Celer: Data.view requires a fixed-size struct schema (all fields must have fixed byte size)")
+		error("Celer: Data.view requires a fixed-size struct schema (all fields must have fixed byte size)", 0)
 	end
 	local fCount = #keys
 	local template = baseStructCodec.template
@@ -1176,31 +1176,33 @@ function ReceiveModes.compileView(
 		-- read without calling its codec.
 		function View:get(index: number, fieldName: string): any
 			if type(index) ~= "number" or index < 1 or index > self._count or index ~= math.floor(index) then
-				error(`Celer: view index {tostring(index)} out of bounds 1..{self._count}`)
+				error(`Celer: view index {tostring(index)} out of bounds 1..{self._count}`, 2)
 			end
 			local fOff = fieldOffsets[fieldName]
 			if fOff == nil then
-				error(`Celer: unknown field '{tostring(fieldName)}' on view`)
+				error(`Celer: unknown field '{tostring(fieldName)}' on view`, 2)
 			end
 			return readu8(self._buf, self._base + (index - 1) * stride + fOff)
 		end
 	else
 		function View:get(index: number, fieldName: string): any
 			if type(index) ~= "number" or index < 1 or index > self._count or index ~= math.floor(index) then
-				error(`Celer: view index {tostring(index)} out of bounds 1..{self._count}`)
+				error(`Celer: view index {tostring(index)} out of bounds 1..{self._count}`, 2)
 			end
 			local fOff = fieldOffsets[fieldName]
 			if fOff == nil then
-				error(`Celer: unknown field '{tostring(fieldName)}' on view`)
+				error(`Celer: unknown field '{tostring(fieldName)}' on view`, 2)
 			end
 			local val = fieldDecoders[fieldName](self._buf, self._base + (index - 1) * stride + fOff, self._limit, self._insts)
 			return val
 		end
 	end
 
-	function View:readInto(index: number, dst: { [string]: any }): { [string]: any }
+	-- Only toTable passes `level`, so that a bad index names its caller. Any other
+	-- value is a stray argument and is ignored.
+	function View:readInto(index: number, dst: { [string]: any }, level: number?): { [string]: any }
 		if type(index) ~= "number" or index < 1 or index > self._count or index ~= math.floor(index) then
-			error(`Celer: view index {tostring(index)} out of bounds 1..{self._count}`)
+			error(`Celer: view index {tostring(index)} out of bounds 1..{self._count}`, if level == 3 then 3 else 2)
 		end
 		local rowOff = self._base + (index - 1) * stride
 		local buf = self._buf
@@ -1222,24 +1224,19 @@ function ReceiveModes.compileView(
 		return dst
 	end
 
-	local function offsetOf(fieldName: any): number
-		local fOff = if type(fieldName) == "string" then fieldOffsets[fieldName] else nil
-		if fOff == nil then
-			error(`Celer: unknown field '{tostring(fieldName)}' on view`)
-		end
-		return fOff
-	end
-
 	-- `for i, x, y in view:each("x", "y") do`: the named fields of every row, in the
 	-- order asked for. Names are looked up here, once; a row makes no table. Each
 	-- call returns an iterator of its own, which starts at row 1.
 	function View:each(...: string): () -> (number?, ...any)
 		local nFields = select("#", ...)
 		if nFields == 0 then
-			error("Celer: View:each requires at least one field name")
+			error("Celer: View:each requires at least one field name", 2)
 		end
 		for i = 1, nFields do
-			offsetOf((select(i, ...)))
+			local name = select(i, ...)
+			if type(name) ~= "string" or fieldOffsets[name] == nil then
+				error(`Celer: unknown field '{tostring(name)}' on view`, 2)
+			end
 		end
 		local buf: buffer, count: number = self._buf, self._count
 		local i = 0
@@ -1248,7 +1245,7 @@ function ReceiveModes.compileView(
 		local f1, f2, f3, f4, f5, f6 = ...
 
 		if isAllU8 and nFields <= 6 then
-			local o1 = offsetOf(f1)
+			local o1 = fieldOffsets[f1]
 			if nFields == 1 then
 				return function(): (number?, ...any)
 					i += 1
@@ -1259,7 +1256,7 @@ function ReceiveModes.compileView(
 					return i, readu8(buf, o + o1)
 				end
 			end
-			local o2 = offsetOf(f2)
+			local o2 = fieldOffsets[f2]
 			if nFields == 2 then
 				return function(): (number?, ...any)
 					i += 1
@@ -1270,7 +1267,7 @@ function ReceiveModes.compileView(
 					return i, readu8(buf, o + o1), readu8(buf, o + o2)
 				end
 			end
-			local o3 = offsetOf(f3)
+			local o3 = fieldOffsets[f3]
 			if nFields == 3 then
 				return function(): (number?, ...any)
 					i += 1
@@ -1281,7 +1278,7 @@ function ReceiveModes.compileView(
 					return i, readu8(buf, o + o1), readu8(buf, o + o2), readu8(buf, o + o3)
 				end
 			end
-			local o4 = offsetOf(f4)
+			local o4 = fieldOffsets[f4]
 			if nFields == 4 then
 				return function(): (number?, ...any)
 					i += 1
@@ -1292,7 +1289,7 @@ function ReceiveModes.compileView(
 					return i, readu8(buf, o + o1), readu8(buf, o + o2), readu8(buf, o + o3), readu8(buf, o + o4)
 				end
 			end
-			local o5 = offsetOf(f5)
+			local o5 = fieldOffsets[f5]
 			if nFields == 5 then
 				return function(): (number?, ...any)
 					i += 1
@@ -1308,7 +1305,7 @@ function ReceiveModes.compileView(
 						readu8(buf, o + o5)
 				end
 			end
-			local o6 = offsetOf(f6)
+			local o6 = fieldOffsets[f6]
 			return function(): (number?, ...any)
 				i += 1
 				if i > count then
@@ -1328,7 +1325,7 @@ function ReceiveModes.compileView(
 		-- Other fields go through their own codecs, which also return an offset.
 		local limit: number, insts = self._limit, self._insts
 		if nFields <= 3 then
-			local o1, d1 = offsetOf(f1), fieldDecoders[f1]
+			local o1, d1 = fieldOffsets[f1], fieldDecoders[f1]
 			if nFields == 1 then
 				return function(): (number?, ...any)
 					i += 1
@@ -1340,7 +1337,7 @@ function ReceiveModes.compileView(
 					return i, v1
 				end
 			end
-			local o2, d2 = offsetOf(f2), fieldDecoders[f2]
+			local o2, d2 = fieldOffsets[f2], fieldDecoders[f2]
 			if nFields == 2 then
 				return function(): (number?, ...any)
 					i += 1
@@ -1353,7 +1350,7 @@ function ReceiveModes.compileView(
 					return i, v1, v2
 				end
 			end
-			local o3, d3 = offsetOf(f3), fieldDecoders[f3]
+			local o3, d3 = fieldOffsets[f3], fieldDecoders[f3]
 			return function(): (number?, ...any)
 				i += 1
 				if i > count then
@@ -1371,7 +1368,7 @@ function ReceiveModes.compileView(
 		local offsets, decoders = tableCreate(nFields), tableCreate(nFields)
 		for f = 1, nFields do
 			local name = select(f, ...)
-			offsets[f] = offsetOf(name)
+			offsets[f] = fieldOffsets[name]
 			decoders[f] = fieldDecoders[name]
 		end
 		local row: { any } = tableCreate(nFields)
@@ -1390,7 +1387,7 @@ function ReceiveModes.compileView(
 	end
 
 	function View:toTable(index: number): { [string]: any }
-		return self:readInto(index, tableClone(template))
+		return self:readInto(index, tableClone(template), 3)
 	end
 
 	return {

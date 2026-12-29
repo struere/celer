@@ -12,9 +12,14 @@
 
 local fs = require("@lune/fs")
 local luau = require("@lune/luau")
+local process = require("@lune/process")
 local roblox = require("@lune/roblox")
 
+-- `lune run <spec> --native` loads every module as native code, as Roblox does.
+local NATIVE = table.find(process.args, "--native") ~= nil
+
 export type Loader = {
+	native: boolean,
 	globals: { [string]: any },
 	cache: { [string]: any },
 	nodes: { [string]: any },
@@ -23,6 +28,64 @@ export type Loader = {
 
 local Loader = {}
 Loader.__index = Loader
+
+-- Specs build many isolated runtimes from identical source. Share the compiled
+-- factory, whose parameters and module state are fresh on every invocation.
+local nativeFactories: { [string]: { source: string, create: (...any) -> any } } = {}
+
+-- The words of each source, found once: searching a module for every global name
+-- costs more than loading it.
+local sourceWords: { [string]: { [string]: true } } = {}
+
+local function wordsOf(source: string): { [string]: true }
+	local words = sourceWords[source]
+	if words == nil then
+		local found: { [string]: true } = {}
+		for word in string.gmatch(source, "[%w_]+") do
+			found[word] = true
+		end
+		sourceWords[source] = found
+		return found
+	end
+	return words
+end
+
+-- Loads `source` with `env` as its globals. Lune leaves a chunk interpreted, without
+-- a warning, when it has its own environment. Native code therefore takes the globals
+-- it mentions as parameters. The wrapper shares a line with the source, so line
+-- numbers do not move.
+local function load(source: string, debugName: string, env: { [string]: any }, native: boolean): any
+	if not native then
+		return luau.load(source, { debugName = debugName, environment = env })()
+	end
+	local names, values = {}, {}
+	local words = wordsOf(source)
+	for name in env do
+		if words[name] then
+			table.insert(names, name)
+		end
+	end
+	table.sort(names)
+	for index, name in names do
+		values[index] = env[name]
+	end
+	local parameters = table.concat(names, ", ")
+	local key = debugName .. "\0" .. parameters
+	local compiled = nativeFactories[key]
+	if compiled == nil or compiled.source ~= source then
+		local start = 1
+		while string.sub(source, start, start + 2) == "--!" do
+			start = (string.find(source, "\n", start, true) or #source) + 1
+		end
+		local wrapped = string.sub(source, 1, start - 1)
+			.. `return function({parameters}) `
+			.. string.sub(source, start)
+			.. "\nend"
+		compiled = { source = source, create = luau.load(wrapped, { debugName = debugName, codegenEnabled = true })() }
+		nativeFactories[key] = compiled
+	end
+	return compiled.create(table.unpack(values, 1, #names))
+end
 
 -- The file a module node stands for: `dir/Name.luau` or `dir/Name/init.luau`.
 local function moduleFile(path: string): string?
@@ -72,6 +135,7 @@ function Loader.new(globals: { [string]: any }?, hosts: { [string]: any }?): Loa
 	self.hosts = hosts or {}
 	self.cache = {}
 	self.nodes = {}
+	self.native = NATIVE
 	return self
 end
 
@@ -123,8 +187,7 @@ function Loader.require(self: Loader, path: string): any
 		error(`Loader: cannot require {tostring(target)}`)
 	end
 
-	local chunk = luau.load(source, { debugName = path, environment = env })
-	local result = chunk()
+	local result = load(source, path, env, self.native)
 	self.cache[path] = result
 	return result
 end

@@ -8,10 +8,16 @@ local Gate = {}
 
 -- Lune exits successfully when a spec's main chunk yields and nothing will
 -- resume it, so a call that blocks when it must not would pass unnoticed. Call
--- this at the top of a spec and the returned function at its end: the pending
--- timer keeps the process alive and fails it.
+-- this at the top of a spec and the returned function at its end: the waiting
+-- thread keeps the process alive and fails it. It polls because Lune keeps the
+-- process alive until a cancelled timer expires, so one long `task.delay` would
+-- cost every spec its whole length.
 function Gate.watchdog(): () -> ()
-	local timer = task.delay(5, function()
+	local timer = task.spawn(function()
+		local deadline = os.clock() + 15
+		while os.clock() < deadline do
+			task.wait(0.05)
+		end
 		print("FAILED: the spec never finished; a call that must not yield did")
 		process.exit(1)
 	end)
