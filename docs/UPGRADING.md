@@ -3,7 +3,7 @@
 For games that move from Celer `0.1.2` to `0.2.0` or newer (`0.2.x` / `0.3.x`). Nothing here applies between
 two copies of the same version.
 
-**Which one do I have?** Check `Celer.VERSION`: `"0.3.x"` (such as `"0.3.5"`) or `"0.2.x"` is the new one and
+**Which one do I have?** Check `Celer.VERSION`: `"0.3.x"` (such as `"0.3.6"`) or `"0.2.x"` is the new one and
 `"0.1.2"` the old one.
 
 ```lua

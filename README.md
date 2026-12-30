@@ -8,7 +8,7 @@ Part of [Struere](https://github.com/struere). Its signals are
 [Nuntiare](https://github.com/struere/nuntiare)'s. To validate and save data
 rather than send it, see [Condere](https://github.com/struere/condere).
 
-Release: [v0.3.5](https://github.com/struere/celer/releases/tag/v0.3.5) · [Documentation & benchmarks](https://struere.github.io/celer/)
+Release: [v0.3.6](https://github.com/struere/celer/releases/tag/v0.3.6) · [Documentation & benchmarks](https://struere.github.io/celer/)
 
 ## Quick start
 

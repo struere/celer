@@ -2,8 +2,10 @@
 
 All notable changes to Celer are documented here.
 
-## Unreleased
+## 0.3.6 - 29 December 2026
 
+- Updated vendored Nuntiare to v0.3.2 (`0c98453`). Connecting and disconnecting is 1.10 to 1.16 times as fast in native code (Apple M1).
+- Made a codec test pass on ARM64, where Luau turns `NaN` into 0 instead of raising. A `NumberU8` array that holds both `NaN` and a numeric string such as `"65"` is an error on x64 and sends 0 for the `NaN` on ARM64. No behaviour changed.
 - Corrected the `Data.NumberF16` limit in the API: values up to 65,504 are finite, and only those from 65,520 round to infinity.
 
 ## 0.3.5 - 29 December 2026
