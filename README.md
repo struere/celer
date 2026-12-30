@@ -1,31 +1,14 @@
 # Celer
 
-Celer is a runtime-schema networking library for Roblox: events and functions
-declared with Luau schemas, batched into one buffer per frame, with codecs
-built once per event when it is registered.
+*Celer*, Latin "swift". A runtime-schema networking library for Roblox: events
+and functions declared with Luau schemas, batched into one buffer per frame,
+with codecs built once per event when it is registered.
 
-Release: [v0.3.5](https://github.com/struere/celer/releases/tag/v0.3.5) · [Docs & benchmarks](https://struere.github.io/celer/)
+Part of [Struere](https://github.com/struere). Its signals are
+[Nuntiare](https://github.com/struere/nuntiare)'s. To validate and save data
+rather than send it, see [Condere](https://github.com/struere/condere).
 
-## Install
-
-Download `Celer.rbxm` (minified, with `--!native` hints and Luau types preserved) or `Celer-source.rbxm` (readable source) from [GitHub Releases](https://github.com/struere/celer/releases) and put it in `ReplicatedStorage` under the name `Celer`.
-
-Coming from `v0.1.2`? [Upgrading from 0.1.2](docs/UPGRADING.md) covers the move.
-
-Or build from source:
-
-```sh
-rokit install
-darklua process src build/src -c .darklua.json5
-argon build default.project.json -o build/Celer-source.rbxm   # readable source
-```
-
-For the minified build, as CI makes it:
-
-```sh
-mkdir -p build/minified && cp default.project.json build/minified/ && cp -r build/src build/minified/src
-argon build build/minified/default.project.json -o build/Celer.rbxm
-```
+Release: [v0.3.5](https://github.com/struere/celer/releases/tag/v0.3.5) · [Documentation & benchmarks](https://struere.github.io/celer/)
 
 ## Quick start
 
@@ -65,6 +48,23 @@ local ok = Net.Ask:InvokeServer("hi")
 
 Calls go out together at the end of the frame. [docs/API.md](docs/API.md) lists
 every method, schema, receive mode and limit.
+
+## Install
+
+Download `Celer.rbxm` from [the latest release](https://github.com/struere/celer/releases/latest),
+or build it yourself with the tools pinned in `rokit.toml`:
+
+```sh
+rokit install
+lune run tools/verify.luau   # checks everything, then writes both models to build/
+```
+
+This produces:
+- `build/Celer.rbxm`: minified, with `--!native` and the Luau types kept.
+- `build/Celer-source.rbxm`: readable source.
+
+Put it in `ReplicatedStorage` under the name `Celer`. Coming from `v0.1.2`?
+[Upgrading from 0.1.2](docs/UPGRADING.md) covers the move.
 
 ## Example, schema check and upgrading
 
@@ -206,7 +206,7 @@ and assign `Celer.Config.CompiledCodecs` before `register` (same wire format and
 schema hashes). For arrays of all-`u8` structs of up to 32 fields this is what puts Celer ahead of
 Courier in Studio: 138 FPS against 134, and 128 without it (medians of 10 runs).
 
-## Docs
+## Documentation
 
 - [docs/API.md](docs/API.md): methods, schemas, receive modes and limits.
 - [docs/UPGRADING.md](docs/UPGRADING.md): moving on from 0.1.2.
@@ -217,47 +217,44 @@ Courier in Studio: 138 FPS against 134, and 128 without it (medians of 10 runs).
   and the payload profiler, with what was tried and not kept.
 - [docs/BENCHMARKING.md](docs/BENCHMARKING.md): comparing against Courier and
   others, and the Lune benchmark.
+- [CHANGELOG.md](CHANGELOG.md): release history.
 
-## Tooling
+## Development
 
-[Rokit](https://github.com/rojo-rbx/rokit) pins Lune, Darklua, Argon and luau-lsp in
-`rokit.toml`:
-
-```sh
-rokit install
-```
-
-## Testing
-
-Run the release checks from the repository root on Windows, macOS, or Linux
-with the pinned Rokit tools:
+The tools are pinned in `rokit.toml` (`rokit install`). Run the same release
+gate CI runs:
 
 ```sh
 lune run tools/verify.luau
 ```
 
-This checks the public types, runs the specs against source and minified
-modules, interpreted and as native code, and verifies both built models. One
-spec runs as native code with `lune run tests/Spec/<name>.spec.luau --native`.
-To run just the public API type fixtures, use `lune run tools/typecheck.luau`.
+It runs on Windows, macOS and Linux. It checks the public types, runs the specs
+against source and minified modules, interpreted and as native code, and
+verifies both built models. One spec runs as native code with
+`lune run tests/Spec/<name>.spec.luau --native`. To run just the public API type
+fixtures, use `lune run tools/typecheck.luau`.
 
-## Documentation site
+### Benchmarks
 
-CI builds and publishes the Astro Starlight documentation site and interactive
-benchmark explorers to GitHub Pages from `main`. To build or preview it locally
-(Node 22+), then open `public/index.html` (or use the dev server):
+Read [docs/BENCHMARKING.md](docs/BENCHMARKING.md) first: it covers pinning, the
+Lune benchmark and the comparison in Studio.
+
+### Documentation site
+
+Built with Astro Starlight from the Markdown docs in this repository:
 
 ```sh
 cd tools/site
 npm ci
-npm run build   # syncs docs, builds static public/, and checks every link/anchor
-npm run dev     # local dev preview
+npm run dev      # live preview
+npm run build    # sync docs, build, check links
 ```
 
 The pages and chart datasets come from this README, `docs/`,
 `examples/player-state/`, `CHANGELOG.md`, and
-`benchmarks/results/{baseline,rivals,studio-core,studio-4x}.csv`.
+`benchmarks/results/{baseline,rivals,studio-core,studio-4x}.csv`. CI publishes
+them from `main`.
 
-## License
+## Licence
 
 MIT. See [LICENSE](LICENSE).

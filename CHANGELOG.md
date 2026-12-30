@@ -1,6 +1,8 @@
 # Changelog
 
-## 0.3.5 - 2026-12-29
+All notable changes to Celer are documented here.
+
+## 0.3.5 - 29 December 2026
 
 No wire format or schema hash changes.
 
@@ -18,12 +20,12 @@ No wire format or schema hash changes.
 - Every library spec also runs as native code (`--native`), against source and minified modules. Lune leaves a chunk with its own environment interpreted, so no spec had run natively before.
 - The gate runs specs 6 at a time, tooling and library specs in one pool, except the three with time limits, which run alone, and the spec watchdog no longer holds each process open for its whole deadline.
 
-## 0.3.4 - 2026-12-26
+## 0.3.4 - 26 December 2026
 
 - Updated vendored Nuntiare to v0.3.0 (`cba6fc2`) and explicitly selected `"Roblox"` dispatch mode for `OnServerEvent` and `OnClientEvent`. Revalidate a replacement generated codec entry and reuse tagged struct factories across validation samples. Wire formats are unchanged.
 - Refreshed the isolated and 19-library headless measurements on 26 December. Refreshed Studio core and 4× results in 20 pinned Play Solo runs with a 240 FPS cap, no loss or payload mismatches.
 
-## 0.3.3 - 2026-12-24
+## 0.3.3 - 24 December 2026
 
 No wire format or schema hash changes; servers and clients can upgrade independently. The runtime is 0.3.2's (only `Celer.VERSION` differs in `src/`), so the Lune baseline is not re-recorded. To get the faster decoders, run `tools/gen_codecs.luau` again; modules it wrote before still work.
 
@@ -39,7 +41,7 @@ No wire format or schema hash changes; servers and clients can upgrade independe
 
 - **The 19-library LuneBlox comparison is re-recorded (24 December 2026), with 0.3.2's runtime and this release's generator:** `benchmarks/results/rivals.csv` gains a `CelerGenerated` entry (Celer with `Config.CompiledCodecs`, shown apart from the 19 libraries) and a `total_mean` column, since medians leave out most garbage collection pauses. The benchmarks page shows both. With generated codecs Celer has the lowest Entities median and mean in both modes; without them it is `#4` by median.
 
-## 0.3.2 - 2026-12-17
+## 0.3.2 - 17 December 2026
 
 No wire format or schema hash changes; servers and clients can upgrade independently.
 
@@ -54,7 +56,7 @@ No wire format or schema hash changes; servers and clients can upgrade independe
 - **Probe logging:** `benchmarks/throughput.luau` prints every probe choice with its timings for each mode, and `tools/studio/bench.py` writes the Studio probe's choices to `probe.json` before a run.
 - **Lune baseline re-recorded for 0.3.2 (`benchmarks/results/baseline.csv`):** Lune has no vector builtins, so only the native `u8` decoder changed there. Against the 0.3.1 file most rows read `1-4%` slower, but 0.3.1 measured again in the same pinned session read the same: against it, 0.3.2 is within `±1%` on most rows and faster on native `Numbers` (`-4.4%`, decode `-7.5%`). The shift is the machine, not the release.
 
-## 0.3.1 - 2026-12-16
+## 0.3.1 - 16 December 2026
 
 No wire format or schema hash changes vs `0.2.x` / `0.3.0`; servers and clients can upgrade independently.
 
@@ -73,7 +75,7 @@ No wire format or schema hash changes vs `0.2.x` / `0.3.0`; servers and clients 
 
 - **Documentation site (`tools/site/`):** migrated from MkDocs Material to Astro Starlight (`astro@6.4.8` / `@astrojs/starlight@0.39.3`) with self-hosted IBM Plex Sans & IBM Plex Mono fonts, native Shiki `luau` syntax highlighting, single-source-of-truth Markdown/JSON syncing with post-build route and anchor validation (`sync-docs.mjs` / `check-links.mjs`), a custom landing page with a live 17-byte Quick Start wire diagram, and interactive benchmark explorers for Lune, receive modes, 19-library LuneBlox rivals, and Studio (`0.1.2`).
 
-## 0.3.0 - 2026-12-16
+## 0.3.0 - 16 December 2026
 
 No wire format or schema hash changes vs `0.2.x`; servers and clients can upgrade independently.
 
@@ -91,7 +93,7 @@ No wire format or schema hash changes vs `0.2.x`; servers and clients can upgrad
 - **`Dict` (`{ [String]: NumberU8 }`) encode & decode polish:** local-bound writer primitives, running offset cursor, `local k: string` annotation, and omission of redundant `klen > maxStrLen` checks when `maxStrLen >= 255` cut `100 map entries` enqueue by **`-10.8%`** interpreted / **`-10.3%`** `@native` paired and improved `baseline.csv` `Dict` to `8.948 ms` interp (`-7.2%` vs `0.2.2`) / `5.107 ms` native (`-4.7%`).
 - **6–8 arg codec unroll & non-vararg 0–5 arg fixed writers:** `compileUnrolled6to8` (`Compiler.luau`) and inlined arity-specialized fixed writers (`Queue.luau` / `Protocol.luau`) cut 6- and 8-arg `FireServer` by `-12.7%` to `-13.8%` enqueue and `-21.6%` to `-29.6%` deliver, cut 5-arg native `FireServer` / `FireAllClients` enqueue by `-9.5%` / `-5.4%`, and lowered `FiveArgs` native to `0.085 ms` (`11,719 FPS`).
 
-## 0.2.2 - 2026-12-16
+## 0.2.2 - 16 December 2026
 
 No wire format or schema hash changes.
 
@@ -125,7 +127,7 @@ No wire format or schema hash changes.
 - `Data.refilled` arrays of structs with reference-type fields now nil out reference fields on dropped idle rows and shrink oversized row pools (`poolItems`) after sustained low-count calls.
 - `Data.Any` preserves `-0` accurately (encoding it via `T_F32` instead of clamping its sign bit in `T_U8`) and bounds list-length probing by `MaxArrayLength + 1`.
 
-## 0.2.1 - 2026-12-15
+## 0.2.1 - 15 December 2026
 
 ### Performance
 
@@ -139,7 +141,7 @@ No wire format or schema hash changes.
 - Automatic `u8` array and column encoding (`U8EncodeMode = "auto"`) now accepts numeric strings consistently across both `"char"` and `"loop"` probe selections; explicit `"loop"` and `"lut"` overrides continue to reject them.
 - Bumped the VM-wide load-probe cache key to `__CelerLoadProbe4` so updated probe fields initialize cleanly when loaded alongside older copies. No wire format or schema hash changes.
 
-## 0.2.0 - 2026-12-15
+## 0.2.0 - 15 December 2026
 
 [Upgrading from 0.1.2](docs/UPGRADING.md) lists what to change. Every schema that contains `Data.literal` has a new hash, so replace Celer on the server and the client together.
 
@@ -216,7 +218,7 @@ No wire format or schema hash changes.
 - Added fixed wire fixtures checked against v0.1.2, automated positive and negative public API type checks, and a single local and CI command that tests source and minified code and inspects both built models.
 - Added `tests/Spec/interactions.spec.luau`: registration timeouts with held calls and refusals, invoke replies racing timeouts and departures, and listeners that yield, disconnect or raise around reused values.
 
-## 0.1.2 - 2026-12-08
+## 0.1.2 - 8 December 2026
 
 - Optimized `{ Data.Boolean }` arrays across Studio VM, Lune interpreted, and `--!native` (`src/Codecs/Collections.luau`, `src/Codecs/init.luau`):
   - Replaced `writeBoolBytesByTree`'s index-arithmetic loop with 256-bool `GETTABLEN` chunks (reading `val` directly for the first 32 bytes and copying subsequent chunks once into lazy `BOOL_SCRATCH256`) and added an `__index`-raising `BOOL_FAIL_MT` metatable across the 60 nibble-tree nodes so invalid elements and `nil` holes error without a per-message `pcall` while buffer OOB still propagates cleanly.
@@ -224,11 +226,11 @@ No wire format or schema hash changes.
   - Updated the load-time bool probes to rotate across all 32 random buffers and alternate round order.
   - Measured results: Studio VM compiled codec (`1,000 × 1,000`) encode `-12.0%` median (`9.709 -> 8.543 ms`), decode `-11.1%` median (`16.645 -> 14.800 ms`); 10-run 4× `Booleans` Studio stress test (`1,000` msgs/fr, `0.0%` loss) improved to **86.0** median / **84.30** mean FPS vs Celer `0.1.1` (`81.0` / `78.30`, 95% CI `[+0.90, +11.40]`), QuickNet² (`74.0`), Courier (`74.0`), and QuickNet (`54.0`); 11-round P-core Lune baseline improved interpreted `Booleans` by `-14.59%` (`8.990 -> 7.678 ms`, encode `-25.98%` `5.766 -> 4.268 ms`, `130.2 FPS`) and `--!native` `Booleans` by `-1.05%` (`2.007 -> 1.986 ms`, `503.5 FPS`; earlier `--suite core` run measured `7.572` / `1.928 ms`).
 
-## 0.1.1 - 2026-12-08
+## 0.1.1 - 8 December 2026
 
 - Added a load-probed `ipairs` + `acc += v` fast-path encoder for `{ Data.Vector3F32 }` arrays (`useIpairsForVec3Encode`), picking the `ipairs` path in interpreted Studio (`12/12` loads) while keeping the typed unroll-4 encoder for `--!native` (`0.371 ms`, `2,698 FPS` in Lune; interpreted `Vectors` `-4.68%` `3.419 -> 3.259 ms`, encode `-7.70%`). In a 10-run 4× `Vectors` Studio stress test (`1,000` msgs/frame, below the 240 FPS ceiling), Celer improved from `112.0` (`v0.1.0`) to **127.0 FPS** (`124.40` mean), beating QuickNet² (`116.0`), Courier (`114.0`), and QuickNet (`107.0`).
 
-## 0.1.0 - 2026-12-08
+## 0.1.0 - 8 December 2026
 
 - Optimized `Vector3` codecs for `--!native` and preserved Luau type annotations in minified builds (`.darklua.json5` no longer strips types, keeping `--!native` hints and public `export type` definitions): typed `vector` locals, unroll-4 encode/decode across arrays and `Data.columns`, and split `useVecBuiltin` closures cut Lune `@native Vectors` by **-52.88%** (`0.800 -> 0.377 ms`, encode `-79.44%`, `2,650 FPS`; interpreted `-2.54%`, Studio VM encode `-5.8%`).
 - Optimized array and map codecs and hardened load-time probes (10-run Studio medians: Dict **114**, Strings **76**, Numbers **216**, Booleans **228**, Vectors **226**, Entities **170.5**):
