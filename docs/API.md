@@ -202,7 +202,7 @@ zero.
 | `Data.NumberI8` / `I16` / `I32` | 1 / 2 / 4 | -128 to 127 / -32,768 to 32,767 / -2^31 to 2^31-1 |
 | `Data.VarUInt32` | 1–5 | 0 to 4,294,967,295. Values 0–127 fit in one byte. |
 | `Data.VarInt32` | 1–5 | -2^31 to 2^31-1. ZigZag encoding puts -64 through 63 in one byte. |
-| `Data.NumberF16` | 2 | about 3 significant digits; magnitudes past 65,504 become infinity |
+| `Data.NumberF16` | 2 | about 3 significant digits; up to 65,504; magnitudes from 65,520 become infinity |
 | `Data.NumberF32` | 4 | about 7 significant digits |
 | `Data.NumberF64` | 8 | any Luau number |
 | `Data.fixed(min, max, bits?)` | 1, 2 or 4 | `bits` 8, 16 (default) or 32 evenly spaced steps from `min` to `max`, clamped |
@@ -276,7 +276,7 @@ Everything in this section is new in 0.2.0.
 **`Data.oneOf`** picks a schema by the value's type and then by declaration
 order, so list smaller schemas first. A schema carries a value unchanged when an
 integer is in range, a string or buffer is within its length, or the value
-survives the schema's rounding. `Data.oneOf(Data.NumberU8, Data.NumberU16,
+survives the schema's rounding. `-0` counts as 0. `Data.oneOf(Data.NumberU8, Data.NumberU16,
 Data.NumberF64)` sends 5 in 2 bytes, 300 in 3 and 0.1 in 9. A `Data.literal`
 takes only its listed values.
 

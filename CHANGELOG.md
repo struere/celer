@@ -2,6 +2,10 @@
 
 All notable changes to Celer are documented here.
 
+## Unreleased
+
+- Corrected the `Data.NumberF16` limit in the API: values up to 65,504 are finite, and only those from 65,520 round to infinity.
+
 ## 0.3.5 - 29 December 2026
 
 No wire format or schema hash changes.
